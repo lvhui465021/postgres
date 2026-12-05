@@ -1001,7 +1001,7 @@ ALTER SEQUENCE <replaceable class="parameter">tablename</replaceable>_<replaceab
         be "holes" or gaps in the sequence of values which appears in the
         column, even if no rows are ever deleted.  A value allocated
         from the sequence is still "used up" even if a row containing that
-        value is never successfully inserted into the table column.  This
+        value is never successfully inserted into the table.  This
         may happen, for example, if the inserting transaction rolls back.
         See <literal>nextval()</literal> in <xref linkend="functions-sequence"/>
         for details.
@@ -1879,6 +1879,8 @@ MINUTE TO SECOND
      Date and time input is accepted in almost any reasonable format, including
      ISO 8601, <acronym>SQL</acronym>-compatible,
      traditional <productname>POSTGRES</productname>, and others.
+     (<productname>PostgreSQL</productname> does not support ISO
+     8601-optional signed years.)
      For some formats, ordering of day, month, and year in date input is
      ambiguous and there is support for specifying the expected
      ordering of these fields.  Set the <xref linkend="guc-datestyle"/> parameter
@@ -3058,7 +3060,7 @@ SELECT '2 years 15 months 100 weeks 99 hours 123456789 milliseconds'::interval;
           <entry><literal>iso_8601</literal></entry>
           <entry>P1Y2M</entry>
           <entry>P3DT4H5M6S</entry>
-          <entry>P-1Y-2M3D&zwsp;T-4H-5M-6S</entry>
+          <entry>P-1Y-2M3DT-4H-5M-6S</entry>
          </row>
         </tbody>
        </tgroup>
@@ -4886,6 +4888,13 @@ SELECT * FROM pg_attribute
         <entry>any</entry>
         <entry>numeric object identifier</entry>
         <entry><literal>564182</literal></entry>
+       </row>
+
+       <row>
+        <entry><type>oid8</type></entry>
+        <entry>any</entry>
+        <entry>64-bit numeric object identifier</entry>
+        <entry><literal>4294967296</literal></entry>
        </row>
 
        <row>

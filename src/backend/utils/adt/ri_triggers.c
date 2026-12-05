@@ -23,7 +23,6 @@
 
 #include "postgres.h"
 
-#include "access/amapi.h"
 #include "access/genam.h"
 #include "access/htup_details.h"
 #include "access/skey.h"
@@ -32,11 +31,14 @@
 #include "access/tableam.h"
 #include "access/xact.h"
 #include "catalog/index.h"
+#include "catalog/namespace.h"
+#include "catalog/objectaccess.h"
 #include "catalog/pg_am_d.h"
 #include "catalog/pg_collation.h"
 #include "catalog/pg_constraint.h"
 #include "catalog/pg_index.h"
 #include "catalog/pg_namespace.h"
+#include "catalog/pg_proc.h"
 #include "commands/trigger.h"
 #include "executor/executor.h"
 #include "executor/spi.h"
@@ -44,6 +46,7 @@
 #include "miscadmin.h"
 #include "parser/parse_coerce.h"
 #include "parser/parse_relation.h"
+#include "tcop/utility.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
 #include "utils/datum.h"
@@ -158,29 +161,13 @@ typedef struct RI_ConstraintInfo
 	FastPathMeta *fpmeta;
 } RI_ConstraintInfo;
 
-typedef struct RI_CompareHashEntry RI_CompareHashEntry;
-
 /* Fast-path metadata for RI checks on foreign key referencing tables */
 typedef struct FastPathMeta
 {
-	FmgrInfo	eq_opr_finfo[RI_MAX_NUMKEYS];
-	FmgrInfo	cast_func_finfo[RI_MAX_NUMKEYS];
 	RegProcedure regops[RI_MAX_NUMKEYS];
 	Oid			subtypes[RI_MAX_NUMKEYS];
 	int			strats[RI_MAX_NUMKEYS];
 	AttrNumber	index_attnos[RI_MAX_NUMKEYS];	/* index column positions */
-
-	/*
-	 * fn_mcxt for the cached FmgrInfos above.  Cast and equality functions
-	 * (e.g. record_eq()) use fn_mcxt as scratch space, caching state there
-	 * and keeping a pointer to it in FmgrInfo.fn_extra.  Give them a context
-	 * of their own, created with this struct and destroyed with it in
-	 * AtEOXact_RI().
-	 *
-	 * Note this context must not be reset while the FmgrInfos remain in use,
-	 * since that would free the state fn_extra still points at.
-	 */
-	MemoryContext scratch_cxt;
 
 	/* Link in ri_fpmeta_dead_list while awaiting deferred release */
 	struct FastPathMeta *next_dead;
@@ -229,93 +216,12 @@ typedef struct RI_CompareHashEntry
 } RI_CompareHashEntry;
 
 /*
- * Maximum number of FK rows buffered before flushing.
- *
- * Larger batches amortize per-flush overhead and let the SK_SEARCHARRAY
- * path walk more leaf pages in a single sorted traversal.  But each
- * buffered row is a materialized HeapTuple in flush_cxt, and the matched[]
- * scan in ri_FastPathFlushArray() is O(batch_size) per index match.
- * Benchmarking showed little difference between 16 and 64, with 256
- * consistently slower.  64 is a reasonable default.
- */
-#define RI_FASTPATH_BATCH_SIZE	64
-
-/*
- * RI_FastPathKey
- *		Hash key for an RI_FastPathEntry.
- *
- * A constraint can be checked in nested trigger-firing cycles.  Each cycle
- * must have a separate entry so that its rows are checked with that cycle's
- * snapshot and its resources are released by that cycle's callback.
- */
-typedef struct RI_FastPathKey
-{
-	Oid			conoid;			/* pg_constraint OID */
-	int			query_depth;	/* after-trigger query depth */
-} RI_FastPathKey;
-
-/*
- * RI_FastPathEntry
- *		Per-constraint, per-firing-cycle cache of resources needed by
- *		ri_FastPathBatchFlush().
- *
- * Created lazily by ri_FastPathGetEntry() on first use within a
- * trigger-firing batch and torn down by ri_FastPathTeardown() at batch end.
- *
- * FK tuples are buffered in batch[] across trigger invocations and
- * flushed when the buffer fills or the batch ends.
- *
- * RI_FastPathEntry is not subject to cache invalidation.  The cached
- * relations are held open with locks for the transaction duration, preventing
- * relcache invalidation.  The entry itself is torn down at batch end by
- * ri_FastPathEndBatch(); on abort, ResourceOwner releases the cached
- * relations and AtEOXact_RI() NULLs the static cache pointer to prevent
- * any subsequent access.
- */
-typedef struct RI_FastPathEntry
-{
-	RI_FastPathKey key;			/* hash key */
-	Oid			fk_relid;		/* for ri_FastPathEndBatch() */
-	Relation	pk_rel;
-	Relation	idx_rel;
-	TupleTableSlot *pk_slot;
-	TupleTableSlot *fk_slot;
-	MemoryContext flush_cxt;	/* short-lived context for per-flush work */
-
-	/*
-	 * TODO: batch[] is HeapTuple[] because the AFTER trigger machinery
-	 * currently passes tuples as HeapTuples.  Once trigger infrastructure is
-	 * slotified, this should use a slot array or whatever batched tuple
-	 * storage abstraction exists at that point to be TAM-agnostic.
-	 */
-	HeapTuple	batch[RI_FASTPATH_BATCH_SIZE];
-	int			batch_count;
-
-	/*
-	 * true while this entry's batch is being flushed; guards against
-	 * re-entrant ri_FastPathBatchAdd from user code run during the flush.
-	 */
-	bool		flushing;
-
-	/*
-	 * Subtransaction whose resource owner opened this entry's relations.
-	 * AtEOSubXact_RI() drops only entries matching an aborting subxact, so a
-	 * subxact abort during outer-level trigger firing leaves the outer batch
-	 * intact.
-	 */
-	SubTransactionId subid;
-} RI_FastPathEntry;
-
-/*
  * Local data
  */
 static HTAB *ri_constraint_cache = NULL;
 static HTAB *ri_query_cache = NULL;
 static HTAB *ri_compare_cache = NULL;
 static dclist_head ri_constraint_cache_valid_list;
-
-static HTAB *ri_fastpath_cache = NULL;
-static bool ri_fastpath_flushing = false;
 
 /*
  * FastPathMeta objects detached from their cache entry by invalidation, but
@@ -324,6 +230,26 @@ static bool ri_fastpath_flushing = false;
  * InvalidateConstraintCacheCallBack().
  */
 static FastPathMeta *ri_fpmeta_dead_list = NULL;
+
+/*
+ * Stack of the plans being executed by ri_PerformCheck() calls currently
+ * running, i.e. RI queries whose SPI_execute_snapshot() has not returned.
+ * Innermost of those appears last in the array.  A plan that
+ * ri_FetchPreparedPlan() finds invalid cannot be freed while it is on this
+ * stack.  It instead goes on ri_plan_dead_list and is freed by
+ * ri_FreeDeadPlans() once it is no longer on the stack, which is checked
+ * whenever a check finishes normally, or by AtEOXact_RI() at the latest.
+ * Both live in TopMemoryContext.
+ *
+ * ri_PerformCheck() pops its plan whether the query returns or an error
+ * is thrown, by restoring the depth it saw at push time, so the stack is
+ * exact at all times.  A plan on the stack is never freed until the stack
+ * is cut back past it, so no entry can dangle.
+ */
+static SPIPlanPtr *ri_executing_plans = NULL;
+static int	ri_executing_depth = 0;
+static int	ri_executing_maxdepth = 0;
+static List *ri_plan_dead_list = NIL;
 
 /*
  * Local function prototypes
@@ -356,6 +282,9 @@ static void InvalidateConstraintCacheCallBack(Datum arg, SysCacheIdentifier cach
 											  uint32 hashvalue);
 static SPIPlanPtr ri_FetchPreparedPlan(RI_QueryKey *key);
 static void ri_HashPreparedPlan(RI_QueryKey *key, SPIPlanPtr plan);
+static int	ri_PushExecutingPlan(SPIPlanPtr plan);
+static bool ri_PlanIsExecuting(SPIPlanPtr plan);
+static void ri_FreeDeadPlans(void);
 static RI_CompareHashEntry *ri_HashCompareOp(Oid eq_opr, Oid typeid);
 
 static void ri_CheckTrigger(FunctionCallInfo fcinfo, const char *funcname,
@@ -374,18 +303,6 @@ static bool ri_PerformCheck(const RI_ConstraintInfo *riinfo,
 							bool detectNewRows, int expect_OK);
 static bool ri_FastPathCheck(RI_ConstraintInfo *riinfo,
 							 Relation fk_rel, TupleTableSlot *newslot);
-static bool ri_FastPathBatchAdd(RI_ConstraintInfo *riinfo,
-								Relation fk_rel, TupleTableSlot *newslot);
-static void ri_FastPathBatchFlush(RI_FastPathEntry *fpentry, Relation fk_rel,
-								  RI_ConstraintInfo *riinfo);
-static int	ri_FastPathFlushArray(RI_FastPathEntry *fpentry, TupleTableSlot *fk_slot,
-								  const RI_ConstraintInfo *riinfo,
-								  FastPathMeta *fpmeta, Relation fk_rel,
-								  Snapshot snapshot, IndexScanDesc scandesc);
-static int	ri_FastPathFlushLoop(RI_FastPathEntry *fpentry, TupleTableSlot *fk_slot,
-								 const RI_ConstraintInfo *riinfo,
-								 FastPathMeta *fpmeta, Relation fk_rel,
-								 Snapshot snapshot, IndexScanDesc scandesc);
 static bool ri_FastPathProbeOne(Relation pk_rel, Relation idx_rel,
 								IndexScanDesc scandesc, TupleTableSlot *slot,
 								Snapshot snapshot, const RI_ConstraintInfo *riinfo,
@@ -394,16 +311,20 @@ static bool ri_LockPKTuple(Relation pk_rel, TupleTableSlot *slot, Snapshot snap,
 						   bool *concurrently_updated);
 static bool ri_fastpath_is_applicable(const RI_ConstraintInfo *riinfo);
 static bool ri_check_fastpath_index(RI_ConstraintInfo *riinfo,
-									Relation pk_rel, Relation idx_rel);
-static void ri_CheckPermissions(Relation query_rel);
+									Relation fk_rel, Relation pk_rel,
+									Relation idx_rel);
+static void ri_CheckPermissions(const RI_ConstraintInfo *riinfo,
+								Relation query_rel);
 static bool recheck_matched_pk_tuple(Relation idxrel, ScanKeyData *skeys,
 									 int nkeys, TupleTableSlot *new_slot);
+static void ri_CheckFunctionPermissions(const RI_ConstraintInfo *riinfo,
+										const FastPathMeta *fpmeta);
 static void build_index_scankeys(const RI_ConstraintInfo *riinfo,
-								 FastPathMeta *fpmeta,
-								 Relation idx_rel, Datum *pk_vals,
-								 char *pk_nulls, ScanKey skeys);
+								 const FastPathMeta *fpmeta,
+								 Relation idx_rel, const Datum *pk_vals,
+								 ScanKey skeys);
 static void ri_populate_fastpath_metadata(RI_ConstraintInfo *riinfo,
-										  Relation fk_rel, Relation idx_rel);
+										  Relation idx_rel);
 static void ri_ExtractValues(Relation rel, TupleTableSlot *slot,
 							 const RI_ConstraintInfo *riinfo, bool rel_is_pk,
 							 Datum *vals, char *nulls);
@@ -411,10 +332,6 @@ pg_noreturn static void ri_ReportViolation(const RI_ConstraintInfo *riinfo,
 										   Relation pk_rel, Relation fk_rel,
 										   TupleTableSlot *violatorslot, TupleDesc tupdesc,
 										   int queryno, bool is_restrict, bool partgone);
-static RI_FastPathEntry *ri_FastPathGetEntry(RI_ConstraintInfo *riinfo,
-											 Relation fk_rel);
-static void ri_FastPathEndBatch(void *arg);
-static void ri_FastPathTeardown(int depth);
 
 
 /*
@@ -525,35 +442,14 @@ RI_FKey_check(TriggerData *trigdata)
 	 * lock.  This is semantically equivalent to the SPI path below but avoids
 	 * the per-row executor overhead.
 	 *
-	 * ri_FastPathBatchAdd() and ri_FastPathCheck() report the violation
-	 * themselves if no matching PK row is found.  They return false if the
-	 * index checks made after opening the relations require a SPI fallback.
+	 * ri_FastPathCheck() reports the violation itself if no matching PK row
+	 * is found.  It returns false if the checks made after opening the
+	 * relations, on the index and on whether the FK values need a coercion to
+	 * reach the equality operator's input type, require a SPI fallback.
 	 */
-	if (ri_fastpath_is_applicable(riinfo))
-	{
-		if (AfterTriggerIsActive() && !ri_fastpath_flushing)
-		{
-			/* Batched path: buffer and probe in groups */
-			if (ri_FastPathBatchAdd(riinfo, fk_rel, newslot))
-				return PointerGetDatum(NULL);
-		}
-		else
-		{
-			/*
-			 * Per-row path, used when batching is not applicable:
-			 *
-			 * - ALTER TABLE validation, where no after-trigger firing is
-			 * active;
-			 *
-			 * - a re-entrant check from user cast/operator code running
-			 * during a batch flush, since adding a cache entry while
-			 * ri_FastPathEndBatch is iterating the cache could leave it
-			 * unflushed.
-			 */
-			if (ri_FastPathCheck(riinfo, fk_rel, newslot))
-				return PointerGetDatum(NULL);
-		}
-	}
+	if (ri_fastpath_is_applicable(riinfo) &&
+		ri_FastPathCheck(riinfo, fk_rel, newslot))
+		return PointerGetDatum(NULL);
 
 	SPI_connect();
 
@@ -2601,7 +2497,7 @@ get_ri_constraint_root(Oid constrOid)
 }
 
 /*
- * Callback for pg_constraint inval events
+ * Callback for pg_constraint, pg_amop and pg_cast inval events
  *
  * While most syscache callbacks just flush all their entries, pg_constraint
  * gets enough update traffic that it's probably worth being smarter.
@@ -2625,6 +2521,25 @@ InvalidateConstraintCacheCallBack(Datum arg, SysCacheIdentifier cacheid,
 	dlist_mutable_iter iter;
 
 	Assert(ri_constraint_cache != NULL);
+
+	/*
+	 * pg_amop changes can affect any constraint's fast-path metadata, and
+	 * this pg_amop hashvalue can't be matched against the pg_constraint-keyed
+	 * cache entries, so flush them all via the match-everything path below as
+	 * the large-list reset below does.  Being selective would mean mapping
+	 * the change back to the affected constraints, not worth it for DDL this
+	 * rare.
+	 */
+	if (cacheid == AMOPOPID)
+		hashvalue = 0;
+
+	/*
+	 * Likewise for pg_cast: whether a constraint's FK values are
+	 * binary-coercible to the operator's input type, which decides fast-path
+	 * eligibility, can depend on a binary cast, which may be replaced.
+	 */
+	if (cacheid == CASTSOURCETARGET)
+		hashvalue = 0;
 
 	/*
 	 * If the list of currently valid entries gets excessively large, we mark
@@ -2654,13 +2569,12 @@ InvalidateConstraintCacheCallBack(Datum arg, SysCacheIdentifier cacheid,
 			/*
 			 * Detach any fast-path metadata so that the next check
 			 * repopulates it, but do not free it here.  ri_FastPathCheck()
-			 * and the flush routines copy riinfo->fpmeta into a local (and
-			 * take FmgrInfo pointers into it) and then run index scans, tuple
-			 * locking, and user-supplied cast and equality functions, all of
-			 * which can accept invalidation messages and reach this callback.
-			 * Freeing now would leave those callers reading freed memory.
-			 * Queue it instead; AtEOXact_RI() releases it once no RI check
-			 * can be running.
+			 * copies riinfo->fpmeta into a local and then does catalog
+			 * lookups, index scans, tuple locking, and calls equality
+			 * functions, all of which can accept invalidation messages and
+			 * reach this callback.  Freeing now would leave it reading freed
+			 * memory.  Queue it instead; AtEOXact_RI() releases it once no RI
+			 * check can be running.
 			 */
 			if (riinfo->fpmeta)
 			{
@@ -2737,6 +2651,7 @@ ri_PerformCheck(const RI_ConstraintInfo *riinfo,
 	Snapshot	crosscheck_snapshot;
 	int			limit;
 	int			spi_result;
+	int			exec_depth;
 	Oid			save_userid;
 	int			save_sec_context;
 	Datum		vals[RI_MAX_NUMKEYS * 2];
@@ -2828,14 +2743,41 @@ ri_PerformCheck(const RI_ConstraintInfo *riinfo,
 	 * Set fire_triggers to false to ensure that AFTER triggers are queued in
 	 * the outer query's after-trigger context and fire after all RI updates
 	 * on the same row are complete, rather than immediately.
+	 *
+	 * The plan is on the stack of executing plans while the query runs, so
+	 * that a nested check finding it invalid does not free it; see
+	 * ri_FetchPreparedPlan().  Pop it even if the query throws an error, so
+	 * that, whatever catches the error, the stack holds only the plans still
+	 * executing.  We don't free anything in the finally block, so if the
+	 * query throws an error, whatever was queued while it ran stays queued.
+	 * The next check that finishes normally frees it, once no check is
+	 * executing it, or at the latest AtEOXact_RI() does.
 	 */
-	spi_result = SPI_execute_snapshot(qplan,
-									  vals, nulls,
-									  test_snapshot, crosscheck_snapshot,
-									  false, false, limit);
+	exec_depth = ri_PushExecutingPlan(qplan);
+	PG_TRY();
+	{
+		spi_result = SPI_execute_snapshot(qplan,
+										  vals, nulls,
+										  test_snapshot, crosscheck_snapshot,
+										  false, false, limit);
+	}
+	PG_FINALLY();
+	{
+		/* Pop qplan, whether the query returned normally or threw an error. */
+		ri_executing_depth = exec_depth;
+	}
+	PG_END_TRY();
 
 	/* Restore UID and security context */
 	SetUserIdAndSecContext(save_userid, save_sec_context);
+
+	/*
+	 * Free the queued plans that no check is executing any more, which may
+	 * include qplan itself now that it is popped.  Checks further up the
+	 * stack may still be executing others, which stay queued.
+	 */
+	if (ri_plan_dead_list != NIL)
+		ri_FreeDeadPlans();
 
 	/* Check result */
 	if (spi_result < 0)
@@ -2887,10 +2829,19 @@ ri_FastPathCheck(RI_ConstraintInfo *riinfo,
 	Oid			saved_userid;
 	int			saved_sec_context;
 	Snapshot	snapshot;
+	FastPathMeta *fpmeta;
 
 	INJECTION_POINT("ri-before-pk-lock", NULL);
 
 	pk_rel = table_open(riinfo->pk_relid, RowShareLock);
+
+	/*
+	 * The row lock taken below is refused in a read-only transaction unless
+	 * the referenced table is temporary, as ExecCheckXactReadOnly() refuses
+	 * the SPI path's SELECT ... FOR KEY SHARE.
+	 */
+	if (XactReadOnly && !isTempNamespace(RelationGetNamespace(pk_rel)))
+		PreventCommandIfReadOnly("SELECT FOR KEY SHARE");
 
 	/*
 	 * Advance the command counter so the check sees the effects of prior
@@ -2901,12 +2852,12 @@ ri_FastPathCheck(RI_ConstraintInfo *riinfo,
 	 */
 	CommandCounterIncrement();
 
-	/* Re-read the constraint under that lock; see ri_FastPathGetEntry(). */
+	/* Re-read the constraint under that lock. */
 	riinfo = ri_LoadConstraintInfo(riinfo->constraint_id);
 
 	idx_rel = index_open(riinfo->conindid, AccessShareLock);
 
-	if (!ri_check_fastpath_index(riinfo, pk_rel, idx_rel))
+	if (!ri_check_fastpath_index(riinfo, fk_rel, pk_rel, idx_rel))
 	{
 		index_close(idx_rel, NoLock);
 		table_close(pk_rel, NoLock);
@@ -2924,10 +2875,10 @@ ri_FastPathCheck(RI_ConstraintInfo *riinfo,
 	 * InvalidSnapshot, so SPI takes the snapshot after the
 	 * referenced-relation lock has been acquired.
 	 *
-	 * Make this snapshot active too, as SPI does.  STABLE cast and equality
-	 * functions use the active snapshot, so leaving the outer query's
-	 * snapshot active could hide changes made by earlier triggers even though
-	 * the index scan can see them.
+	 * Make this snapshot active too, as SPI does.  STABLE equality functions
+	 * use the active snapshot, so leaving the outer query's snapshot active
+	 * could hide changes made by earlier triggers even though the index scan
+	 * can see them.
 	 */
 	snapshot = RegisterSnapshot(GetTransactionSnapshot());
 	PushActiveSnapshot(snapshot);
@@ -2939,7 +2890,7 @@ ri_FastPathCheck(RI_ConstraintInfo *riinfo,
 						   saved_sec_context |
 						   SECURITY_LOCAL_USERID_CHANGE |
 						   SECURITY_NOFORCE_RLS);
-	ri_CheckPermissions(pk_rel);
+	ri_CheckPermissions(riinfo, pk_rel);
 
 	/*
 	 * Begin the scan under the switched user id, so that any access method
@@ -2956,12 +2907,21 @@ ri_FastPathCheck(RI_ConstraintInfo *riinfo,
 	{
 		/* Reload to ensure it's valid. */
 		riinfo = ri_LoadConstraintInfo(riinfo->constraint_id);
-		ri_populate_fastpath_metadata(riinfo, fk_rel, idx_rel);
+		ri_populate_fastpath_metadata(riinfo, idx_rel);
 	}
-	Assert(riinfo->fpmeta);
+
+	/*
+	 * Use our own pointer to the metadata from here on.  The permission
+	 * checks below look up catalog entries and so can process invalidation
+	 * messages, which detach riinfo->fpmeta (see
+	 * InvalidateConstraintCacheCallBack()); the detached object stays valid
+	 * until AtEOXact_RI().
+	 */
+	fpmeta = riinfo->fpmeta;
+	Assert(fpmeta);
+	ri_CheckFunctionPermissions(riinfo, fpmeta);
 	ri_ExtractValues(fk_rel, newslot, riinfo, false, pk_vals, pk_nulls);
-	build_index_scankeys(riinfo, riinfo->fpmeta, idx_rel, pk_vals, pk_nulls,
-						 skey);
+	build_index_scankeys(riinfo, fpmeta, idx_rel, pk_vals, skey);
 	found = ri_FastPathProbeOne(pk_rel, idx_rel, scandesc, slot,
 								snapshot, riinfo, skey, riinfo->nkeys);
 	SetUserIdAndSecContext(saved_userid, saved_sec_context);
@@ -2978,405 +2938,6 @@ ri_FastPathCheck(RI_ConstraintInfo *riinfo,
 	index_close(idx_rel, NoLock);
 	table_close(pk_rel, NoLock);
 	return true;
-}
-
-/*
- * ri_FastPathBatchAdd
- *		Buffer a FK row for batched probing.
- *
- * Adds the row to the batch buffer.  When the buffer is full, flushes all
- * buffered rows by probing the PK index.  Any violation is reported
- * immediately during the flush via ri_ReportViolation (which does not return).
- *
- * Uses the per-batch cache (RI_FastPathEntry) to avoid per-row relation
- * open/close, slot creation, etc.
- *
- * The batch is also flushed at end of trigger-firing cycle via
- * ri_FastPathEndBatch().
- *
- * Return false if the index is unsuitable, without buffering the row, so the
- * caller can use SPI instead.
- */
-static bool
-ri_FastPathBatchAdd(RI_ConstraintInfo *riinfo,
-					Relation fk_rel, TupleTableSlot *newslot)
-{
-	RI_FastPathEntry *fpentry = ri_FastPathGetEntry(riinfo, fk_rel);
-
-	if (fpentry == NULL)
-		return false;
-
-	/*
-	 * If this entry is already being flushed, a cast function or an operator
-	 * invoked during the flush has re-entered with DML on the same FK.  Fall
-	 * back to the per-row path rather than touching the batch array, which is
-	 * mid-flush.
-	 */
-	if (unlikely(fpentry->flushing))
-		return ri_FastPathCheck(riinfo, fk_rel, newslot);
-
-	/*
-	 * A batch is filled and flushed within a single trigger-firing cycle, so
-	 * every row added to an entry comes from the subtransaction that created
-	 * it.  AtEOSubXact_RI() relies on this to identify an aborting
-	 * subtransaction's entries by the subid stamped at entry creation.
-	 */
-	Assert(fpentry->subid == GetCurrentSubTransactionId());
-
-	/*
-	 * Buffer the row.  A full batch is flushed below and re-entry is handled
-	 * above, so there is always room here; the bounds check just guards the
-	 * array write.
-	 */
-	if (fpentry->batch_count < RI_FASTPATH_BATCH_SIZE)
-	{
-		MemoryContext oldcxt = MemoryContextSwitchTo(fpentry->flush_cxt);
-
-		fpentry->batch[fpentry->batch_count] =
-			ExecCopySlotHeapTuple(newslot);
-		fpentry->batch_count++;
-		MemoryContextSwitchTo(oldcxt);
-	}
-	else
-		elog(ERROR, "RI fast-path batch unexpectedly full");
-
-	/* Flush as soon as the batch is full. */
-	if (fpentry->batch_count == RI_FASTPATH_BATCH_SIZE)
-		ri_FastPathBatchFlush(fpentry, fk_rel, riinfo);
-	return true;
-}
-
-/*
- * ri_FastPathBatchFlush
- *		Flush all buffered FK rows by probing the PK index.
- *
- * Dispatches to ri_FastPathFlushArray() for single-column FKs
- * (using SK_SEARCHARRAY) or ri_FastPathFlushLoop() for multi-column
- * FKs (per-row probing).  Violations are reported immediately via
- * ri_ReportViolation(), which does not return.
- */
-static void
-ri_FastPathBatchFlush(RI_FastPathEntry *fpentry, Relation fk_rel,
-					  RI_ConstraintInfo *riinfo)
-{
-	Relation	pk_rel = fpentry->pk_rel;
-	Relation	idx_rel = fpentry->idx_rel;
-	TupleTableSlot *fk_slot = fpentry->fk_slot;
-	Snapshot	snapshot;
-	IndexScanDesc scandesc;
-	Oid			saved_userid;
-	int			saved_sec_context;
-	MemoryContext oldcxt;
-	FastPathMeta *fpmeta;
-	int			violation_index;
-
-	if (fpentry->batch_count == 0)
-		return;
-
-	/*
-	 * CCI and security context switch are done once for the entire batch.
-	 * Per-row CCI is unnecessary because by the time a flush runs, all AFTER
-	 * triggers for the buffered rows have already fired (trigger invocations
-	 * strictly alternate per row), so a single CCI advances past all their
-	 * effects.  Per-row security context switch is unnecessary because each
-	 * row's probe runs entirely as the PK table owner, same as the SPI path
-	 * -- the only difference is that the SPI path sets and restores the
-	 * context per row whereas we do it once around the whole batch.
-	 */
-	CommandCounterIncrement();
-	snapshot = RegisterSnapshot(GetTransactionSnapshot());
-
-	/*
-	 * build_index_scankeys() may palloc cast results for cross-type FKs. Use
-	 * the entry's short-lived flush context so these don't accumulate across
-	 * batches.
-	 */
-	oldcxt = MemoryContextSwitchTo(fpentry->flush_cxt);
-
-	GetUserIdAndSecContext(&saved_userid, &saved_sec_context);
-	SetUserIdAndSecContext(RelationGetForm(pk_rel)->relowner,
-						   saved_sec_context |
-						   SECURITY_LOCAL_USERID_CHANGE |
-						   SECURITY_NOFORCE_RLS);
-
-	/*
-	 * Check that the current user has permission to access pk_rel. Done here
-	 * rather than at entry creation so that permission changes between
-	 * flushes are respected, matching the per-row behavior of the SPI path,
-	 * albeit checked once per flush rather than once per row, like in
-	 * ri_FastPathCheck().
-	 */
-	ri_CheckPermissions(pk_rel);
-
-	/*
-	 * Begin the scan under the switched user id, so that any access method
-	 * code invoked by index_beginscan() runs as the PK relation's owner.  For
-	 * btree this has no functional consequence, but it keeps the ordering
-	 * correct for out-of-tree access methods.
-	 */
-	scandesc = index_beginscan(pk_rel, idx_rel, false, snapshot, NULL,
-							   riinfo->nkeys, 0, SO_NONE);
-
-	if (riinfo->fpmeta == NULL)
-	{
-		/* Reload to ensure it's valid. */
-		riinfo = ri_LoadConstraintInfo(riinfo->constraint_id);
-		ri_populate_fastpath_metadata(riinfo, fk_rel, idx_rel);
-	}
-	Assert(riinfo->fpmeta);
-
-	/*
-	 * Take our own reference to the metadata for the duration of the flush.
-	 * The probe below runs user-defined cast and equality functions, which
-	 * can accept invalidation messages; InvalidateConstraintCacheCallBack()
-	 * then clears riinfo->fpmeta, so re-reading it partway through the batch
-	 * would find NULL.  The object itself stays valid until AtEOXact_RI().
-	 */
-	fpmeta = riinfo->fpmeta;
-
-	/*
-	 * The probe runs user-defined cast and equality functions.  Set the
-	 * flushing flag around it so a re-entrant ri_FastPathBatchAdd on this
-	 * entry takes the per-row path, and clear it even on error so the entry
-	 * is reusable if the error is caught by a savepoint.
-	 */
-	Assert(!fpentry->flushing);
-	fpentry->flushing = true;
-	PG_TRY();
-	{
-		/* Skip array overhead for single-row batches. */
-		if (riinfo->nkeys == 1 && fpentry->batch_count > 1)
-			violation_index = ri_FastPathFlushArray(fpentry, fk_slot, riinfo,
-													fpmeta, fk_rel, snapshot,
-													scandesc);
-		else
-			violation_index = ri_FastPathFlushLoop(fpentry, fk_slot, riinfo,
-												   fpmeta, fk_rel, snapshot,
-												   scandesc);
-	}
-	PG_FINALLY();
-	{
-		fpentry->flushing = false;
-		fpentry->batch_count = 0;
-	}
-	PG_END_TRY();
-
-	SetUserIdAndSecContext(saved_userid, saved_sec_context);
-	UnregisterSnapshot(snapshot);
-	index_endscan(scandesc);
-
-	if (violation_index >= 0)
-	{
-		ExecStoreHeapTuple(fpentry->batch[violation_index], fk_slot, false);
-		ri_ReportViolation(riinfo, pk_rel, fk_rel,
-						   fk_slot, NULL,
-						   RI_PLAN_CHECK_LOOKUPPK, false, false);
-	}
-
-	MemoryContextReset(fpentry->flush_cxt);
-	MemoryContextSwitchTo(oldcxt);
-}
-
-/*
- * ri_FastPathFlushLoop
- *		Multi-column fallback: probe the index once per buffered row.
- *
- * Used for composite foreign keys where SK_SEARCHARRAY does not
- * apply, and also for single-row batches of single-column FKs where
- * the array overhead is not worth it.
- *
- * Returns the index of the first violating row in the batch array, or -1 if
- * all rows are valid.
- */
-static int
-ri_FastPathFlushLoop(RI_FastPathEntry *fpentry, TupleTableSlot *fk_slot,
-					 const RI_ConstraintInfo *riinfo, FastPathMeta *fpmeta,
-					 Relation fk_rel, Snapshot snapshot,
-					 IndexScanDesc scandesc)
-{
-	Relation	pk_rel = fpentry->pk_rel;
-	Relation	idx_rel = fpentry->idx_rel;
-	TupleTableSlot *pk_slot = fpentry->pk_slot;
-	Datum		pk_vals[INDEX_MAX_KEYS];
-	char		pk_nulls[INDEX_MAX_KEYS];
-	ScanKeyData skey[INDEX_MAX_KEYS];
-	bool		found = true;
-
-	for (int i = 0; i < fpentry->batch_count; i++)
-	{
-		ExecStoreHeapTuple(fpentry->batch[i], fk_slot, false);
-		ri_ExtractValues(fk_rel, fk_slot, riinfo, false, pk_vals, pk_nulls);
-		build_index_scankeys(riinfo, fpmeta, idx_rel, pk_vals, pk_nulls, skey);
-
-		found = ri_FastPathProbeOne(pk_rel, idx_rel, scandesc, pk_slot,
-									snapshot, riinfo, skey, riinfo->nkeys);
-
-		/* Report first unmatched row */
-		if (!found)
-			return i;
-	}
-
-	/* All pass. */
-	return -1;
-}
-
-/*
- * ri_FastPathFlushArray
- *		Single-column fast path using SK_SEARCHARRAY.
- *
- * Builds an array of FK values and does one index scan with
- * SK_SEARCHARRAY.  The index AM sorts and deduplicates the array
- * internally, then walks matching leaf pages in order.  Each
- * matched PK tuple is locked and rechecked as before; a matched[]
- * bitmap tracks which batch items were satisfied.
- *
- * Returns the index of the first violating row in the batch array, or -1 if
- * all rows are valid.
- */
-static int
-ri_FastPathFlushArray(RI_FastPathEntry *fpentry, TupleTableSlot *fk_slot,
-					  const RI_ConstraintInfo *riinfo, FastPathMeta *fpmeta,
-					  Relation fk_rel, Snapshot snapshot,
-					  IndexScanDesc scandesc)
-{
-	Relation	pk_rel = fpentry->pk_rel;
-	Relation	idx_rel = fpentry->idx_rel;
-	TupleTableSlot *pk_slot = fpentry->pk_slot;
-	Datum		search_vals[RI_FASTPATH_BATCH_SIZE];
-	bool		matched[RI_FASTPATH_BATCH_SIZE];
-	int			nvals = fpentry->batch_count;
-	Datum		pk_vals[INDEX_MAX_KEYS];
-	char		pk_nulls[INDEX_MAX_KEYS];
-	ScanKeyData skey[1];
-	FmgrInfo   *cast_func_finfo;
-	FmgrInfo   *eq_opr_finfo;
-	Oid			elem_type;
-	int16		elem_len;
-	bool		elem_byval;
-	char		elem_align;
-	ArrayType  *arr;
-
-	Assert(fpmeta);
-
-	memset(matched, 0, nvals * sizeof(bool));
-
-	/*
-	 * Extract FK values, casting to the operator's expected input type if
-	 * needed (e.g. int8 FK -> int4 for int48eq).
-	 */
-	cast_func_finfo = &fpmeta->cast_func_finfo[0];
-	eq_opr_finfo = &fpmeta->eq_opr_finfo[0];
-	for (int i = 0; i < nvals; i++)
-	{
-		ExecStoreHeapTuple(fpentry->batch[i], fk_slot, false);
-		ri_ExtractValues(fk_rel, fk_slot, riinfo, false, pk_vals, pk_nulls);
-
-		/* Cast if needed (e.g. int8 FK -> numeric PK) */
-		if (OidIsValid(cast_func_finfo->fn_oid))
-			search_vals[i] = FunctionCall3(cast_func_finfo,
-										   pk_vals[0],
-										   Int32GetDatum(-1),
-										   BoolGetDatum(false));
-		else
-			search_vals[i] = pk_vals[0];
-	}
-
-	/*
-	 * Array element type must match the operator's right-hand input type,
-	 * which is what the index comparison expects on the search side.
-	 * ri_populate_fastpath_metadata() stores exactly this via
-	 * get_op_opfamily_properties(), which returns the operator's right-hand
-	 * type as the subtype for cross-type operators (e.g. int8 for int48eq)
-	 * and the common type for same-type operators.
-	 */
-	elem_type = fpmeta->subtypes[0];
-	Assert(OidIsValid(elem_type));
-	get_typlenbyvalalign(elem_type, &elem_len, &elem_byval, &elem_align);
-
-	arr = construct_array(search_vals, nvals,
-						  elem_type, elem_len, elem_byval, elem_align);
-
-	/*
-	 * Build scan key with SK_SEARCHARRAY.  The index AM code will internally
-	 * sort and deduplicate, then walk leaf pages in order.
-	 *
-	 * ri_check_fastpath_index() restricts the fast path to btree indexes,
-	 * which support SK_SEARCHARRAY.
-	 *
-	 * This path handles single-column FKs only, so index_attnos[0] == 1.
-	 */
-	Assert(idx_rel->rd_indam->amsearcharray);
-	Assert(fpmeta->index_attnos[0] == 1);
-	ScanKeyEntryInitialize(&skey[0],
-						   SK_SEARCHARRAY,
-						   fpmeta->index_attnos[0],
-						   fpmeta->strats[0],
-						   fpmeta->subtypes[0],
-						   idx_rel->rd_indcollation[fpmeta->index_attnos[0] - 1],
-						   fpmeta->regops[0],
-						   PointerGetDatum(arr));
-
-	index_rescan(scandesc, skey, 1, NULL, 0);
-
-	/*
-	 * Walk all matches.  The index AM returns them in index order.  For each
-	 * match, find which batch item(s) it satisfies.
-	 */
-	while (table_index_getnext_slot(scandesc, ForwardScanDirection, pk_slot))
-	{
-		Datum		found_val;
-		bool		found_null;
-
-		/*
-		 * No key recheck is needed here, so we have no use for
-		 * concurrently_updated.  Unlike ri_FastPathProbeOne(), which takes
-		 * the index scan's word for it that the tuple matches, this path
-		 * compares the key against every buffered FK value below, and it does
-		 * so using found_val, which is read out of the version we actually
-		 * locked.  A concurrent key update is therefore caught by that
-		 * comparison: the batch item that led us to this tuple is left
-		 * unmatched and reported as a violation.
-		 */
-		if (!ri_LockPKTuple(pk_rel, pk_slot, snapshot, NULL))
-			continue;
-
-		/*
-		 * Extract the PK value from the matched and locked tuple.
-		 *
-		 * A foreign key may reference a nullable unique column, not just a
-		 * NOT NULL primary key.  If ri_LockPKTuple() chased an update chain
-		 * to a version whose referenced key is now NULL, that version cannot
-		 * equal any buffered (non-null) FK value, so skip it.  This mirrors
-		 * the SPI path, where the requalifying "pkatt = $n" yields NULL and
-		 * the row is not returned.
-		 */
-		found_val = slot_getattr(pk_slot, riinfo->pk_attnums[0], &found_null);
-		if (found_null)
-			continue;
-
-		/*
-		 * Linear scan to mark all batch items matching this PK value.
-		 * O(batch_size) per match, O(batch_size^2) worst case -- fine for the
-		 * current batch size of 64.
-		 */
-		for (int i = 0; i < nvals; i++)
-		{
-			if (!matched[i] &&
-				DatumGetBool(FunctionCall2Coll(eq_opr_finfo,
-											   idx_rel->rd_indcollation[0],
-											   found_val,
-											   search_vals[i])))
-				matched[i] = true;
-		}
-	}
-
-	/* Report first unmatched row */
-	for (int i = 0; i < nvals; i++)
-		if (!matched[i])
-			return i;
-
-	/* All pass. */
-	return -1;
 }
 
 /*
@@ -3421,11 +2982,9 @@ ri_FastPathProbeOne(Relation pk_rel, Relation idx_rel,
  * Calls table_tuple_lock() directly with handling specific to RI checks.
  * Returns true if the tuple was successfully locked.
  *
- * If concurrently_updated is not NULL, sets *concurrently_updated to true
- * if the locked tuple was reached by following an update chain
- * (tmfd.traversed), indicating the caller should recheck the key.  Callers
- * that compare the locked tuple's key against the value they were looking
- * for anyway can pass NULL.
+ * Sets *concurrently_updated to true if the locked tuple was reached
+ * by following an update chain (tmfd.traversed), indicating the caller
+ * should recheck the key.
  */
 static bool
 ri_LockPKTuple(Relation pk_rel, TupleTableSlot *slot, Snapshot snap,
@@ -3435,21 +2994,28 @@ ri_LockPKTuple(Relation pk_rel, TupleTableSlot *slot, Snapshot snap,
 	TM_Result	result;
 	int			lockflags = TUPLE_LOCK_FLAG_LOCK_UPDATE_IN_PROGRESS;
 
-	if (concurrently_updated)
-		*concurrently_updated = false;
+	*concurrently_updated = false;
 
 	if (!IsolationUsesXactSnapshot())
 		lockflags |= TUPLE_LOCK_FLAG_FIND_LAST_VERSION;
 
+	/*
+	 * Lock as of the command ID the scan's snapshot was taken with, as
+	 * ExecLockRows() uses the es_output_cid fixed when its query started.
+	 * User code run during the scan, such as an equality function, may have
+	 * advanced the current command ID since; with that, a row it updated
+	 * would look updated by an earlier command (TM_Invisible) rather than by
+	 * this one (TM_SelfModified).
+	 */
 	result = table_tuple_lock(pk_rel, &slot->tts_tid, snap,
-							  slot, GetCurrentCommandId(false),
+							  slot, snap->curcid,
 							  LockTupleKeyShare, LockWaitBlock,
 							  lockflags, &tmfd);
 
 	switch (result)
 	{
 		case TM_Ok:
-			if (tmfd.traversed && concurrently_updated)
+			if (tmfd.traversed)
 				*concurrently_updated = true;
 			return true;
 
@@ -3495,8 +3061,11 @@ ri_LockPKTuple(Relation pk_rel, TupleTableSlot *slot, Snapshot snap,
 }
 
 /*
- * Apply the checks that do not require opening the referenced index.  An
- * unknown state still needs ri_check_fastpath_index() before using it.
+ * Apply the cheap checks that depend only on riinfo; this runs for every
+ * row.  Checks that need the referenced index or catalog lookups are made
+ * once by ri_check_fastpath_index(), which caches the result in
+ * fastpath_state; an unknown state still needs it before using the fast
+ * path.
  */
 static bool
 ri_fastpath_is_applicable(const RI_ConstraintInfo *riinfo)
@@ -3521,16 +3090,18 @@ ri_fastpath_is_applicable(const RI_ConstraintInfo *riinfo)
 }
 
 /*
- * Check index-dependent eligibility lazily, like fast-path scan metadata.
- * Cache both success and failure until the constraint information is reloaded.
+ * Check eligibility that depends on the index or on the FK column types
+ * lazily, like fast-path scan metadata.  Cache both success and failure until
+ * the constraint information is reloaded.
  *
  * The caller has locked the referenced table, reloaded conindid, and opened
  * the index.  Looking up index properties in ri_LoadConstraintInfo() would
  * race with REINDEX CONCURRENTLY dropping an index read before that lock.
- * The index-property checks use the held relation descriptors.
+ * The index-property checks use the held relation descriptors, and the check
+ * of the FK column types uses fk_rel.
  */
 static bool
-ri_check_fastpath_index(RI_ConstraintInfo *riinfo,
+ri_check_fastpath_index(RI_ConstraintInfo *riinfo, Relation fk_rel,
 						Relation pk_rel, Relation idx_rel)
 {
 	/* Opening the index can have processed further invalidations. */
@@ -3541,8 +3112,11 @@ ri_check_fastpath_index(RI_ConstraintInfo *riinfo,
 		return riinfo->fastpath_state == RI_FASTPATH_USABLE;
 
 	/*
-	 * Unique indexes provided by other access methods can support FKs, but
-	 * the direct probe and SK_SEARCHARRAY implementation assume btree.
+	 * The fast path probes the referenced index directly.  A foreign key's
+	 * referenced index need not be a primary key; transformFkeyCheckAttrs()
+	 * accepts any unique index, so an out-of-tree amcanunique access method
+	 * could reach here.  Restrict the fast path to btree; other access
+	 * methods fall back to SPI.
 	 */
 	if (idx_rel->rd_rel->relam != BTREE_AM_OID)
 	{
@@ -3566,19 +3140,74 @@ ri_check_fastpath_index(RI_ConstraintInfo *riinfo,
 		}
 	}
 
+	/*
+	 * The equality operator stored in pg_constraint must still be an equality
+	 * member of the index opfamily.  When it is not, the direct fast-path
+	 * probe errors, so mark the fast path unusable and fall back to SPI,
+	 * which uses the same operator in a query where the planner simply
+	 * declines the index.
+	 */
+	for (int i = 0; i < riinfo->nkeys; i++)
+	{
+		int			idx_col;
+
+		for (idx_col = 0; idx_col < idx_rel->rd_index->indnkeyatts; idx_col++)
+		{
+			if (idx_rel->rd_index->indkey.values[idx_col] ==
+				riinfo->pk_attnums[i])
+				break;
+		}
+		Assert(idx_col < idx_rel->rd_index->indnkeyatts);
+
+		if (get_op_opfamily_strategy(riinfo->pf_eq_oprs[i],
+									 idx_rel->rd_opfamily[idx_col]) != BTEqualStrategyNumber)
+		{
+			riinfo->fastpath_state = RI_FASTPATH_UNUSABLE;
+			return false;
+		}
+	}
+
+	/*
+	 * The fast path passes FK values to the equality operator as they are, so
+	 * it needs the FK type to be binary-coercible to the operator's right
+	 * input type.  That covers cross-type operators, which take the FK type
+	 * directly, domains, and binary-compatible types.  Any other coercion is
+	 * left to SPI, which applies it as part of the query.
+	 */
+	for (int i = 0; i < riinfo->nkeys; i++)
+	{
+		Oid			fk_type = RIAttType(fk_rel, riinfo->fk_attnums[i]);
+		Oid			lefttype;
+		Oid			righttype;
+
+		op_input_types(riinfo->pf_eq_oprs[i], &lefttype, &righttype);
+		if (!IsBinaryCoercible(fk_type, righttype))
+		{
+			riinfo->fastpath_state = RI_FASTPATH_UNUSABLE;
+			return false;
+		}
+	}
+
 	riinfo->fastpath_state = RI_FASTPATH_USABLE;
 	return true;
 }
 
 /*
  * ri_CheckPermissions
- *   Check that the current user has permissions to look into the schema of
- *   and SELECT from 'query_rel'
+ *		Check permissions for the SELECT ... FOR KEY SHARE used by the SPI
+ *		path, as the referenced table's owner.
+ *
+ * Go through ExecCheckPermissions() with a manufactured range table so that
+ * ExecutorCheckPerms_hook gets control, as it does for the query the SPI
+ * path executes.
  */
 static void
-ri_CheckPermissions(Relation query_rel)
+ri_CheckPermissions(const RI_ConstraintInfo *riinfo, Relation query_rel)
 {
 	AclResult	aclresult;
+	AclMode		requiredPerms = ACL_SELECT | ACL_SELECT_FOR_UPDATE;
+	RangeTblEntry *rte;
+	RTEPermissionInfo *perminfo;
 
 	/* USAGE on schema. */
 	aclresult = object_aclcheck(NamespaceRelationId,
@@ -3588,12 +3217,29 @@ ri_CheckPermissions(Relation query_rel)
 		aclcheck_error(aclresult, OBJECT_SCHEMA,
 					   get_namespace_name(RelationGetNamespace(query_rel)));
 
-	/* SELECT on relation. */
-	aclresult = pg_class_aclcheck(RelationGetRelid(query_rel), GetUserId(),
-								  ACL_SELECT);
-	if (aclresult != ACLCHECK_OK)
-		aclcheck_error(aclresult, OBJECT_TABLE,
-					   RelationGetRelationName(query_rel));
+	/*
+	 * SELECT is needed only on the referenced key columns.  FOR KEY SHARE
+	 * also needs UPDATE privilege, which may be granted on any column; leave
+	 * updatedCols empty as the SPI query does.
+	 */
+	perminfo = makeNode(RTEPermissionInfo);
+	perminfo->relid = RelationGetRelid(query_rel);
+	perminfo->requiredPerms = requiredPerms;
+	for (int i = 0; i < riinfo->nkeys; i++)
+	{
+		int			attno = riinfo->pk_attnums[i] - FirstLowInvalidHeapAttributeNumber;
+
+		perminfo->selectedCols = bms_add_member(perminfo->selectedCols, attno);
+	}
+
+	rte = makeNode(RangeTblEntry);
+	rte->rtekind = RTE_RELATION;
+	rte->relid = RelationGetRelid(query_rel);
+	rte->relkind = query_rel->rd_rel->relkind;
+	rte->rellockmode = RowShareLock;
+	rte->perminfoindex = 1;
+
+	(void) ExecCheckPermissions(list_make1(rte), list_make1(perminfo), true);
 }
 
 /*
@@ -3653,35 +3299,51 @@ recheck_matched_pk_tuple(Relation idxrel, ScanKeyData *skeys, int nkeys,
 }
 
 /*
+ * ri_CheckFunctionPermissions
+ *		Check EXECUTE privilege on the functions the fast path invokes on the
+ *		FK values, as the referenced table's owner.
+ *
+ * This parallels the checks ExecInitFunc() performs when the SPI path
+ * initializes its generated query, where the equality operator's function
+ * appears in the WHERE clause.  The fast path is not used when the FK values
+ * need coercion (see ri_check_fastpath_index()), so that is the only function
+ * to check.  Call with the user id already switched to the referenced table's
+ * owner.
+ */
+static void
+ri_CheckFunctionPermissions(const RI_ConstraintInfo *riinfo,
+							const FastPathMeta *fpmeta)
+{
+	for (int i = 0; i < riinfo->nkeys; i++)
+	{
+		Oid			funcid = fpmeta->regops[i];
+		AclResult	aclresult;
+
+		aclresult = object_aclcheck(ProcedureRelationId, funcid,
+									GetUserId(), ACL_EXECUTE);
+		if (aclresult != ACLCHECK_OK)
+			aclcheck_error(aclresult, OBJECT_FUNCTION,
+						   get_func_name(funcid));
+		InvokeFunctionExecuteHook(funcid);
+	}
+}
+
+/*
  * build_index_scankeys
  *		Build ScanKeys for a direct index probe of the PK's unique index.
  *
- * Uses cached compare entries, operator procedures, and strategy numbers
- * from ri_populate_fastpath_metadata() rather than looking them up on
- * each invocation.  Casts FK values to the operator's expected input
- * type if needed.
+ * Uses operator procedures and strategy numbers cached by
+ * ri_populate_fastpath_metadata() rather than looking them up on each
+ * invocation.  The FK values are used as they are: the fast path is only
+ * used when they need no coercion to the operator's input type.
  */
 static void
 build_index_scankeys(const RI_ConstraintInfo *riinfo,
-					 FastPathMeta *fpmeta,
-					 Relation idx_rel, Datum *pk_vals,
-					 char *pk_nulls, ScanKey skeys)
+					 const FastPathMeta *fpmeta,
+					 Relation idx_rel, const Datum *pk_vals,
+					 ScanKey skeys)
 {
 	Assert(fpmeta);
-
-	/*
-	 * May need to cast each of the individual values of the foreign key to
-	 * the corresponding PK column's type if the equality operator demands it.
-	 */
-	for (int i = 0; i < riinfo->nkeys; i++)
-	{
-		if (pk_nulls[i] != 'n' &&
-			OidIsValid(fpmeta->cast_func_finfo[i].fn_oid))
-			pk_vals[i] = FunctionCall3(&fpmeta->cast_func_finfo[i],
-									   pk_vals[i],
-									   Int32GetDatum(-1),	/* typmod */
-									   BoolGetDatum(false));	/* implicit coercion */
-	}
 
 	/*
 	 * Set up ScanKeys for the index scan. This is essentially how
@@ -3707,13 +3369,12 @@ build_index_scankeys(const RI_ConstraintInfo *riinfo,
  * ri_populate_fastpath_metadata
  *		Cache per-key metadata needed by build_index_scankeys().
  *
- * Looks up the compare hash entry, operator procedure OID, and index
- * strategy/subtype for each key column.  Called lazily on first use
- * and persists for the lifetime of the RI_ConstraintInfo entry.
+ * Looks up the operator procedure OID and index strategy/subtype for each
+ * key column.  Called lazily on first use and persists for the lifetime of
+ * the RI_ConstraintInfo entry.
  */
 static void
-ri_populate_fastpath_metadata(RI_ConstraintInfo *riinfo,
-							  Relation fk_rel, Relation idx_rel)
+ri_populate_fastpath_metadata(RI_ConstraintInfo *riinfo, Relation idx_rel)
 {
 	FastPathMeta *fpmeta;
 	MemoryContext oldcxt = MemoryContextSwitchTo(TopMemoryContext);
@@ -3724,16 +3385,10 @@ ri_populate_fastpath_metadata(RI_ConstraintInfo *riinfo,
 	fpmeta = palloc_object(FastPathMeta);
 	fpmeta->next_dead = NULL;
 
-	/* Scratch context for the cached FmgrInfos' fn_mcxt; see FastPathMeta. */
-	fpmeta->scratch_cxt = AllocSetContextCreate(TopMemoryContext,
-												"RI fast-path finfo scratch",
-												ALLOCSET_SMALL_SIZES);
 	for (int i = 0; i < riinfo->nkeys; i++)
 	{
 		Oid			eq_opr = riinfo->pf_eq_oprs[i];
-		Oid			typeid = RIAttType(fk_rel, riinfo->fk_attnums[i]);
 		Oid			lefttype;
-		RI_CompareHashEntry *entry = ri_HashCompareOp(eq_opr, typeid);
 		int			idx_col;
 
 		/*
@@ -3752,10 +3407,6 @@ ri_populate_fastpath_metadata(RI_ConstraintInfo *riinfo,
 		/* 1-based attribute number */
 		fpmeta->index_attnos[i] = idx_col + 1;
 
-		fmgr_info_copy(&fpmeta->cast_func_finfo[i], &entry->cast_func_finfo,
-					   fpmeta->scratch_cxt);
-		fmgr_info_copy(&fpmeta->eq_opr_finfo[i], &entry->eq_opr_finfo,
-					   fpmeta->scratch_cxt);
 		fpmeta->regops[i] = get_opcode(eq_opr);
 
 		get_op_opfamily_properties(eq_opr,
@@ -4022,8 +3673,14 @@ ri_InitHashTables(void)
 									  RI_INIT_CONSTRAINTHASHSIZE,
 									  &ctl, HASH_ELEM | HASH_BLOBS);
 
-	/* Arrange to flush cache on pg_constraint changes */
+	/* Arrange to flush cache on pg_constraint, pg_amop or pg_cast changes */
 	CacheRegisterSyscacheCallback(CONSTROID,
+								  InvalidateConstraintCacheCallBack,
+								  (Datum) 0);
+	CacheRegisterSyscacheCallback(AMOPOPID,
+								  InvalidateConstraintCacheCallBack,
+								  (Datum) 0);
+	CacheRegisterSyscacheCallback(CASTSOURCETARGET,
 								  InvalidateConstraintCacheCallBack,
 								  (Datum) 0);
 
@@ -4083,12 +3740,32 @@ ri_FetchPreparedPlan(RI_QueryKey *key)
 		return plan;
 
 	/*
-	 * Otherwise we might as well flush the cached plan now, to free a little
-	 * memory space before we make a new one.
+	 * Otherwise, detach the stale plan from the entry so that the caller's
+	 * replacement can be hashed under the same key, and free it if we can.
+	 *
+	 * We can't if an RI check further up the stack is executing this very
+	 * plan.  The check's query can run user-defined code (a cast function
+	 * applied to the FK values, or a trigger fired by a cascaded update or
+	 * delete, say) whose DML fires another RI check for the same constraint,
+	 * and hence the same query key, before the outer SPI_execute_snapshot()
+	 * returns.  If the plan has been invalidated in between, freeing it here
+	 * would pull the SPIPlan out from under the outer _SPI_execute_plan(). So
+	 * in that case queue it on ri_plan_dead_list, to be freed once no check
+	 * is executing it any more.
 	 */
 	entry->plan = NULL;
 	if (plan)
-		SPI_freeplan(plan);
+	{
+		if (!ri_PlanIsExecuting(plan))
+			SPI_freeplan(plan);
+		else
+		{
+			MemoryContext oldcxt = MemoryContextSwitchTo(TopMemoryContext);
+
+			ri_plan_dead_list = lappend(ri_plan_dead_list, plan);
+			MemoryContextSwitchTo(oldcxt);
+		}
+	}
 
 	return NULL;
 }
@@ -4120,6 +3797,91 @@ ri_HashPreparedPlan(RI_QueryKey *key, SPIPlanPtr plan)
 											  HASH_ENTER, &found);
 	Assert(!found || entry->plan == NULL);
 	entry->plan = plan;
+}
+
+
+/*
+ * ri_PushExecutingPlan -
+ *
+ * Record that ri_PerformCheck() is about to execute plan.  Returns the depth
+ * of the stack before the push; the caller pops by setting
+ * ri_executing_depth back to it when SPI_execute_snapshot() returns or
+ * throws an error.
+ */
+static int
+ri_PushExecutingPlan(SPIPlanPtr plan)
+{
+	int			depth = ri_executing_depth;
+
+	if (ri_executing_depth >= ri_executing_maxdepth)
+	{
+		int			newmax = Max(8, ri_executing_maxdepth * 2);
+
+		if (ri_executing_plans == NULL)
+			ri_executing_plans = (SPIPlanPtr *)
+				MemoryContextAlloc(TopMemoryContext,
+								   newmax * sizeof(SPIPlanPtr));
+		else
+			ri_executing_plans = (SPIPlanPtr *)
+				repalloc(ri_executing_plans, newmax * sizeof(SPIPlanPtr));
+		ri_executing_maxdepth = newmax;
+	}
+	ri_executing_plans[ri_executing_depth++] = plan;
+
+	return depth;
+}
+
+/*
+ * ri_PlanIsExecuting -
+ *
+ * Is plan being executed by an ri_PerformCheck() call in progress?  The
+ * stack is as deep as RI checks nest, so a linear scan is fine.
+ */
+static bool
+ri_PlanIsExecuting(SPIPlanPtr plan)
+{
+	for (int i = 0; i < ri_executing_depth; i++)
+	{
+		if (ri_executing_plans[i] == plan)
+			return true;
+	}
+	return false;
+}
+
+/*
+ * ri_FreeDeadPlans -
+ *
+ * Free the plans queued on ri_plan_dead_list that no RI check is executing
+ * any more, keeping the others queued.  With the stack empty, that is all of
+ * them.
+ */
+static void
+ri_FreeDeadPlans(void)
+{
+	List	   *plans = ri_plan_dead_list;
+	ListCell   *lc;
+
+	/*
+	 * Detach the list from the static before freeing, so that an error while
+	 * freeing a plan does not leave a dangling pointer to a half-freed plan
+	 * in it.  Not expected, but we may be called from the abort path, where
+	 * no further cleanup pass would come to fix that up.
+	 */
+	ri_plan_dead_list = NIL;
+
+	foreach(lc, plans)
+	{
+		SPIPlanPtr	plan = (SPIPlanPtr) lfirst(lc);
+
+		if (ri_PlanIsExecuting(plan))
+			continue;
+		SPI_freeplan(plan);
+		plans = foreach_delete_current(plans, lc);
+	}
+
+	/* Put back whatever is still executing, if any. */
+	Assert(plans == NIL || ri_executing_depth > 0);
+	ri_plan_dead_list = plans;
 }
 
 
@@ -4231,6 +3993,16 @@ ri_CompareWithCast(Oid eq_opr, Oid typeid, Oid collid,
 	/* Do we need to cast the values? */
 	if (OidIsValid(entry->cast_func_finfo.fn_oid))
 	{
+		Oid			castfunc = entry->cast_func_finfo.fn_oid;
+		AclResult	aclresult;
+
+		aclresult = object_aclcheck(ProcedureRelationId, castfunc,
+									GetUserId(), ACL_EXECUTE);
+		if (aclresult != ACLCHECK_OK)
+			aclcheck_error(aclresult, OBJECT_FUNCTION,
+						   get_func_name(castfunc));
+		InvokeFunctionExecuteHook(castfunc);
+
 		lhs = FunctionCall3(&entry->cast_func_finfo,
 							lhs,
 							Int32GetDatum(-1),	/* typmod */
@@ -4265,11 +4037,8 @@ ri_CompareWithCast(Oid eq_opr, Oid typeid, Oid collid,
 /*
  * ri_HashCompareOp -
  *
- * Look up or create a cache entry for the given equality operator and
- * the caller's value type (typeid).  The entry holds the operator's
- * FmgrInfo and, if typeid doesn't match what the operator expects as
- * its right-hand input, a cast function to coerce the value before
- * comparison.
+ * See if we know how to compare two values, and create a new hash entry
+ * if not.
  */
 static RI_CompareHashEntry *
 ri_HashCompareOp(Oid eq_opr, Oid typeid)
@@ -4325,15 +4094,8 @@ ri_HashCompareOp(Oid eq_opr, Oid typeid)
 		 * moment since that will never be generated for implicit coercions.
 		 */
 		op_input_types(eq_opr, &lefttype, &righttype);
-
-		/*
-		 * pf_eq_oprs (used by the fast path) can be cross-type when the FK
-		 * and PK columns differ in type, e.g. int48eq for int4 PK / int8 FK.
-		 * If the FK column's type, or the base type of a domain over it,
-		 * already matches what the operator expects as its right-hand input,
-		 * no cast is needed.
-		 */
-		if (getBaseType(typeid) == righttype)
+		Assert(lefttype == righttype);
+		if (typeid == lefttype)
 			castfunc = InvalidOid;	/* simplest case */
 		else
 		{
@@ -4397,413 +4159,51 @@ RI_FKey_trigger_type(Oid tgfoid)
 }
 
 /*
- * ri_FastPathEndBatch
- *		Flush remaining rows and tear down cached state.
- *
- * Registered as an AfterTriggerBatchCallback.  Note: the flush can
- * do real work (CCI, security context switch, index probes) and can
- * throw ERROR on a constraint violation.  If that happens,
- * ri_FastPathTeardown never runs; ResourceOwner releases the cached
- * relations and AtEOXact_RI() resets the static state on the abort path.
- */
-static void
-ri_FastPathEndBatch(void *arg)
-{
-	HASH_SEQ_STATUS status;
-	RI_FastPathEntry *entry;
-	int			my_depth = (int) (intptr_t) arg;
-
-	if (ri_fastpath_cache == NULL)
-		return;
-
-	/*
-	 * Set a flag for the duration of the scan so that any FK check triggered
-	 * by user cast or operator code during a flush takes the per-row path
-	 * instead of adding a new entry to the cache we are iterating.  A new
-	 * entry could land in an already-scanned bucket and then be torn down
-	 * unflushed below.
-	 *
-	 * The flush can throw ERROR (a reported constraint violation, or an error
-	 * from the user code it runs).  In that case ri_FastPathTeardown below is
-	 * skipped; the ResourceOwner and the transaction-end callback handle
-	 * resource cleanup on the abort path.  The PG_FINALLY only resets the
-	 * flag and deliberately does not attempt teardown.
-	 */
-	Assert(!ri_fastpath_flushing);
-	ri_fastpath_flushing = true;
-	PG_TRY();
-	{
-		hash_seq_init(&status, ri_fastpath_cache);
-		while ((entry = hash_seq_search(&status)) != NULL)
-		{
-			/* Flush only entries created in the cycle now ending. */
-			if (entry->key.query_depth == my_depth && entry->batch_count > 0)
-			{
-				Relation	fk_rel = table_open(entry->fk_relid, AccessShareLock);
-				RI_ConstraintInfo *riinfo;
-
-				riinfo = ri_LoadConstraintInfo(entry->key.conoid);
-
-				ri_FastPathBatchFlush(entry, fk_rel, riinfo);
-				table_close(fk_rel, NoLock);
-			}
-		}
-	}
-	PG_FINALLY();
-	{
-		ri_fastpath_flushing = false;
-	}
-	PG_END_TRY();
-
-	/*
-	 * Release this cycle's entries and remove them from the cache; leave
-	 * outer cycles' entries for their own callbacks.  Destroy the cache once
-	 * empty.
-	 */
-	ri_FastPathTeardown(my_depth);
-}
-
-/*
- * ri_FastPathTeardown
- *		Release and remove the cached entries of one firing cycle, and drop
- *		the cache once it holds no more entries.
- *
- * Called from ri_FastPathEndBatch() with the depth of the cycle that is
- * ending: it releases only that cycle's entries, leaving an outer cycle's
- * still-live entries for their own callbacks.  The cache (and its static
- * pointer) go away once the last entry is removed.
- */
-static void
-ri_FastPathTeardown(int depth)
-{
-	HASH_SEQ_STATUS status;
-	RI_FastPathEntry *entry;
-
-	if (ri_fastpath_cache == NULL)
-		return;
-
-	hash_seq_init(&status, ri_fastpath_cache);
-	while ((entry = hash_seq_search(&status)) != NULL)
-	{
-		if (entry->key.query_depth != depth)
-			continue;
-		if (entry->idx_rel)
-			index_close(entry->idx_rel, NoLock);
-		if (entry->pk_rel)
-			table_close(entry->pk_rel, NoLock);
-		if (entry->pk_slot)
-			ExecDropSingleTupleTableSlot(entry->pk_slot);
-		if (entry->fk_slot)
-			ExecDropSingleTupleTableSlot(entry->fk_slot);
-		if (entry->flush_cxt)
-			MemoryContextDelete(entry->flush_cxt);
-		hash_search(ri_fastpath_cache, &entry->key, HASH_REMOVE, NULL);
-	}
-
-	if (hash_get_num_entries(ri_fastpath_cache) == 0)
-	{
-		hash_destroy(ri_fastpath_cache);
-		ri_fastpath_cache = NULL;
-		ri_fastpath_flushing = false;
-	}
-}
-
-/*
  * AtEOXact_RI
- *		Reset fast-path batching state at end of transaction.
+ *		End-of-transaction cleanup for referential integrity.
  *
- * Called from CommitTransaction() and PrepareTransaction() with isCommit
- * true, and from AbortTransaction() with isCommit false.
+ * This releases objects that were detached from the RI caches during the
+ * transaction but could not be freed on the spot, because an RI check
+ * further up the stack might still have been using them:
  *
- * By the time we get here on a clean commit or prepare, the fast-path cache
- * has already been flushed and torn down by ri_FastPathEndBatch() (an
- * AfterTriggerBatchCallback fired from AfterTriggerFireDeferred(), well before
- * this point), so the static pointers are already clear and the reset below is
- * a no-op.  A surviving cache at commit means a trigger batch was never
- * flushed, which would have silently skipped FK checks, so we complain.
+ * - fast-path metadata detached by InvalidateConstraintCacheCallBack(),
+ *   queued on ri_fpmeta_dead_list;
  *
- * On abort, ri_FastPathEndBatch()/ri_FastPathTeardown() may not have run (a
- * flush can error out partway): the ResourceOwner releases the cached
- * relations and the TopTransactionContext reset frees the cache memory, but
- * the process-local static pointers below would dangle into the next
- * transaction.  This resets them so they don't.
+ * - SPI plans found invalid by ri_FetchPreparedPlan() while a check was
+ *   executing them, queued on ri_plan_dead_list.  These are normally freed
+ *   as soon as the check executing them finishes; we only see them here if
+ *   an error interrupted that check and no later check finished normally in
+ *   the transaction.
  *
- * The reset touches only backend-local static state (no relations, locks,
- * buffers or catalog access), so it has no ordering dependency on the
- * surrounding ResourceOwnerRelease() / AtEOXact_* steps.
+ * Here no RI check can be in progress, so both can be released.  The
+ * release is the same on the commit and the abort path; isCommit only
+ * decides whether we can assert that the stack of executing plans is empty.
+ *
+ * There is no AtEOSubXact_RI() counterpart.  Nothing here is scoped to a
+ * subtransaction: a detached object stays reachable from its dead list
+ * whichever subtransaction detached it, and a check using one may be
+ * running at an outer level, so releasing at subtransaction end would be
+ * unsafe as well as unnecessary.
  */
 void
 AtEOXact_RI(bool isCommit)
 {
-	/*
-	 * The cache must be empty on a clean commit or prepare; a survivor means
-	 * a trigger batch went unflushed.  Assert for assert-enabled builds and,
-	 * since the transaction is already committed by now and FK checks may
-	 * have been skipped, also warn in production builds.
-	 */
-	Assert(ri_fastpath_cache == NULL || !isCommit);
-	if (isCommit && ri_fastpath_cache != NULL)
-		elog(WARNING, "RI fast-path cache not flushed at end of transaction");
-
-	/*
-	 * Clear the static pointers/flags.  The cache memory lives in
-	 * TopTransactionContext and is freed by the end-of-transaction
-	 * memory-context reset; here we only drop the references to it.
-	 */
-	ri_fastpath_cache = NULL;
-
-	/*
-	 * Also clear the in-flush flag.  ri_FastPathEndBatch() already clears it
-	 * via PG_FINALLY, so this is just defensive: it keeps a stale flag from
-	 * surviving into the next transaction should any future path leave it
-	 * set.
-	 */
-	ri_fastpath_flushing = false;
-
-	/*
-	 * Release fast-path metadata detached during this transaction by
-	 * InvalidateConstraintCacheCallBack().  We are past every RI check that
-	 * could still hold a pointer into one of these, so freeing here is safe
-	 * on both the commit and the abort path.
-	 */
 	while (ri_fpmeta_dead_list != NULL)
 	{
 		FastPathMeta *dead = ri_fpmeta_dead_list;
 
 		ri_fpmeta_dead_list = dead->next_dead;
-		MemoryContextDelete(dead->scratch_cxt);
 		pfree(dead);
 	}
-}
 
-/*
- * AtEOSubXact_RI
- *		Reset fast-path batching state at subtransaction end.
- *
- * Called from CommitSubTransaction() with isCommit true and from
- * AbortSubTransaction() with isCommit false, in both cases after the
- * subtransaction's ResourceOwnerRelease().
- *
- * Fast-path cache entries are normally flushed and removed at the end of
- * their trigger-firing cycle, and the cache is destroyed when its last entry
- * is removed.  Thus, at a normal subtransaction boundary this is a no-op.
- *
- * The exception is a batch flush that errors out partway and is caught by this
- * subtransaction (e.g. a PL/pgSQL EXCEPTION block): ri_FastPathEndBatch()'s
- * teardown was skipped, so the cache still contains entries whose relations
- * were opened under this subtransaction's resource owner.  That owner has
- * just released those relations, making the entries stale.  Remove those
- * entries so a later firing cycle cannot reuse them.  Entries belonging to
- * outer subtransactions remain valid and are preserved.
- *
- * The remaining slot storage and per-entry flush contexts are reclaimed when
- * TopTransactionContext is reset at top-level transaction end.
- */
-void
-AtEOSubXact_RI(bool isCommit, SubTransactionId mySubid,
-			   SubTransactionId parentSubid)
-{
-	HASH_SEQ_STATUS status;
-	RI_FastPathEntry *entry;
-	long		remaining;
-
-	if (ri_fastpath_cache == NULL)
-		return;
-
-	/* Process only entries belonging to the ending subtransaction. */
-	hash_seq_init(&status, ri_fastpath_cache);
-	while ((entry = hash_seq_search(&status)) != NULL)
-	{
-		if (entry->subid != mySubid)
-			continue;
-
-		if (isCommit)
-		{
-			/*
-			 * A committing subxact's entry should already have been flushed
-			 * and torn down at its statement's end (ri_FastPathEndBatch()),
-			 * so we don't expect to find one here.  If we do, reassign it to
-			 * the parent so it's still cleaned up rather than left under a
-			 * subxact id that no longer exists.
-			 */
-			Assert(false);
-			entry->subid = parentSubid;
-		}
-		else
-			hash_search(ri_fastpath_cache, &entry->key, HASH_REMOVE, NULL);
-	}
-
-	/* If that emptied the cache, drop it so the next batch starts clean. */
-	remaining = hash_get_num_entries(ri_fastpath_cache);
-	if (remaining == 0)
-	{
-		hash_destroy(ri_fastpath_cache);
-		ri_fastpath_cache = NULL;
-		ri_fastpath_flushing = false;
-	}
-}
-
-/*
- * ri_FastPathGetEntry
- *		Look up or create a per-batch cache entry for the given constraint.
- *
- * On first call for a constraint within a batch: opens pk_rel and the index,
- * allocates slots for both FK row and the looked up PK row, and registers the
- * cleanup callback.
- *
- * On subsequent calls: returns the existing entry.
- *
- * Return NULL if the index is unsuitable for the fast path.
- */
-static RI_FastPathEntry *
-ri_FastPathGetEntry(RI_ConstraintInfo *riinfo, Relation fk_rel)
-{
-	RI_FastPathKey key;
-	RI_FastPathEntry *entry;
-	bool		found;
-	int			cur_depth = AfterTriggerCurrentQueryDepth();
-
-	key.conoid = riinfo->constraint_id;
-	key.query_depth = cur_depth;
-
-	/* Create hash table on first use in this batch */
-	if (ri_fastpath_cache == NULL)
-	{
-		HASHCTL		ctl;
-
-		ctl.keysize = sizeof(RI_FastPathKey);
-		ctl.entrysize = sizeof(RI_FastPathEntry);
-		ctl.hcxt = TopTransactionContext;
-		ri_fastpath_cache = hash_create("RI fast-path cache",
-										16,
-										&ctl,
-										HASH_ELEM | HASH_BLOBS | HASH_CONTEXT);
-	}
-
-	entry = hash_search(ri_fastpath_cache, &key,
-						HASH_ENTER, &found);
-
-	if (!found)
-	{
-		MemoryContext oldcxt;
-
-		/*
-		 * Zero out non-key fields so ri_FastPathTeardown is safe if we error
-		 * out during partial initialization below.
-		 */
-		memset(((char *) entry) + offsetof(RI_FastPathEntry, pk_rel), 0,
-			   sizeof(RI_FastPathEntry) - offsetof(RI_FastPathEntry, pk_rel));
-
-		oldcxt = MemoryContextSwitchTo(TopTransactionContext);
-
-		entry->fk_relid = RelationGetRelid(fk_rel);
-
-		/*
-		 * Open PK table and its unique index.
-		 *
-		 * RowShareLock on pk_rel matches what the SPI path's SELECT ... FOR
-		 * KEY SHARE would acquire as a relation-level lock. AccessShareLock
-		 * on the index is standard for index scans.
-		 *
-		 * We don't release these locks until end of transaction, matching SPI
-		 * behavior.
-		 */
-
-		INJECTION_POINT("ri-before-pk-lock", NULL);
-
-		entry->pk_rel = table_open(riinfo->pk_relid, RowShareLock);
-
-		/*
-		 * conindid may have been read before we took that lock, and REINDEX
-		 * CONCURRENTLY moves a constraint to a new index.  Re-read it now:
-		 * LockRelationOid() processes invalidation messages after acquiring
-		 * the lock, so we either see the new index, or an old one that cannot
-		 * be marked dead or dropped until this transaction ends.
-		 */
-		riinfo = ri_LoadConstraintInfo(riinfo->constraint_id);
-
-		entry->idx_rel = index_open(riinfo->conindid, AccessShareLock);
-
-		if (!ri_check_fastpath_index(riinfo, entry->pk_rel, entry->idx_rel))
-		{
-			/* No rows or slots yet, and no callback for this entry. */
-			index_close(entry->idx_rel, NoLock);
-			table_close(entry->pk_rel, NoLock);
-			hash_search(ri_fastpath_cache, &key, HASH_REMOVE, NULL);
-			MemoryContextSwitchTo(oldcxt);
-
-			/* An empty cache has no callback to destroy it. */
-			if (hash_get_num_entries(ri_fastpath_cache) == 0)
-			{
-				hash_destroy(ri_fastpath_cache);
-				ri_fastpath_cache = NULL;
-			}
-			return NULL;
-		}
-
-		entry->pk_slot = table_slot_create(entry->pk_rel, NULL);
-
-		/*
-		 * Must be TTSOpsHeapTuple because ExecStoreHeapTuple() is used to
-		 * load entries from batch[] into this slot for value extraction.
-		 */
-		entry->fk_slot = MakeSingleTupleTableSlot(RelationGetDescr(fk_rel),
-												  &TTSOpsHeapTuple);
-
-		entry->flush_cxt = AllocSetContextCreate(TopTransactionContext,
-												 "RI fast path flush temporary context",
-												 ALLOCSET_SMALL_SIZES);
-		MemoryContextSwitchTo(oldcxt);
-
-		/*
-		 * Register an end-of-batch callback once per firing cycle, passing
-		 * the query depth so the callback flushes only entries belonging to
-		 * that cycle.
-		 */
-		{
-			bool		depth_registered = false;
-			HASH_SEQ_STATUS reg_status;
-			RI_FastPathEntry *other;
-
-			/*
-			 * An existing entry at this depth means its callback is already
-			 * registered.  Ignore the just-created entry, which is already in
-			 * the hash.
-			 */
-			hash_seq_init(&reg_status, ri_fastpath_cache);
-			while ((other = hash_seq_search(&reg_status)) != NULL)
-			{
-				if (other != entry && other->key.query_depth == cur_depth)
-				{
-					depth_registered = true;
-					hash_seq_term(&reg_status);
-					break;
-				}
-			}
-
-			if (!depth_registered)
-				RegisterAfterTriggerBatchCallback(ri_FastPathEndBatch,
-												  (void *) (intptr_t) cur_depth);
-		}
-
-		entry->flushing = false;
-		entry->batch_count = 0;
-		entry->subid = GetCurrentSubTransactionId();
-	}
-	else
-	{
-		/*
-		 * Invalidation can reset the cached eligibility while an entry is
-		 * still in use.  Its held index remains usable, even if REINDEX
-		 * CONCURRENTLY has replaced it with an equivalent new index.
-		 */
-		bool		usable;
-
-		usable = ri_check_fastpath_index(riinfo, entry->pk_rel, entry->idx_rel);
-		Assert(usable);
-		if (!usable)
-			return NULL;
-	}
-
-	return entry;
+	/*
+	 * No RI check can be in progress here, so clear the stack.  On commit it
+	 * must be empty already, since ri_PerformCheck() pops its plan whether
+	 * the query returns or throws.  On abort it may not be, because a FATAL
+	 * error skips those pops.
+	 */
+	Assert(ri_executing_depth == 0 || !isCommit);
+	ri_executing_depth = 0;
+	if (ri_plan_dead_list != NIL)
+		ri_FreeDeadPlans();
 }

@@ -30,8 +30,6 @@ AddForeignUpdateTargets_function
 AddrInfo
 AffixNode
 AffixNodeData
-AfterTriggerBatchCallback
-AfterTriggerCallbackItem
 AfterTriggerEvent
 AfterTriggerEventChunk
 AfterTriggerEventData
@@ -273,6 +271,7 @@ BernoulliSamplerData
 BgWorkerStartTime
 BgwHandleStatus
 BinaryArithmFunc
+BinaryUpgradeAttributeVersions
 BinaryUpgradeClassOidItem
 BindParamCbData
 BipartiteMatchState
@@ -500,6 +499,7 @@ CompareScalarsContext
 CompareType
 CompiledExprState
 CompositeIOData
+CompositeTypeMismatchOptions
 CompositeTypeStmt
 CompoundAffixFlag
 CompressFileHandle
@@ -868,6 +868,7 @@ First
 FixedParallelExecutorState
 FixedParallelState
 FixedParamState
+Fitness
 FlagMode
 Float
 FlushPosition
@@ -1039,6 +1040,7 @@ FunctionCallInfoBaseData
 FunctionParameter
 FunctionParameterMode
 FunctionScan
+FunctionScanInstrumentation
 FunctionScanPerFuncState
 FunctionScanState
 FuzzyAttrMatchState
@@ -1727,6 +1729,7 @@ MVNDistinctItem
 ManyTestResource
 ManyTestResourceKind
 Material
+MaterialInstrumentation
 MaterialPath
 MaterialState
 MdPathStr
@@ -2060,6 +2063,8 @@ PLyResultObject
 PLySRFState
 PLySavedArgs
 PLyScalarToOb
+PLyStaticsEntry
+PLyStaticsKey
 PLySubtransactionData
 PLySubtransactionObject
 PLyTransformToOb
@@ -2226,6 +2231,7 @@ PatternInfo
 PatternInfoArray
 Pattern_Prefix_Status
 Pattern_Type
+PendingCancelRequest
 PendingFsyncEntry
 PendingListenAction
 PendingListenEntry
@@ -2500,8 +2506,6 @@ RIX
 RI_CompareHashEntry
 RI_CompareKey
 RI_ConstraintInfo
-RI_FastPathEntry
-RI_FastPathKey
 RI_FastPathState
 RI_QueryHashEntry
 RI_QueryKey
@@ -2852,6 +2856,7 @@ SharedDependencyObjectType
 SharedDependencyType
 SharedExecutorInstrumentation
 SharedFileSet
+SharedFunctionScanInfo
 SharedHashInfo
 SharedIncrementalSortInfo
 SharedIndexScanInstrumentation
@@ -2864,6 +2869,7 @@ SharedInvalSmgrMsg
 SharedInvalSnapshotMsg
 SharedInvalidationMessage
 SharedJitInstrumentation
+SharedMaterialInfo
 SharedMemoizeInfo
 SharedRecordTableEntry
 SharedRecordTableKey
@@ -3312,7 +3318,6 @@ UnicodeNormalizationForm
 UnicodeNormalizationQC
 Unique
 UniquePath
-UniqueRelInfo
 UniqueState
 UnlistenStmt
 UnresolvedTup
@@ -3592,6 +3597,7 @@ array_unnest_fctx
 assign_collations_context
 astreamer
 astreamer_archive_context
+astreamer_decompression_state
 astreamer_extractor
 astreamer_gzip_decompressor
 astreamer_gzip_writer
@@ -3952,12 +3958,9 @@ manifest_wal_range
 manifest_writer
 map_variable_attnos_context
 max_parallel_hazard_context
-mb2wchar_with_len_converter
-mbchar_verifier
 mbcharacter_incrementer
-mbdisplaylen_converter
-mblen_converter
-mbstr_verifier
+mblen_function
+mbverifychar_function
 memoize_hash
 memoize_iterator
 metastring
@@ -4079,6 +4082,7 @@ pgp_armor_headers_state
 pgpa_advice_item
 pgpa_advice_tag_type
 pgpa_advice_target
+pgpa_baserel_state
 pgpa_identifier
 pgpa_index_target
 pgpa_itm_type
@@ -4124,6 +4128,7 @@ pgsql_thing_t
 pgssEntry
 pgssGlobalStats
 pgssHashKey
+pgssQueryState
 pgssSharedState
 pgssStoreKind
 pgssVersion
@@ -4356,7 +4361,6 @@ timeout_handler_proc
 timeout_params
 timerCA
 tlist_vinfo
-toast_compress_header
 toast_external_data
 tokenize_error_callback_arg
 transferMode
@@ -4440,7 +4444,6 @@ walrcv_receive_fn
 walrcv_send_fn
 walrcv_server_version_fn
 walrcv_startstreaming_fn
-wchar2mb_with_len_converter
 wchar_t
 win32_deadchild_waitinfo
 wint_t

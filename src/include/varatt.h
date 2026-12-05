@@ -81,8 +81,9 @@ VARATT_EXTERNAL_OID8_SET_VALUEID(varatt_external_oid8 *toast_pointer, Oid8 id)
 }
 
 /*
- * These macros define the "saved size" portion of va_extinfo.  Its remaining
- * two high-order bits identify the compression method.
+ * These macros define the "saved size" portion of va_extinfo.  This value has
+ * been chosen to avoid integer wraparound; see detoast_external_attr().  The
+ * remaining two high-order bits identify the compression method.
  */
 #define VARLENA_EXTSIZE_BITS	30
 #define VARLENA_EXTSIZE_MASK	((1U << VARLENA_EXTSIZE_BITS) - 1)
@@ -304,10 +305,10 @@ typedef struct
 
 #endif							/* WORDS_BIGENDIAN */
 
-#define VARDATA_4B(PTR)		(((varattrib_4b *) (PTR))->va_4byte.va_data)
-#define VARDATA_4B_C(PTR)	(((varattrib_4b *) (PTR))->va_compressed.va_data)
-#define VARDATA_1B(PTR)		(((varattrib_1b *) (PTR))->va_data)
-#define VARDATA_1B_E(PTR)	(((varattrib_1b_e *) (PTR))->va_data)
+#define VARDATA_4B(PTR)		(unconstify(varattrib_4b *, (const varattrib_4b *) (PTR))->va_4byte.va_data)
+#define VARDATA_4B_C(PTR)	(unconstify(varattrib_4b *, (const varattrib_4b *) (PTR))->va_compressed.va_data)
+#define VARDATA_1B(PTR)		(unconstify(varattrib_1b *, (const varattrib_1b *) (PTR))->va_data)
+#define VARDATA_1B_E(PTR)	(unconstify(varattrib_1b_e *, (const varattrib_1b_e *) (PTR))->va_data)
 
 /*
  * Externally visible TOAST functions and macros begin here.  All of these
@@ -554,7 +555,22 @@ VARDATA_COMPRESSED_GET_COMPRESS_METHOD(const void *PTR)
 }
 
 /*
- * Same for external Datums, saved into an va_extinfo.
+ * Set the decompressed size and the compression method of a
+ * compressed-in-line varlena datum.  The length word is not touched here; the
+ * caller is expected to have set it with SET_VARSIZE_COMPRESSED().
+ */
+static inline void
+VARDATA_COMPRESSED_SET_TCINFO(void *PTR, uint32 extsize, uint32 cmethod)
+{
+	Assert(extsize > 0 && extsize <= VARLENA_EXTSIZE_MASK);
+	Assert(cmethod < (1U << (32 - VARLENA_EXTSIZE_BITS)));
+
+	((varattrib_4b *) PTR)->va_compressed.va_tcinfo =
+		extsize | (cmethod << VARLENA_EXTSIZE_BITS);
+}
+
+/*
+ * Same for external Datums, saved into a va_extinfo.
  */
 static inline Size
 VARATT_EXTINFO_GET_EXTSIZE(uint32 extinfo)

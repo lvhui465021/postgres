@@ -136,10 +136,10 @@ CATALOG(pg_class,1259,RelationRelationId) BKI_BOOTSTRAP BKI_ROWTYPE_OID(83,Relat
 #ifdef CATALOG_VARLEN			/* variable-length fields start here */
 	/* NOTE: These fields are not present in a relcache entry's rd_rel field. */
 	/* access permissions */
-	aclitem		relacl[1] BKI_DEFAULT(_null_);
+	aclitem		relacl[] BKI_DEFAULT(_null_);
 
 	/* access-method-specific options */
-	text		reloptions[1] BKI_DEFAULT(_null_);
+	text		reloptions[] BKI_DEFAULT(_null_);
 
 	/* partition bound node tree */
 	pg_node_tree relpartbound BKI_DEFAULT(_null_);
@@ -234,6 +234,17 @@ MAKE_SYSCACHE(RELNAMENSP, pg_class_relname_nsp_index, 128);
 	((relkind) == RELKIND_RELATION || \
 	 (relkind) == RELKIND_TOASTVALUE || \
 	 (relkind) == RELKIND_MATVIEW)
+
+/*
+ * Relation kinds with a rowtype.
+ */
+#define RELKIND_HAS_ROWTYPE(relkind) \
+	((relkind) == RELKIND_RELATION || \
+	 (relkind) == RELKIND_VIEW || \
+	 (relkind) == RELKIND_MATVIEW || \
+	 (relkind) == RELKIND_COMPOSITE_TYPE || \
+	 (relkind) == RELKIND_FOREIGN_TABLE || \
+	 (relkind) == RELKIND_PARTITIONED_TABLE)
 
 #endif							/* EXPOSE_TO_CLIENT_CODE */
 

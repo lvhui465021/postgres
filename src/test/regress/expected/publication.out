@@ -274,6 +274,41 @@ Excluded from publications:
     "testpub_foralltables_excepttable"
     "testpub_foralltables_excepttable1"
 
+-- Check object address handling for an EXCEPT entry.
+\a\t
+SELECT (pg_identify_object('pg_publication_rel'::regclass, pr.oid, 0)).*
+FROM pg_publication_rel pr
+JOIN pg_publication p ON p.oid = pr.prpubid
+JOIN pg_class c ON c.oid = pr.prrelid
+WHERE p.pubname = 'testpub_foralltables_excepttable1'
+  AND c.relname = 'testpub_tbl1';
+publication excluded relation|||public.testpub_tbl1 excluded from publication testpub_foralltables_excepttable1
+-- testpub_describe publishes testpub_tbl1, testpub_foralltables_excepttable1
+-- excludes it; an entry of one kind must not be resolved as the other.
+CREATE PUBLICATION testpub_describe FOR TABLE testpub_tbl1;
+SELECT pg_get_object_address('publication excluded relation',
+                             '{public, testpub_tbl1}', '{testpub_describe}');
+ERROR:  "testpub_tbl1" is not an excluded relation of publication "testpub_describe"
+SELECT pg_get_object_address('publication relation',
+                             '{public, testpub_tbl1}',
+                             '{testpub_foralltables_excepttable1}');
+ERROR:  "testpub_tbl1" is not a published relation of publication "testpub_foralltables_excepttable1"
+-- No entry of either kind.  testpub_default publishes nothing.
+SELECT pg_get_object_address('publication excluded relation',
+                             '{public, testpub_tbl1}', '{testpub_default}');
+ERROR:  publication excluded relation "testpub_tbl1" in publication "testpub_default" does not exist
+-- Check pg_describe_object output for both included and excluded entries
+SELECT p.pubname,
+       pg_describe_object('pg_publication_rel'::regclass, pr.oid, 0) AS description,
+       pr.prexcept
+FROM pg_publication_rel pr
+JOIN pg_publication p ON p.oid = pr.prpubid
+WHERE p.pubname IN ('testpub_describe', 'testpub_foralltables_excepttable1')
+ORDER BY p.pubname;
+testpub_describe|publication of table testpub_tbl1 in publication testpub_describe|f
+testpub_foralltables_excepttable1|exclusion of table testpub_tbl1 from publication testpub_foralltables_excepttable1|t
+DROP PUBLICATION testpub_describe;
+\a\t
 -- fail - first table in the EXCEPT list should use TABLE keyword
 CREATE PUBLICATION testpub_foralltables_excepttable2 FOR ALL TABLES EXCEPT (testpub_tbl1, testpub_tbl2);
 ERROR:  syntax error at or near "testpub_tbl1"
@@ -479,6 +514,11 @@ Number of partitions: 1 (Use \d+ to list them.)
 CREATE PUBLICATION testpub9 FOR ALL TABLES EXCEPT (TABLE testpub_part1);
 ERROR:  cannot specify relation "public.testpub_part1" in the publication EXCEPT clause
 DETAIL:  This operation is not supported for individual partitions.
+-- A name that needs quoting must not be quoted twice in the message.
+CREATE TABLE "testpub Part2" PARTITION OF testpub_root FOR VALUES FROM (100) TO (200);
+CREATE PUBLICATION testpub9 FOR ALL TABLES EXCEPT (TABLE "testpub Part2");
+ERROR:  cannot specify relation "public.testpub Part2" in the publication EXCEPT clause
+DETAIL:  This operation is not supported for individual partitions.
 CREATE TABLE tab_main (a int) PARTITION BY RANGE(a);
 -- Attaching a partition is not allowed if the partitioned table appears in a
 -- publication's EXCEPT clause.
@@ -487,7 +527,7 @@ ERROR:  cannot attach table "testpub_root" as partition because it is referenced
 DETAIL:  The publication EXCEPT clause cannot contain tables that are partitions.
 HINT:  Change the publication's EXCEPT clause using ALTER PUBLICATION ... SET ALL TABLES.
 RESET client_min_messages;
-DROP TABLE testpub_root, testpub_part1, tab_main;
+DROP TABLE testpub_root, testpub_part1, "testpub Part2", tab_main;
 DROP PUBLICATION testpub8;
 --- Tests for publications with SEQUENCES
 CREATE SEQUENCE regress_pub_seq0;
@@ -755,6 +795,16 @@ CREATE PUBLICATION testpub_dups FOR TABLE testpub_rf_tbl1 WHERE (a = 1), testpub
 ERROR:  conflicting or redundant WHERE clauses for table "testpub_rf_tbl1"
 CREATE PUBLICATION testpub_dups FOR TABLE testpub_rf_tbl1, testpub_rf_tbl1 WHERE (a = 2) WITH (publish = 'insert');
 ERROR:  conflicting or redundant WHERE clauses for table "testpub_rf_tbl1"
+-- fail - WHERE clause or column list is not allowed when a child table is
+-- named explicitly and also included through inheritance from its parent
+CREATE TABLE testpub_rf_parent (a int);
+CREATE TABLE testpub_rf_child1 () INHERITS (testpub_rf_parent);
+CREATE TABLE testpub_rf_child2 () INHERITS (testpub_rf_parent);
+CREATE PUBLICATION testpub_dups FOR TABLE testpub_rf_child2, testpub_rf_parent WHERE (a > 0) WITH (publish = 'insert');
+ERROR:  conflicting or redundant WHERE clauses for table "testpub_rf_child2"
+CREATE PUBLICATION testpub_dups FOR TABLE testpub_rf_child2, testpub_rf_parent (a) WITH (publish = 'insert');
+ERROR:  conflicting or redundant column lists for table "testpub_rf_child2"
+DROP TABLE testpub_rf_child1, testpub_rf_child2, testpub_rf_parent;
 RESET client_min_messages;
 -- fail - publication WHERE clause must be boolean
 ALTER PUBLICATION testpub5 SET TABLE testpub_rf_tbl3 WHERE (1234);

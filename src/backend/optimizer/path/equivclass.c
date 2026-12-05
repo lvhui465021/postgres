@@ -982,7 +982,8 @@ find_ec_member_matching_expr(EquivalenceClass *ec,
  * compute an expression in this way, setrefs.c is going to insist on exact
  * matches of Vars to the source tlist.
  *
- * Child EC members are ignored unless they belong to given 'relids'.
+ * If 'relids' is given, EC members are ignored unless they belong to it.  If
+ * 'relids' is NULL, all child members are ignored.
  * Also, non-parallel-safe expressions are ignored if 'require_parallel_safe'.
  *
  * Note: some callers pass root == NULL for notational reasons.  This is OK
@@ -1024,9 +1025,13 @@ find_computable_ec_member(PlannerInfo *root,
 			continue;
 
 		/*
-		 * Ignore child members unless they belong to the requested rel.
+		 * Ignore child members unless they belong to the requested rel.  If
+		 * 'relids' is given, ignore parent members that don't belong to it
+		 * either: for a child rel, a parent member's PlaceHolderVars would
+		 * otherwise match the translated ones in "exprs", since equal()
+		 * ignores phexpr and phrels when comparing PlaceHolderVars.
 		 */
-		if (em->em_is_child &&
+		if ((em->em_is_child || relids != NULL) &&
 			!bms_is_subset(em->em_relids, relids))
 			continue;
 
@@ -2022,19 +2027,27 @@ create_join_clause(PlannerInfo *root,
 										ec->ec_min_security);
 
 	/*
-	 * If either EM is a child, force the clause's clause_relids to include
-	 * the relid(s) of the child rel.  In normal cases it would already, but
-	 * not if we are considering appendrel child relations with pseudoconstant
-	 * translated variables (i.e., UNION ALL sub-selects with constant output
-	 * items).  We must do this so that join_clause_is_movable_into() will
-	 * think that the clause should be evaluated at the correct place.
+	 * If either EM is a child, set the clause's clause_relids from the
+	 * members' em_relids rather than the relids found in the expressions.
+	 * These normally match, but not for UNION ALL sub-selects whose output
+	 * items are constants (mentioning no rels) or contain lateral references
+	 * (mentioning rels that the child's parameterization supplies).  We must
+	 * do this so that join_clause_is_movable_into() will think that the
+	 * clause should be evaluated at the correct place.
 	 */
-	if (leftem->em_is_child)
-		rinfo->clause_relids = bms_add_members(rinfo->clause_relids,
-											   leftem->em_relids);
-	if (rightem->em_is_child)
-		rinfo->clause_relids = bms_add_members(rinfo->clause_relids,
-											   rightem->em_relids);
+	if (leftem->em_is_child || rightem->em_is_child)
+	{
+		Relids		baserels;
+
+		rinfo->clause_relids = bms_union(leftem->em_relids,
+										 rightem->em_relids);
+
+		/* keep num_base_rels in sync, as in make_restrictinfo() */
+		baserels = bms_difference(rinfo->clause_relids,
+								  root->outer_join_rels);
+		rinfo->num_base_rels = bms_num_members(baserels);
+		bms_free(baserels);
+	}
 
 	/* If it's a child clause, copy the parent's rinfo_serial */
 	if (parent_rinfo)
@@ -2143,6 +2156,12 @@ create_join_clause(PlannerInfo *root,
  * We handle this by generating a constant-TRUE clause that is marked with
  * the same required_relids etc as the removed outer-join clause, thus
  * making it a join clause between the correct relations.
+ *
+ * However, we can't do that for a clone clause, since it may be applied
+ * above a commuted outer join that has already null-extended OUTERVAR but
+ * whose relid has not yet been added to the joinrel.  The original strict
+ * clause is needed there to reject the null-extended rows, so we throw
+ * back a clone as-is, marked redundant for selectivity estimation.
  */
 void
 reconsider_outer_join_clauses(PlannerInfo *root)
@@ -2168,6 +2187,15 @@ reconsider_outer_join_clauses(PlannerInfo *root)
 				/* remove it from the list */
 				root->left_join_clauses =
 					foreach_delete_current(root->left_join_clauses, cell);
+				/* throw back a clone as-is (see notes above) */
+				if (rinfo->has_clone || rinfo->is_clone)
+				{
+					/* but the thrown-back clause has no extra selectivity */
+					rinfo->norm_selec = 2.0;
+					rinfo->outer_selec = 1.0;
+					distribute_restrictinfo_to_rels(root, rinfo);
+					continue;
+				}
 				/* throw back a dummy replacement clause (see notes above) */
 				rinfo = make_restrictinfo(root,
 										  (Expr *) makeBoolConst(true, false),
@@ -2196,6 +2224,15 @@ reconsider_outer_join_clauses(PlannerInfo *root)
 				/* remove it from the list */
 				root->right_join_clauses =
 					foreach_delete_current(root->right_join_clauses, cell);
+				/* throw back a clone as-is (see notes above) */
+				if (rinfo->has_clone || rinfo->is_clone)
+				{
+					/* but the thrown-back clause has no extra selectivity */
+					rinfo->norm_selec = 2.0;
+					rinfo->outer_selec = 1.0;
+					distribute_restrictinfo_to_rels(root, rinfo);
+					continue;
+				}
 				/* throw back a dummy replacement clause (see notes above) */
 				rinfo = make_restrictinfo(root,
 										  (Expr *) makeBoolConst(true, false),
@@ -2407,6 +2444,8 @@ reconsider_full_join_clause(PlannerInfo *root, OuterJoinClauseInfo *ojcinfo)
 				right_type;
 	Relids		left_relids,
 				right_relids;
+	JoinDomain *left_jdomain,
+			   *right_jdomain;
 	ListCell   *lc1;
 
 	/* Extract needed info from the clause */
@@ -2418,6 +2457,38 @@ reconsider_full_join_clause(PlannerInfo *root, OuterJoinClauseInfo *ojcinfo)
 	rightvar = (Expr *) get_rightop(rinfo->clause);
 	left_relids = rinfo->left_relids;
 	right_relids = rinfo->right_relids;
+
+	/*
+	 * Identify the child JoinDomains within which LEFTVAR = CONSTANT and
+	 * RIGHTVAR = CONSTANT would hold.  We mustn't assume that LEFTVAR comes
+	 * from the join's lefthand input, since the clause might have been
+	 * written as, say, "a FULL JOIN b ON b.y = a.x".  If the clause doesn't
+	 * relate an expression of one input to an expression of the other, we
+	 * can't deduce anything from it.
+	 */
+	if (bms_is_subset(left_relids, sjinfo->syn_lefthand) &&
+		bms_is_subset(right_relids, sjinfo->syn_righthand))
+	{
+		left_jdomain = find_join_domain(root, sjinfo->syn_lefthand);
+		right_jdomain = find_join_domain(root, sjinfo->syn_righthand);
+	}
+	else if (bms_is_subset(left_relids, sjinfo->syn_righthand) &&
+			 bms_is_subset(right_relids, sjinfo->syn_lefthand))
+	{
+		left_jdomain = find_join_domain(root, sjinfo->syn_righthand);
+		right_jdomain = find_join_domain(root, sjinfo->syn_lefthand);
+	}
+	else
+		return false;
+
+	/*
+	 * For an unmatched row, the other input's expression must become NULL.
+	 * Otherwise COALESCE could supply the constant even when this input's
+	 * expression is different, making the derived restriction invalid.
+	 */
+	if (!is_full_join_expr_null_preserving((Node *) leftvar) ||
+		!is_full_join_expr_null_preserving((Node *) rightvar))
+		return false;
 
 	foreach(lc1, root->eq_classes)
 	{
@@ -2510,7 +2581,6 @@ reconsider_full_join_clause(PlannerInfo *root, OuterJoinClauseInfo *ojcinfo)
 			EquivalenceMember *cur_em = (EquivalenceMember *) lfirst(lc2);
 			Oid			eq_op;
 			RestrictInfo *newrinfo;
-			JoinDomain *jdomain;
 
 			if (!cur_em->em_is_const)
 				continue;		/* ignore non-const members */
@@ -2526,9 +2596,8 @@ reconsider_full_join_clause(PlannerInfo *root, OuterJoinClauseInfo *ojcinfo)
 													   cur_em->em_expr,
 													   bms_copy(left_relids),
 													   cur_ec->ec_min_security);
-				/* This equality holds within the lefthand child JoinDomain */
-				jdomain = find_join_domain(root, sjinfo->syn_lefthand);
-				if (process_equivalence(root, &newrinfo, jdomain))
+				/* This equality holds within LEFTVAR's child JoinDomain */
+				if (process_equivalence(root, &newrinfo, left_jdomain))
 					matchleft = true;
 			}
 			eq_op = select_equality_operator(cur_ec,
@@ -2543,9 +2612,8 @@ reconsider_full_join_clause(PlannerInfo *root, OuterJoinClauseInfo *ojcinfo)
 													   cur_em->em_expr,
 													   bms_copy(right_relids),
 													   cur_ec->ec_min_security);
-				/* This equality holds within the righthand child JoinDomain */
-				jdomain = find_join_domain(root, sjinfo->syn_righthand);
-				if (process_equivalence(root, &newrinfo, jdomain))
+				/* This equality holds within RIGHTVAR's child JoinDomain */
+				if (process_equivalence(root, &newrinfo, right_jdomain))
 					matchright = true;
 			}
 		}
@@ -2851,7 +2919,6 @@ add_child_rel_equivalences(PlannerInfo *root,
 			{
 				/* OK, generate transformed child version */
 				Expr	   *child_expr;
-				Relids		new_relids;
 
 				if (parent_rel->reloptkind == RELOPT_BASEREL)
 				{
@@ -2872,20 +2939,17 @@ add_child_rel_equivalences(PlannerInfo *root,
 				}
 
 				/*
-				 * Transform em_relids to match.  Note we do *not* do
+				 * The member's relids are all within the parent, so the child
+				 * version's relids are just the child's.  Note we do *not* do
 				 * pull_varnos(child_expr) here, as for example the
 				 * transformation might have substituted a constant, but we
 				 * don't want the child member to be marked as constant.
 				 */
-				new_relids = bms_difference(cur_em->em_relids,
-											top_parent_relids);
-				new_relids = bms_add_members(new_relids, child_relids);
-
 				add_child_eq_member(root,
 									cur_ec,
 									i,
 									child_expr,
-									new_relids,
+									bms_copy(child_relids),
 									cur_em->em_jdomain,
 									cur_em,
 									cur_em->em_datatype,
@@ -2963,12 +3027,14 @@ add_child_join_rel_equivalences(PlannerInfo *root,
 			if (bms_membership(cur_em->em_relids) != BMS_MULTIPLE)
 				continue;
 
-			/* Does this member reference child's topmost parent rel? */
-			if (bms_overlap(cur_em->em_relids, top_parent_relids))
+			/*
+			 * Consider only members that can be computed at child's topmost
+			 * parent joinrel, as in add_child_rel_equivalences.
+			 */
+			if (bms_is_subset(cur_em->em_relids, top_parent_relids))
 			{
-				/* Yes, generate transformed child version */
+				/* OK, generate transformed child version */
 				Expr	   *child_expr;
-				Relids		new_relids;
 
 				if (parent_joinrel->reloptkind == RELOPT_JOINREL)
 				{
@@ -2990,16 +3056,6 @@ add_child_join_rel_equivalences(PlannerInfo *root,
 				}
 
 				/*
-				 * Transform em_relids to match.  Note we do *not* do
-				 * pull_varnos(child_expr) here, as for example the
-				 * transformation might have substituted a constant, but we
-				 * don't want the child member to be marked as constant.
-				 */
-				new_relids = bms_difference(cur_em->em_relids,
-											top_parent_relids);
-				new_relids = bms_add_members(new_relids, child_relids);
-
-				/*
 				 * Add new child member to the EquivalenceClass.  Because this
 				 * is a RELOPT_OTHER_JOINREL which has multiple component
 				 * relids, there is no ideal place to store these members in
@@ -3018,17 +3074,98 @@ add_child_join_rel_equivalences(PlannerInfo *root,
 				 * for all the component relids, then that would just result
 				 * in eclass_member_iterator_next() finding the member
 				 * multiple times, which is a waste of effort.
+				 *
+				 * As in add_child_rel_equivalences, the child member's relids
+				 * are just the child's.
 				 */
 				add_child_eq_member(root,
 									cur_ec,
 									-1,
 									child_expr,
-									new_relids,
+									bms_copy(child_relids),
 									cur_em->em_jdomain,
 									cur_em,
 									cur_em->em_datatype,
 									bms_next_member(child_joinrel->relids, -1));
 			}
+		}
+	}
+
+	MemoryContextSwitchTo(oldcontext);
+}
+
+/*
+ * add_child_rel_pathkey_equivalences
+ *	  Make sure the ECs of the given pathkeys have members for child_rel.
+ *
+ * An EC created after its relations' children were processed has no child
+ * members, so child_rel could not be sorted by it.  Add them here.
+ */
+void
+add_child_rel_pathkey_equivalences(PlannerInfo *root, RelOptInfo *child_rel,
+								   List *pathkeys)
+{
+	Relids		top_parent_relids = child_rel->top_parent_relids;
+	MemoryContext oldcontext;
+	ListCell   *lc;
+
+	Assert(IS_OTHER_REL(child_rel));
+
+	/* As in add_child_join_rel_equivalences, new members must survive GEQO */
+	oldcontext = MemoryContextSwitchTo(root->planner_cxt);
+
+	foreach(lc, pathkeys)
+	{
+		EquivalenceClass *ec = lfirst_node(PathKey, lc)->pk_eclass;
+
+		if (ec->ec_has_volatile)
+			continue;
+
+		foreach_node(EquivalenceMember, cur_em, ec->ec_members)
+		{
+			EquivalenceMemberIterator it;
+			EquivalenceMember *em;
+			Expr	   *child_expr;
+			Relids		new_relids;
+			int			child_relid;
+
+			/* Consider only members computable at the topmost parent */
+			if (cur_em->em_is_const ||
+				!bms_is_subset(cur_em->em_relids, top_parent_relids))
+				continue;
+
+			/* Skip members that already have a child version for this rel */
+			setup_eclass_member_iterator(&it, ec, child_rel->relids);
+			while ((em = eclass_member_iterator_next(&it)) != NULL)
+			{
+				if (em->em_parent == cur_em &&
+					bms_is_subset(em->em_relids, child_rel->relids))
+					break;
+			}
+			if (em != NULL)
+				continue;
+
+			new_relids = adjust_child_relids_multilevel(root,
+														cur_em->em_relids,
+														child_rel,
+														child_rel->top_parent);
+
+			/* Store the member under one of its child relations */
+			child_relid = bms_next_member(bms_difference(new_relids,
+														 top_parent_relids),
+										  -1);
+			if (child_relid < 0)
+				continue;
+
+			child_expr = (Expr *)
+				adjust_appendrel_attrs_multilevel(root,
+												  (Node *) cur_em->em_expr,
+												  child_rel,
+												  child_rel->top_parent);
+
+			add_child_eq_member(root, ec, -1, child_expr, new_relids,
+								cur_em->em_jdomain, cur_em,
+								cur_em->em_datatype, child_relid);
 		}
 	}
 

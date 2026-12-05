@@ -1106,13 +1106,13 @@ bms_replace_members(Bitmapset *a, const Bitmapset *b)
 	if (a->nwords < b->nwords)
 		a = (Bitmapset *) repalloc(a, BITMAPSET_SIZE(b->nwords));
 
+	a->nwords = b->nwords;
+
 	i = 0;
 	do
 	{
 		a->words[i] = b->words[i];
 	} while (++i < b->nwords);
-
-	a->nwords = b->nwords;
 
 #ifdef REALLOCATE_BITMAPSETS
 
@@ -1546,8 +1546,8 @@ bms_hash_value(const Bitmapset *a)
 
 	if (a == NULL)
 		return 0;				/* All empty sets hash to 0 */
-	return DatumGetUInt32(hash_any((const unsigned char *) a->words,
-								   a->nwords * sizeof(bitmapword)));
+	return hash_bytes((const unsigned char *) a->words,
+					  a->nwords * sizeof(bitmapword));
 }
 
 /*

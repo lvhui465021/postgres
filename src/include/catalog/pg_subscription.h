@@ -117,7 +117,7 @@ CATALOG(pg_subscription,6100,SubscriptionRelationId) BKI_SHARED_RELATION BKI_ROW
 	text		subwalrcvtimeout BKI_FORCE_NOT_NULL;
 
 	/* List of publications subscribed to */
-	text		subpublications[1] BKI_FORCE_NOT_NULL;
+	text		subpublications[] BKI_FORCE_NOT_NULL;
 
 	/* Only publish data originating from the specified origin */
 	text		suborigin BKI_DEFAULT(LOGICALREP_ORIGIN_ANY);
@@ -220,6 +220,9 @@ typedef struct Subscription
 #define LOGICALREP_STREAM_PARALLEL 'p'
 
 #endif							/* EXPOSE_TO_CLIENT_CODE */
+
+/* Conflict log table name format. %u is replaced with the subscription OID. */
+#define CONFLICT_LOG_RELATION_NAME_FMT "pg_conflict_log_%u"
 
 extern Subscription *GetSubscription(Oid subid, bool missing_ok);
 extern char *SubscriptionConninfo(Subscription *sub);

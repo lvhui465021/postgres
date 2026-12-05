@@ -1290,6 +1290,7 @@ CREATE VIEW pg_stat_kind_info AS
         k.fixed_amount,
         k.accessed_across_databases,
         k.write_to_file,
+        k.own_hash,
         k.entry_count
     FROM pg_stat_get_kind_info() k;
 
@@ -1353,7 +1354,10 @@ CREATE VIEW pg_stat_progress_vacuum AS
         CASE S.param13 WHEN 1 THEN 'manual'
                        WHEN 2 THEN 'autovacuum'
                        WHEN 3 THEN 'autovacuum_wraparound'
-                       ELSE NULL END AS started_by
+                       ELSE NULL END AS started_by,
+        CAST(S.param14 AS oid) AS current_index_relid,
+        S.param16 AS index_blks_total,
+        S.param17 AS index_blks_done
     FROM pg_stat_get_progress_info('VACUUM') AS S
         LEFT JOIN pg_database D ON S.datid = D.oid;
 
@@ -1376,6 +1380,8 @@ CREATE VIEW pg_stat_progress_repack AS
                       WHEN 6 THEN 'swapping relation files'
                       WHEN 7 THEN 'rebuilding index'
                       WHEN 8 THEN 'performing final cleanup'
+                      WHEN 9 THEN 'enabling logical decoding'
+                      WHEN 10 THEN 'initializing logical decoding'
                       END AS phase,
         CAST(S.param3 AS oid) AS repack_index_relid,
         S.param4 AS heap_tuples_scanned,

@@ -56,7 +56,7 @@ typedef struct LogicalRepPartMapEntry
 } LogicalRepPartMapEntry;
 
 static Oid	FindLogicalRepLocalIndex(Relation localrel, LogicalRepRelation *remoterel,
-									 AttrMap *attrMap);
+									 AttrMap *attrMap, bool *idxisreplident);
 
 /*
  * Relcache invalidation callback for our relation map cache.
@@ -202,8 +202,8 @@ logicalrep_relmap_update(LogicalRepRelation *remoterel)
 	 * XXX The walsender currently does not transmit the relkind of the remote
 	 * relation when replicating changes. Since we support replicating only
 	 * table changes at present, we default to initializing relkind as
-	 * RELKIND_RELATION. This is needed in CheckSubscriptionRelkind() to check
-	 * if the publisher and subscriber relation kinds are compatible.
+	 * RELKIND_RELATION. This is needed in CheckSubscriptionTargetRel() to
+	 * check if the publisher and subscriber relation kinds are compatible.
 	 */
 	entry->remoterel.relkind =
 		(remoterel->relkind == 0) ? RELKIND_RELATION : remoterel->relkind;
@@ -435,10 +435,9 @@ logicalrep_rel_open(LogicalRepRelId remoteid, LOCKMODE lockmode)
 		entry->localrel = table_open(relid, NoLock);
 		entry->localreloid = relid;
 
-		/* Check for supported relkind. */
-		CheckSubscriptionRelkind(entry->localrel->rd_rel->relkind,
-								 remoterel->relkind,
-								 remoterel->nspname, remoterel->relname);
+		/* Check that the relation can be replicated into. */
+		CheckSubscriptionTargetRel(entry->localreloid, remoterel->relkind,
+								   remoterel->nspname, remoterel->relname);
 
 		/*
 		 * Build the mapping of local attribute numbers to remote attribute
@@ -497,7 +496,8 @@ logicalrep_rel_open(LogicalRepRelId remoteid, LOCKMODE lockmode)
 		 * on the relation).
 		 */
 		entry->localindexoid = FindLogicalRepLocalIndex(entry->localrel, remoterel,
-														entry->attrmap);
+														entry->attrmap,
+														&entry->idxisreplident);
 
 		entry->localrelvalid = true;
 	}
@@ -764,7 +764,8 @@ logicalrep_partition_open(LogicalRepRelMapEntry *root,
 	 * anything in the LogicalRepPartMapContext (hence CacheMemoryContext).
 	 */
 	entry->localindexoid = FindLogicalRepLocalIndex(partrel, remoterel,
-													entry->attrmap);
+													entry->attrmap,
+													&entry->idxisreplident);
 
 	entry->localrelvalid = true;
 
@@ -925,12 +926,17 @@ GetRelationIdentityOrPK(Relation rel)
 /*
  * Returns the index oid if we can use an index for subscriber. Otherwise,
  * returns InvalidOid.
+ *
+ * '*idxisreplident' is true if the returned index is the relation's replica
+ * identity or primary key, and false otherwise.
  */
 static Oid
 FindLogicalRepLocalIndex(Relation localrel, LogicalRepRelation *remoterel,
-						 AttrMap *attrMap)
+						 AttrMap *attrMap, bool *idxisreplident)
 {
 	Oid			idxoid;
+
+	*idxisreplident = false;
 
 	/*
 	 * We never need index oid for partitioned tables, always rely on leaf
@@ -944,7 +950,10 @@ FindLogicalRepLocalIndex(Relation localrel, LogicalRepRelation *remoterel,
 	 */
 	idxoid = GetRelationIdentityOrPK(localrel);
 	if (OidIsValid(idxoid))
+	{
+		*idxisreplident = true;
 		return idxoid;
+	}
 
 	if (remoterel->replident == REPLICA_IDENTITY_FULL)
 	{

@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * wait.c
- *	  Implements WAIT FOR, which allows waiting for events such as
+ *	  Implements WAIT, which allows waiting for events such as
  *	  time passing or LSN having been replayed, flushed, or written.
  *
  * Portions Copyright (c) 2025-2026, PostgreSQL Global Development Group
@@ -13,7 +13,9 @@
  */
 #include "postgres.h"
 
+#include "access/xact.h"
 #include "access/xlog.h"
+#include "access/xlog_internal.h"
 #include "access/xlogrecovery.h"
 #include "access/xlogwait.h"
 #include "catalog/pg_type_d.h"
@@ -30,11 +32,42 @@
 #include "utils/snapmgr.h"
 
 
+/*
+ * Map a target LSN that points inside or just past a WAL page header to the
+ * start of that page.
+ *
+ * No WAL record can end inside a page header, so both LSNs denote the same
+ * point in the WAL.  But when the last record ends exactly at a page
+ * boundary, pg_current_wal_insert_lsn() reports the position after the next
+ * page's header, while the replay, write, and flush positions stay at the
+ * boundary until more WAL is written.  Without this mapping, waiting for
+ * such a target would depend on unrelated WAL activity.
+ *
+ * This is done here rather than in WaitForLSN(), whose internal callers
+ * may want to wait for any WAL past a given record end.
+ */
+static XLogRecPtr
+WaitTargetLSN(XLogRecPtr lsn)
+{
+	uint32		page_offset = lsn % XLOG_BLCKSZ;
+	uint32		header_size;
+
+	if (XLogSegmentOffset(lsn, wal_segment_size) < XLOG_BLCKSZ)
+		header_size = SizeOfXLogLongPHD;
+	else
+		header_size = SizeOfXLogShortPHD;
+
+	if (page_offset > 0 && page_offset <= header_size)
+		return lsn - page_offset;
+	return lsn;
+}
+
 void
 ExecWaitStmt(ParseState *pstate, WaitStmt *stmt, bool isTopLevel,
 			 DestReceiver *dest)
 {
 	XLogRecPtr	lsn;
+	XLogRecPtr	target_lsn;
 	int			timeout = 0;
 	WaitLSNResult waitLSNResult;
 	WaitLSNType lsnType = WAIT_LSN_TYPE_STANDBY_REPLAY; /* default */
@@ -47,7 +80,7 @@ ExecWaitStmt(ParseState *pstate, WaitStmt *stmt, bool isTopLevel,
 	bool		mode_specified = false;
 
 	/*
-	 * WAIT FOR must not be run as a non-top-level statement (e.g., inside a
+	 * WAIT must not be run as a non-top-level statement (e.g., inside a
 	 * function, procedure, or DO block). Forbid this case upfront.
 	 */
 	if (!isTopLevel)
@@ -60,6 +93,7 @@ ExecWaitStmt(ParseState *pstate, WaitStmt *stmt, bool isTopLevel,
 	/* Parse and validate the mandatory LSN */
 	lsn = DatumGetLSN(DirectFunctionCall1(pg_lsn_in,
 										  CStringGetDatum(stmt->lsn_literal)));
+	target_lsn = WaitTargetLSN(lsn);
 
 	foreach_node(DefElem, defel, stmt->options)
 	{
@@ -135,7 +169,7 @@ ExecWaitStmt(ParseState *pstate, WaitStmt *stmt, bool isTopLevel,
 	 * We are going to wait for the LSN.  We should first care that we don't
 	 * hold a snapshot and correspondingly our MyProc->xmin is invalid.
 	 * Otherwise, our snapshot could prevent the replay of WAL records
-	 * implying a kind of self-deadlock.  This is the reason why WAIT FOR is a
+	 * implying a kind of self-deadlock.  This is the reason why WAIT is a
 	 * command, not a procedure or function.
 	 *
 	 * Non-top-level contexts are rejected above, but be defensive and pop any
@@ -155,8 +189,9 @@ ExecWaitStmt(ParseState *pstate, WaitStmt *stmt, bool isTopLevel,
 	if (HaveRegisteredOrActiveSnapshot())
 		ereport(ERROR,
 				errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
-				errmsg("WAIT must be called without an active or registered snapshot"),
-				errdetail("WAIT cannot be executed within a transaction with an isolation level higher than READ COMMITTED."));
+				errmsg("WAIT cannot be executed while the current transaction holds a snapshot"),
+				IsolationUsesXactSnapshot() ?
+				errdetail("This transaction runs at an isolation level higher than READ COMMITTED, so it holds a snapshot from its first query until it ends.") : 0);
 
 	/*
 	 * As the result we should hold no snapshot, and correspondingly our xmin
@@ -211,7 +246,7 @@ ExecWaitStmt(ParseState *pstate, WaitStmt *stmt, bool isTopLevel,
 		 lsnType == WAIT_LSN_TYPE_STANDBY_WRITE ||
 		 lsnType == WAIT_LSN_TYPE_STANDBY_FLUSH) &&
 		RecoveryInProgress() &&
-		lsn > GetCurrentLSNForWaitType(lsnType))
+		target_lsn > GetCurrentLSNForWaitType(lsnType))
 	{
 		LOCKTAG		locktag;
 
@@ -227,12 +262,12 @@ ExecWaitStmt(ParseState *pstate, WaitStmt *stmt, bool isTopLevel,
 					 errmsg("cannot wait for a standby LSN while holding locks"),
 					 errdetail("This session holds a lock on %s, which could make recovery wait for this session while this session waits for recovery.",
 							   locktagbuf.data),
-					 errhint("Release the locks, or execute WAIT FOR before acquiring them.")));
+					 errhint("Release the locks, or execute WAIT before acquiring them.")));
 		}
 	}
 
 	/* Now wait for the LSN */
-	waitLSNResult = WaitForLSN(lsnType, lsn, timeout);
+	waitLSNResult = WaitForLSN(lsnType, target_lsn, timeout);
 
 	/*
 	 * Process the result of WaitForLSN().  Throw appropriate error if needed.

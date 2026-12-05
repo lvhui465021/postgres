@@ -65,6 +65,7 @@
 #include "utils/builtins.h"
 #include "utils/combocid.h"
 #include "utils/guc.h"
+#include "utils/injection_point.h"
 #include "utils/inval.h"
 #include "utils/memutils.h"
 #include "utils/relmapper.h"
@@ -234,7 +235,7 @@ typedef struct SerializedTransactionState
 	FullTransactionId currentFullTransactionId;
 	CommandId	currentCommandId;
 	int			nParallelCurrentXids;
-	TransactionId parallelCurrentXids[FLEXIBLE_ARRAY_MEMBER];
+	pg_attribute_counted_by(nParallelCurrentXids) TransactionId parallelCurrentXids[FLEXIBLE_ARRAY_MEMBER];
 } SerializedTransactionState;
 
 /* The size of SerializedTransactionState, not including the final array. */
@@ -1377,6 +1378,9 @@ RecordTransactionCommit(void)
 													 &RelcacheInitFileInval);
 	wrote_xlog = (XactLastRecEnd != 0);
 
+	/* Load the injection point before entering the critical section */
+	INJECTION_POINT_LOAD("commit-before-clog-update");
+
 	/*
 	 * If we haven't been assigned an XID yet, we neither can, nor do we want
 	 * to write a COMMIT record.
@@ -1542,6 +1546,12 @@ RecordTransactionCommit(void)
 		forceSyncCommit || nrels > 0)
 	{
 		XLogFlush(XactLastRecEnd);
+
+		/*
+		 * The commit record is on disk, but not in CLOG yet.  A test can stop
+		 * here to see what others make of the transaction meanwhile.
+		 */
+		INJECTION_POINT_CACHED("commit-before-clog-update", NULL);
 
 		/*
 		 * Now we may update the CLOG, if we wrote a COMMIT record above
@@ -1914,6 +1924,12 @@ RecordTransactionAbort(bool isSubXact)
 		pfree(rels);
 	if (ndroppedstats)
 		pfree(droppedstats);
+
+	/*
+	 * Test the window where the transaction is aborted in pg_xact but still
+	 * present in ProcArray.
+	 */
+	INJECTION_POINT("transaction-abort-after-clog", NULL);
 
 	return latestXid;
 }
@@ -3044,7 +3060,6 @@ AbortTransaction(void)
 		AtEOXact_PgStat(false, is_parallel_worker);
 		AtEOXact_ApplyLauncher(false);
 		AtEOXact_LogicalRepWorkers(false);
-		AtEOXact_LogicalCtl();
 		pgstat_report_xact_timestamp(0);
 	}
 
@@ -3096,6 +3111,17 @@ CleanupTransaction(void)
 
 	XactTopFullTransactionId = InvalidFullTransactionId;
 	nParallelCurrentXids = 0;
+
+	/*
+	 * Apply any pending XLogLogicalInfo update.  This must be done here
+	 * rather than in AbortTransaction(), because a failed transaction block
+	 * keeps its XID until ROLLBACK, so a barrier absorbed meanwhile is
+	 * deferred. Unlike CommitTransaction() and PrepareTransaction(), we are
+	 * not necessarily holding interrupts here, so do this after resetting the
+	 * top-level XID; otherwise a barrier absorbed in between would be left
+	 * pending into the next transaction.
+	 */
+	AtEOXact_LogicalCtl();
 
 	/*
 	 * done with abort processing, set current transaction state back to
@@ -3391,6 +3417,14 @@ CommitTransactionCommandInternal(void)
 			if (s->blockState == TBLOCK_END)
 			{
 				Assert(s->parent == NULL);
+
+				/*
+				 * Save the characteristics again, now that the
+				 * subtransactions are committed.  A subtransaction may have
+				 * switched to read-only, which should not be inherited by the
+				 * next AND CHAIN, if any.
+				 */
+				SaveTransactionCharacteristics(&savetc);
 				CommitTransaction();
 				s->blockState = TBLOCK_DEFAULT;
 				if (s->chain)
@@ -3521,6 +3555,10 @@ static bool
 AbortCurrentTransactionInternal(void)
 {
 	TransactionState s = CurrentTransactionState;
+	SavedTransactionCharacteristics savetc;
+
+	/* Must save in case we need to restore below */
+	SaveTransactionCharacteristics(&savetc);
 
 	switch (s->blockState)
 	{
@@ -3578,6 +3616,12 @@ AbortCurrentTransactionInternal(void)
 		case TBLOCK_INPROGRESS:
 		case TBLOCK_PARALLEL_INPROGRESS:
 			AbortTransaction();
+
+			/*
+			 * AbortTransaction() has reset the transaction characteristics;
+			 * restore them for AND CHAIN.
+			 */
+			RestoreTransactionCharacteristics(&savetc);
 			s->blockState = TBLOCK_ABORT;
 			/* CleanupTransaction happens when we exit TBLOCK_ABORT_END */
 			break;
@@ -4901,6 +4945,8 @@ RollbackAndReleaseCurrentSubTransaction(void)
 		   s->blockState == TBLOCK_INPROGRESS ||
 		   s->blockState == TBLOCK_IMPLICIT_INPROGRESS ||
 		   s->blockState == TBLOCK_PARALLEL_INPROGRESS ||
+		   s->blockState == TBLOCK_END ||
+		   s->blockState == TBLOCK_PREPARE ||
 		   s->blockState == TBLOCK_STARTED);
 }
 
@@ -5033,8 +5079,11 @@ IsTransactionBlock(void)
 
 /*
  * IsTransactionOrTransactionBlock --- are we within either a transaction
- * or a transaction block?	(The backend is only really "idle" when this
- * returns false.)
+ * or a transaction block?
+ *
+ * This looks only at the transaction block state, so it returns false while
+ * we're in the middle of starting a transaction, before the transaction
+ * block state has been updated.  See also IsCompletelyOutOfTransaction().
  *
  * This should match up with IsTransactionBlock and IsTransactionState.
  */
@@ -5047,6 +5096,30 @@ IsTransactionOrTransactionBlock(void)
 		return false;
 
 	return true;
+}
+
+/*
+ * IsCompletelyOutOfTransaction --- are we completely out of a transaction?
+ *
+ * The backend is only really "idle" when this returns true.  Note that the
+ * purpose of this function is different from that of IsTransactionState().
+ * IsTransactionState() is used to check if we're in a live transaction where
+ * it's safe to access the database, while IsCompletelyOutOfTransaction() is
+ * used to check if we're completely out of a transaction.  When we're in the
+ * middle of starting or ending a transaction, we're neither in a live
+ * transaction nor completely out of a transaction.
+ *
+ * This differs from !IsTransactionOrTransactionBlock() in that it also checks
+ * the low-level transaction state, so that it returns false while we're in
+ * the middle of StartTransaction(), or cleaning up a transaction that failed
+ * to start.
+ */
+bool
+IsCompletelyOutOfTransaction(void)
+{
+	TransactionState s = CurrentTransactionState;
+
+	return s->blockState == TBLOCK_DEFAULT && s->state == TRANS_DEFAULT;
 }
 
 /*
@@ -5244,7 +5317,6 @@ CommitSubTransaction(void)
 					  s->parent->subTransactionId);
 	AtEOSubXact_HashTables(true, s->nestingLevel);
 	AtEOSubXact_PgStat(true, s->nestingLevel);
-	AtEOSubXact_RI(true, s->subTransactionId, s->parent->subTransactionId);
 	AtSubCommit_Snapshot(s->nestingLevel);
 
 	/*
@@ -5419,7 +5491,6 @@ AbortSubTransaction(void)
 						  s->parent->subTransactionId);
 		AtEOSubXact_HashTables(false, s->nestingLevel);
 		AtEOSubXact_PgStat(false, s->nestingLevel);
-		AtEOSubXact_RI(false, s->subTransactionId, s->parent->subTransactionId);
 		AtSubAbort_Snapshot(s->nestingLevel);
 	}
 
@@ -5622,7 +5693,7 @@ SerializeTransactionState(Size maxsize, char *start_address)
 	if (nParallelCurrentXids > 0)
 	{
 		result->nParallelCurrentXids = nParallelCurrentXids;
-		memcpy(&result->parallelCurrentXids[0], ParallelCurrentXids,
+		memcpy(result->parallelCurrentXids, ParallelCurrentXids,
 			   nParallelCurrentXids * sizeof(TransactionId));
 		return;
 	}
@@ -5658,7 +5729,7 @@ SerializeTransactionState(Size maxsize, char *start_address)
 
 	/* Copy data into output area. */
 	result->nParallelCurrentXids = nxids;
-	memcpy(&result->parallelCurrentXids[0], workspace,
+	memcpy(result->parallelCurrentXids, workspace,
 		   nxids * sizeof(TransactionId));
 }
 
@@ -5683,7 +5754,7 @@ StartParallelWorkerTransaction(char *tstatespace)
 		tstate->currentFullTransactionId;
 	currentCommandId = tstate->currentCommandId;
 	nParallelCurrentXids = tstate->nParallelCurrentXids;
-	ParallelCurrentXids = &tstate->parallelCurrentXids[0];
+	ParallelCurrentXids = tstate->parallelCurrentXids;
 
 	CurrentTransactionState->blockState = TBLOCK_PARALLEL_INPROGRESS;
 }
@@ -6217,9 +6288,13 @@ xact_redo_commit(xl_xact_parsed_commit *parsed,
 	if (standbyState == STANDBY_DISABLED)
 	{
 		/*
-		 * Mark the transaction committed in pg_xact.
+		 * Mark the transaction committed in pg_xact. We use the async commit
+		 * protocol during recovery to ensure that minRecoveryPoint is
+		 * advanced before the CLOG is written. This ensures that if we crash,
+		 * we don't see the committed status set for transactions that haven't
+		 * yet recovered.
 		 */
-		TransactionIdCommitTree(xid, parsed->nsubxacts, parsed->subxacts);
+		TransactionIdAsyncCommitTree(xid, parsed->nsubxacts, parsed->subxacts, lsn);
 	}
 	else
 	{
@@ -6235,13 +6310,8 @@ xact_redo_commit(xl_xact_parsed_commit *parsed,
 		RecordKnownAssignedTransactionIds(max_xid);
 
 		/*
-		 * Mark the transaction committed in pg_xact. We use async commit
-		 * protocol during recovery to provide information on database
-		 * consistency for when users try to set hint bits. It is important
-		 * that we do not set hint bits until the minRecoveryPoint is past
-		 * this commit record. This ensures that if we crash we don't see hint
-		 * bits set on changes made by transactions that haven't yet
-		 * recovered. It's unlikely but it's good to be safe.
+		 * Hot standby also needs the commit LSN so that readers can safely
+		 * set hint bits.
 		 */
 		TransactionIdAsyncCommitTree(xid, parsed->nsubxacts, parsed->subxacts, lsn);
 
@@ -6304,7 +6374,7 @@ xact_redo_commit(xl_xact_parsed_commit *parsed,
 		/* see equivalent call for relations above */
 		XLogFlush(lsn);
 
-		pgstat_execute_transactional_drops(parsed->nstats, parsed->stats, true);
+		pgstat_execute_transactional_drops(parsed->nstats, parsed->stats);
 	}
 
 	/*
@@ -6415,7 +6485,7 @@ xact_redo_abort(xl_xact_parsed_abort *parsed, TransactionId xid,
 		/* see equivalent call for relations above */
 		XLogFlush(lsn);
 
-		pgstat_execute_transactional_drops(parsed->nstats, parsed->stats, true);
+		pgstat_execute_transactional_drops(parsed->nstats, parsed->stats);
 	}
 }
 

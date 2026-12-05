@@ -104,6 +104,7 @@
 #include "commands/tablespace.h"
 #include "miscadmin.h"
 #include "pg_trace.h"
+#include "port/atomics.h"
 #include "port/pg_bitutils.h"
 #include "storage/shmem.h"
 #include "utils/guc.h"
@@ -340,9 +341,6 @@ struct Tuplesortstate
  */
 struct Sharedsort
 {
-	/* mutex protects all fields prior to tapes */
-	slock_t		mutex;
-
 	/*
 	 * currentWorker generates ordinal identifier numbers for parallel sort
 	 * workers.  These start from 0, and are always gapless.
@@ -351,8 +349,8 @@ struct Sharedsort
 	 * is equal to state.nParticipants within the leader, leader is ready to
 	 * merge worker runs.
 	 */
-	int			currentWorker;
-	int			workersFinished;
+	pg_atomic_uint32 currentWorker;
+	pg_atomic_uint32 workersFinished;
 
 	/* Temporary file space */
 	SharedFileSet fileset;
@@ -364,7 +362,7 @@ struct Sharedsort
 	 * Tapes array used by workers to report back information needed by the
 	 * leader to concatenate all worker tapes into one for merging
 	 */
-	TapeShare	tapes[FLEXIBLE_ARRAY_MEMBER];
+	pg_attribute_counted_by(nTapes) TapeShare tapes[FLEXIBLE_ARRAY_MEMBER];
 };
 
 /*
@@ -910,13 +908,25 @@ tuplesort_updatemax(Tuplesortstate *state)
  *	Reset the tuplesort.  Reset all the data in the tuplesort, but leave the
  *	meta-information in.  After tuplesort_reset, tuplesort is ready to start
  *	a new sort.  This allows avoiding recreation of tuple sort states (and
- *	save resources) when sorting multiple small batches.
+ *	save resources) when sorting multiple small batches.  We also allow the
+ *	TUPLESORT_ALLOWBOUNDED flag to be set/unset here as the bounded
+ *	requirements may change between rescans in Incremental Sort, and we use
+ *	tuplesort_reset() to clear out the tuples ready for that new scan.
  */
 void
-tuplesort_reset(Tuplesortstate *state)
+tuplesort_reset(Tuplesortstate *state, bool allowbounded)
 {
 	tuplesort_updatemax(state);
 	tuplesort_free(state);
+
+	/*
+	 * Do this before calling tuplesort_begin_batch() as it's too late to
+	 * change it once the tuplecontext is recreated.
+	 */
+	if (allowbounded)
+		state->base.sortopt |= TUPLESORT_ALLOWBOUNDED;
+	else
+		state->base.sortopt &= ~TUPLESORT_ALLOWBOUNDED;
 
 	/*
 	 * After we've freed up per-batch memory, re-setup all of the state common
@@ -2518,7 +2528,10 @@ make_bounded_heap(Tuplesortstate *state)
 				CHECK_FOR_INTERRUPTS();
 			}
 			else
+			{
+				free_sort_tuple(state, &state->memtuples[0]);
 				tuplesort_heap_replace_top(state, &state->memtuples[i]);
+			}
 		}
 	}
 
@@ -3254,9 +3267,8 @@ tuplesort_initialize_shared(Sharedsort *shared, int nWorkers, dsm_segment *seg)
 
 	Assert(nWorkers > 0);
 
-	SpinLockInit(&shared->mutex);
-	shared->currentWorker = 0;
-	shared->workersFinished = 0;
+	pg_atomic_init_u32(&shared->currentWorker, 0);
+	pg_atomic_init_u32(&shared->workersFinished, 0);
 	SharedFileSetInit(&shared->fileset, seg);
 	shared->nTapes = nWorkers;
 	for (i = 0; i < nWorkers; i++)
@@ -3293,16 +3305,9 @@ tuplesort_attach_shared(Sharedsort *shared, dsm_segment *seg)
 static int
 worker_get_identifier(Tuplesortstate *state)
 {
-	Sharedsort *shared = state->shared;
-	int			worker;
-
 	Assert(WORKER(state));
 
-	SpinLockAcquire(&shared->mutex);
-	worker = shared->currentWorker++;
-	SpinLockRelease(&shared->mutex);
-
-	return worker;
+	return pg_atomic_fetch_add_u32(&state->shared->currentWorker, 1);
 }
 
 /*
@@ -3344,10 +3349,8 @@ worker_freeze_result_tape(Tuplesortstate *state)
 	LogicalTapeFreeze(state->result_tape, &output);
 
 	/* Store properties of output tape, and update finished worker count */
-	SpinLockAcquire(&shared->mutex);
 	shared->tapes[state->worker] = output;
-	shared->workersFinished++;
-	SpinLockRelease(&shared->mutex);
+	pg_atomic_fetch_add_u32(&shared->workersFinished, 1);
 }
 
 /*
@@ -3389,9 +3392,7 @@ leader_takeover_tapes(Tuplesortstate *state)
 	Assert(LEADER(state));
 	Assert(nParticipants >= 1);
 
-	SpinLockAcquire(&shared->mutex);
-	workersFinished = shared->workersFinished;
-	SpinLockRelease(&shared->mutex);
+	workersFinished = pg_atomic_read_membarrier_u32(&shared->workersFinished);
 
 	if (nParticipants != workersFinished)
 		elog(ERROR, "cannot take over tapes before all workers finish");

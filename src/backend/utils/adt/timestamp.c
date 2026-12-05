@@ -1186,7 +1186,9 @@ intervaltypmodout(PG_FUNCTION_ARGS)
 			fieldstr = "";
 			break;
 		default:
-			elog(ERROR, "invalid INTERVAL typmod: 0x%x", typmod);
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+					 errmsg("unrecognized interval typmod: %d", typmod)));
 			fieldstr = "";
 			break;
 	}
@@ -1246,7 +1248,9 @@ intervaltypmodleastfield(int32 typmod)
 		case INTERVAL_FULL_RANGE:
 			return 0;			/* SECOND */
 		default:
-			elog(ERROR, "invalid INTERVAL typmod: 0x%x", typmod);
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+					 errmsg("unrecognized interval typmod: %d", typmod)));
 			break;
 	}
 	return 0;					/* can't get here, but keep compiler quiet */
@@ -1489,7 +1493,9 @@ AdjustIntervalForTypmod(Interval *interval, int32 typmod,
 			/* fractional-second rounding will be dealt with below */
 		}
 		else
-			elog(ERROR, "unrecognized interval typmod: %d", typmod);
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+					 errmsg("unrecognized interval typmod: %d", typmod)));
 
 		/* Need to adjust sub-second precision? */
 		if (precision != INTERVAL_FULL_PRECISION)
@@ -1972,33 +1978,35 @@ timestamp2tm(Timestamp dt, int *tzp, struct pg_tm *tm, fsec_t *fsec, const char 
 	{
 		struct pg_tm *tx = pg_localtime(&utime, attimezone);
 
-		tm->tm_year = tx->tm_year + 1900;
-		tm->tm_mon = tx->tm_mon + 1;
-		tm->tm_mday = tx->tm_mday;
-		tm->tm_hour = tx->tm_hour;
-		tm->tm_min = tx->tm_min;
-		tm->tm_sec = tx->tm_sec;
-		tm->tm_isdst = tx->tm_isdst;
-		tm->tm_gmtoff = tx->tm_gmtoff;
-		tm->tm_zone = tx->tm_zone;
-		*tzp = -tm->tm_gmtoff;
-		if (tzn != NULL)
-			*tzn = tm->tm_zone;
-	}
-	else
-	{
-		/*
-		 * When out of range of pg_time_t, treat as GMT
-		 */
-		*tzp = 0;
-		/* Mark this as *no* time zone available */
-		tm->tm_isdst = -1;
-		tm->tm_gmtoff = 0;
-		tm->tm_zone = NULL;
-		if (tzn != NULL)
-			*tzn = NULL;
+		/* Treat failure as out-of-range, though it could be ENOMEM */
+		if (tx)
+		{
+			tm->tm_year = tx->tm_year + 1900;
+			tm->tm_mon = tx->tm_mon + 1;
+			tm->tm_mday = tx->tm_mday;
+			tm->tm_hour = tx->tm_hour;
+			tm->tm_min = tx->tm_min;
+			tm->tm_sec = tx->tm_sec;
+			tm->tm_isdst = tx->tm_isdst;
+			tm->tm_gmtoff = tx->tm_gmtoff;
+			tm->tm_zone = tx->tm_zone;
+			*tzp = -tm->tm_gmtoff;
+			if (tzn != NULL)
+				*tzn = tm->tm_zone;
+			return 0;
+		}
 	}
 
+	/*
+	 * When out of range of pg_time_t, treat as GMT
+	 */
+	*tzp = 0;
+	/* Mark this as *no* time zone available */
+	tm->tm_isdst = -1;
+	tm->tm_gmtoff = 0;
+	tm->tm_zone = NULL;
+	if (tzn != NULL)
+		*tzn = NULL;
 	return 0;
 }
 

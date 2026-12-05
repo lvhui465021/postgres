@@ -748,6 +748,24 @@ SELECT x, row_number() OVER (ORDER BY x), rank() OVER (ORDER BY x) FROM test3ci 
 CREATE UNIQUE INDEX ON test1ci (x);  -- ok
 INSERT INTO test1ci VALUES ('ABC');  -- error
 CREATE UNIQUE INDEX ON test3ci (x);  -- error
+
+-- ON CONFLICT ON CONSTRAINT must not use an index that differs from the
+-- named constraint's index in collation
+CREATE TABLE test_arbiter_ci (x text, y text);
+ALTER TABLE test_arbiter_ci ADD CONSTRAINT test_arbiter_ci_x_key UNIQUE (x);
+CREATE UNIQUE INDEX test_arbiter_ci_x_ci
+  ON test_arbiter_ci (x COLLATE case_insensitive);
+INSERT INTO test_arbiter_ci VALUES ('abc', 'first');
+INSERT INTO test_arbiter_ci VALUES ('ABC', 'second')
+  ON CONFLICT ON CONSTRAINT test_arbiter_ci_x_key
+  DO UPDATE SET y = excluded.y;  -- error
+INSERT INTO test_arbiter_ci VALUES ('ABC', 'third')
+  ON CONFLICT ON CONSTRAINT test_arbiter_ci_x_key DO NOTHING;  -- error
+INSERT INTO test_arbiter_ci VALUES ('ABC', 'fourth')
+  ON CONFLICT ON CONSTRAINT test_arbiter_ci_x_key
+  DO SELECT RETURNING *;  -- error
+SELECT x, y FROM test_arbiter_ci;
+DROP TABLE test_arbiter_ci;
 SELECT string_to_array('ABC,DEF,GHI' COLLATE case_insensitive, ',', 'abc');
 SELECT string_to_array('ABCDEFGHI' COLLATE case_insensitive, NULL, 'b');
 
@@ -775,6 +793,72 @@ SELECT count(*) FROM test1ci
 WHERE x COLLATE case_insensitive IN (SELECT x FROM test3cs);
 SELECT count(*) FROM test1ci
 WHERE x COLLATE case_insensitive IN (SELECT x FROM test3cs);
+
+ROLLBACK;
+
+-- Memoize must not share a cache entry between 'abc' and 'ABC' when the join
+-- clause can tell them apart.  The planner won't choose Memoize without
+-- a valid ndistinct estimate, so create a new table and analyze it.
+BEGIN;
+
+CREATE TABLE test_memoize_ci (x text COLLATE case_insensitive);
+INSERT INTO test_memoize_ci SELECT x FROM test3ci, generate_series(1, 10);
+ANALYZE test_memoize_ci;
+
+SET LOCAL enable_hashjoin TO off;
+SET LOCAL enable_mergejoin TO off;
+
+-- Ensure we get a Memoize plan
+EXPLAIN (COSTS OFF)
+SELECT t2.x, count(*) FROM test_memoize_ci t1
+  LEFT JOIN test3cs t2 ON t2.x COLLATE case_sensitive = t1.x
+GROUP BY t2.x ORDER BY t2.x;
+
+-- Ensure we get the expected results
+SELECT t2.x, count(*) FROM test_memoize_ci t1
+  LEFT JOIN test3cs t2 ON t2.x COLLATE case_sensitive = t1.x
+GROUP BY t2.x ORDER BY t2.x;
+
+ROLLBACK;
+
+-- Likewise, but with a case-sensitive hashable join operator that is not the
+-- type's default equality operator.  Memoize must use the join operator's
+-- notion of equality for its cache keys.
+BEGIN;
+
+CREATE FUNCTION test_memoize_byteeq(text, text) RETURNS bool
+  AS $$ BEGIN RETURN $1::bytea = $2::bytea; END $$
+  LANGUAGE plpgsql IMMUTABLE STRICT;
+CREATE FUNCTION test_memoize_bytehash(text) RETURNS int
+  AS $$ SELECT hashtext($1 COLLATE "C") $$
+  LANGUAGE sql IMMUTABLE STRICT;
+CREATE OPERATOR === (LEFTARG = text, RIGHTARG = text,
+  FUNCTION = test_memoize_byteeq, COMMUTATOR = ===, HASHES);
+CREATE OPERATOR CLASS test_memoize_byteops FOR TYPE text USING hash AS
+  OPERATOR 1 === (text, text),
+  FUNCTION 1 test_memoize_bytehash(text);
+
+CREATE TABLE test_memoize_ci (x text COLLATE case_insensitive);
+INSERT INTO test_memoize_ci SELECT x FROM test3ci, generate_series(1, 10);
+CREATE TABLE test_memoize_ci_inner (x text COLLATE case_insensitive);
+INSERT INTO test_memoize_ci_inner SELECT x FROM test3ci;
+CREATE INDEX ON test_memoize_ci_inner USING hash (x test_memoize_byteops);
+ANALYZE test_memoize_ci, test_memoize_ci_inner;
+
+SET LOCAL enable_hashjoin TO off;
+SET LOCAL enable_mergejoin TO off;
+SET LOCAL enable_seqscan TO off;
+
+-- Ensure we get a Memoize plan
+EXPLAIN (COSTS OFF)
+SELECT t1.x COLLATE "C", t2.x COLLATE "C", count(*) FROM test_memoize_ci t1
+  INNER JOIN test_memoize_ci_inner t2 ON t2.x === t1.x
+GROUP BY 1, 2 ORDER BY 1, 2;
+
+-- Ensure we get the expected results
+SELECT t1.x COLLATE "C", t2.x COLLATE "C", count(*) FROM test_memoize_ci t1
+  INNER JOIN test_memoize_ci_inner t2 ON t2.x === t1.x
+GROUP BY 1, 2 ORDER BY 1, 2;
 
 ROLLBACK;
 
@@ -1473,6 +1557,19 @@ SELECT a, b FROM groupby_collation_t GROUP BY a, b ORDER BY a, b;
 SELECT a, b FROM groupby_collation_t GROUP BY a, b ORDER BY a, b;
 
 DROP TABLE groupby_collation_t;
+
+--
+-- An expression that is simplified to one of its inputs must keep its own
+-- collation.
+--
+CREATE TABLE simplify_collation_t (a text COLLATE "C" NOT NULL, b text);
+INSERT INTO simplify_collation_t VALUES ('foo'), ('FOO');
+
+SELECT count(*) FROM (SELECT COALESCE(a, b COLLATE case_insensitive) FROM simplify_collation_t GROUP BY 1);
+SELECT count(*) FROM (SELECT CASE WHEN true THEN a ELSE b COLLATE case_insensitive END FROM simplify_collation_t GROUP BY 1);
+SELECT count(*) FROM (SELECT NULLIF(a, NULL::text COLLATE case_insensitive) FROM simplify_collation_t GROUP BY 1);
+
+DROP TABLE simplify_collation_t;
 
 -- virtual generated columns
 CREATE TABLE t5 (

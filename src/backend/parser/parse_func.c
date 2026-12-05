@@ -2005,8 +2005,7 @@ unify_hypothetical_args(ParseState *pstate,
  *
  * Caution: given argument list is modified in-place.
  *
- * As with coerce_type, pstate may be NULL if no special unknown-Param
- * processing is wanted.
+ * As with coerce_type, pstate may be NULL for calls from outside the parser.
  */
 void
 make_fn_arguments(ParseState *pstate,
@@ -2392,7 +2391,7 @@ LookupFuncName(List *funcname, int nargs, const Oid *argtypes, bool missing_ok)
 Oid
 LookupFuncWithArgs(ObjectType objtype, ObjectWithArgs *func, bool missing_ok)
 {
-	Oid			argoids[FUNC_MAX_ARGS];
+	Oid			argoids[FUNC_MAX_ARGS] = {0};
 	int			argcount;
 	int			nargs;
 	int			i;

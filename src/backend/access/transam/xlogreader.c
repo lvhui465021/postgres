@@ -36,6 +36,7 @@
 #ifndef FRONTEND
 #include "pgstat.h"
 #include "storage/bufmgr.h"
+#include "utils/memutils.h"
 #include "utils/wait_event.h"
 #else
 #include "common/logging.h"
@@ -55,6 +56,12 @@ static bool ValidXLogRecord(XLogReaderState *state, XLogRecord *record,
 static void ResetDecoder(XLogReaderState *state);
 static void WALOpenSegmentInit(WALOpenSegment *seg, WALSegmentContext *segcxt,
 							   int segsize, const char *waldir);
+#ifndef FRONTEND
+static void xlogreader_memory_context_reset_cb(void *arg);
+#ifdef USE_ZSTD
+static void XLogReaderFreeZstdContext(void *arg);
+#endif
+#endif
 
 /* size of the buffer allocated for error message. */
 #define MAX_ERRORMSG_LEN 1000
@@ -162,8 +169,17 @@ XLogReaderAllocate(int wal_segment_size, const char *waldir,
 void
 XLogReaderFree(XLogReaderState *state)
 {
-	if (state->seg.ws_file != -1)
+#ifndef FRONTEND
+	if (state->reset_cb_registered)
+		MemoryContextUnregisterResetCallback(GetMemoryChunkContext(state),
+											 &state->reset_cb);
+#endif
+
+	if (state->seg.ws_file >= 0)
 		state->routine.segment_close(state);
+
+	/* Release queued records before freeing the decode buffer */
+	ResetDecoder(state);
 
 	if (state->decode_buffer && state->free_decode_buffer)
 		pfree(state->decode_buffer);
@@ -171,9 +187,66 @@ XLogReaderFree(XLogReaderState *state)
 	pfree(state->errormsg_buf);
 	if (state->readRecordBuf)
 		pfree(state->readRecordBuf);
+#ifdef USE_ZSTD
+	if (state->zstd_dctx != NULL)
+	{
+#ifndef FRONTEND
+		MemoryContextUnregisterResetCallback(GetMemoryChunkContext(state),
+											 &state->zstd_dctx_cb);
+#endif
+		ZSTD_freeDCtx(state->zstd_dctx);
+	}
+#endif
 	pfree(state->readBuf);
 	pfree(state);
 }
+
+#ifndef FRONTEND
+
+/*
+ * Memory context reset callback for an XLogReader.
+ */
+static void
+xlogreader_memory_context_reset_cb(void *arg)
+{
+	XLogReaderState *state = (XLogReaderState *) arg;
+
+	/* Close the WAL segment file that was left open */
+	if (state->seg.ws_file >= 0)
+		state->routine.segment_close(state);
+}
+
+/*
+ * Register a memory reset callback, closing a segment, if necessary.
+ *
+ * This is useful when opening a WAL segment file with BasicOpenFile(), which
+ * doesn't have the automatic file descriptor cleanup that OpenTransientFile()
+ * provides, to guarantee that the segment is closed before XLogReaderFree() is
+ * reached (on ERRORs, for example).
+ */
+void
+XLogReaderRegisterResetCallback(XLogReaderState *state)
+{
+	if (state->reset_cb_registered)
+		return;
+
+	state->reset_cb.func = xlogreader_memory_context_reset_cb;
+	state->reset_cb.arg = state;
+	MemoryContextRegisterResetCallback(GetMemoryChunkContext(state),
+									   &state->reset_cb);
+	state->reset_cb_registered = true;
+}
+
+#ifdef USE_ZSTD
+/* Release the zstd decompression context. */
+static void
+XLogReaderFreeZstdContext(void *arg)
+{
+	ZSTD_freeDCtx(arg);
+}
+#endif
+
+#endif							/* FRONTEND */
 
 /*
  * Allocate readRecordBuf to fit a record of at least the given length.
@@ -1658,8 +1731,7 @@ WALRead(XLogReaderState *state,
  */
 
 /*
- * Private function to reset the state, forgetting all decoded records, if we
- * are asked to move to a new read position.
+ * Forget all decoded records, freeing any oversized ones.
  */
 static void
 ResetDecoder(XLogReaderState *state)
@@ -1818,7 +1890,7 @@ DecodeXLogRecord(XLogReaderState *state,
 				report_invalid_record(state,
 									  "out-of-order block_id %u at %X/%08X",
 									  block_id,
-									  LSN_FORMAT_ARGS(state->ReadRecPtr));
+									  LSN_FORMAT_ARGS(lsn));
 				goto err;
 			}
 			decoded->max_block_id = block_id;
@@ -1841,7 +1913,7 @@ DecodeXLogRecord(XLogReaderState *state,
 			{
 				report_invalid_record(state,
 									  "BKPBLOCK_HAS_DATA set, but no data included at %X/%08X",
-									  LSN_FORMAT_ARGS(state->ReadRecPtr));
+									  LSN_FORMAT_ARGS(lsn));
 				goto err;
 			}
 			if (!blk->has_data && blk->data_len != 0)
@@ -1849,7 +1921,7 @@ DecodeXLogRecord(XLogReaderState *state,
 				report_invalid_record(state,
 									  "BKPBLOCK_HAS_DATA not set, but data length is %d at %X/%08X",
 									  blk->data_len,
-									  LSN_FORMAT_ARGS(state->ReadRecPtr));
+									  LSN_FORMAT_ARGS(lsn));
 				goto err;
 			}
 			datatotal += blk->data_len;
@@ -1887,7 +1959,7 @@ DecodeXLogRecord(XLogReaderState *state,
 										  blk->hole_offset,
 										  blk->hole_length,
 										  blk->bimg_len,
-										  LSN_FORMAT_ARGS(state->ReadRecPtr));
+										  LSN_FORMAT_ARGS(lsn));
 					goto err;
 				}
 
@@ -1902,7 +1974,7 @@ DecodeXLogRecord(XLogReaderState *state,
 										  "BKPIMAGE_HAS_HOLE not set, but hole offset %d length %d at %X/%08X",
 										  blk->hole_offset,
 										  blk->hole_length,
-										  LSN_FORMAT_ARGS(state->ReadRecPtr));
+										  LSN_FORMAT_ARGS(lsn));
 					goto err;
 				}
 
@@ -1915,7 +1987,7 @@ DecodeXLogRecord(XLogReaderState *state,
 					report_invalid_record(state,
 										  "BKPIMAGE_COMPRESSED set, but block image length %d at %X/%08X",
 										  blk->bimg_len,
-										  LSN_FORMAT_ARGS(state->ReadRecPtr));
+										  LSN_FORMAT_ARGS(lsn));
 					goto err;
 				}
 
@@ -1930,7 +2002,7 @@ DecodeXLogRecord(XLogReaderState *state,
 					report_invalid_record(state,
 										  "neither BKPIMAGE_HAS_HOLE nor BKPIMAGE_COMPRESSED set, but block image length is %d at %X/%08X",
 										  blk->bimg_len,
-										  LSN_FORMAT_ARGS(state->ReadRecPtr));
+										  LSN_FORMAT_ARGS(lsn));
 					goto err;
 				}
 			}
@@ -1945,7 +2017,7 @@ DecodeXLogRecord(XLogReaderState *state,
 				{
 					report_invalid_record(state,
 										  "BKPBLOCK_SAME_REL set but no previous rel at %X/%08X",
-										  LSN_FORMAT_ARGS(state->ReadRecPtr));
+										  LSN_FORMAT_ARGS(lsn));
 					goto err;
 				}
 
@@ -1957,7 +2029,7 @@ DecodeXLogRecord(XLogReaderState *state,
 		{
 			report_invalid_record(state,
 								  "invalid block_id %u at %X/%08X",
-								  block_id, LSN_FORMAT_ARGS(state->ReadRecPtr));
+								  block_id, LSN_FORMAT_ARGS(lsn));
 			goto err;
 		}
 	}
@@ -2024,7 +2096,7 @@ DecodeXLogRecord(XLogReaderState *state,
 shortdata_err:
 	report_invalid_record(state,
 						  "record with invalid length at %X/%08X",
-						  LSN_FORMAT_ARGS(state->ReadRecPtr));
+						  LSN_FORMAT_ARGS(lsn));
 err:
 	*errormsg = state->errormsg_buf;
 
@@ -2177,9 +2249,31 @@ RestoreBlockImage(XLogReaderState *record, uint8 block_id, char *page)
 		else if ((bkpb->bimg_info & BKPIMAGE_COMPRESS_ZSTD) != 0)
 		{
 #ifdef USE_ZSTD
-			size_t		decomp_result = ZSTD_decompress(tmp.data,
-														BLCKSZ - bkpb->hole_length,
-														ptr, bkpb->bimg_len);
+			size_t		decomp_result;
+
+			if (record->zstd_dctx == NULL)
+			{
+				record->zstd_dctx = ZSTD_createDCtx();
+				if (record->zstd_dctx == NULL)
+				{
+					report_invalid_record(record, "out of memory while restoring image at %X/%08X, block %d",
+										  LSN_FORMAT_ARGS(record->ReadRecPtr),
+										  block_id);
+					return false;
+				}
+
+#ifndef FRONTEND
+				/* The reader may outlive the current memory context. */
+				record->zstd_dctx_cb.func = XLogReaderFreeZstdContext;
+				record->zstd_dctx_cb.arg = record->zstd_dctx;
+				MemoryContextRegisterResetCallback(GetMemoryChunkContext(record),
+												   &record->zstd_dctx_cb);
+#endif
+			}
+
+			decomp_result = ZSTD_decompressDCtx(record->zstd_dctx, tmp.data,
+												BLCKSZ - bkpb->hole_length,
+												ptr, bkpb->bimg_len);
 
 			if (ZSTD_isError(decomp_result))
 				decomp_success = false;

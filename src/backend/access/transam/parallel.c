@@ -37,6 +37,7 @@
 #include "storage/ipc.h"
 #include "storage/predicate.h"
 #include "storage/proc.h"
+#include "storage/procsignal.h"
 #include "tcop/tcopprot.h"
 #include "utils/combocid.h"
 #include "utils/guc.h"
@@ -812,6 +813,17 @@ WaitForParallelWorkersToFinish(ParallelContext *pcxt)
 		 */
 		CHECK_FOR_INTERRUPTS();
 
+		/*
+		 * An autovacuum worker running a parallel vacuum (leader) propagates
+		 * changes to the cost-based delay parameters to its parallel workers
+		 * at its own cost delay points, which it no longer reaches while
+		 * waiting here. Do it here instead, on every wakeup, so that a config
+		 * reload or a change in the number of autovacuum workers sharing the
+		 * cost limit reaches the parallel workers before they finish.
+		 */
+		if (AmAutoVacuumWorkerProcess())
+			parallel_vacuum_refresh_cost_params();
+
 		for (i = 0; i < pcxt->nworkers_launched; ++i)
 		{
 			/*
@@ -949,8 +961,8 @@ WaitForParallelWorkersToExit(ParallelContext *pcxt)
  *
  * If expecting a clean exit, you should use WaitForParallelWorkersToFinish()
  * first, before calling this function.  When this function is invoked, any
- * remaining workers are forcibly killed; the dynamic shared memory segment
- * is unmapped; and we then wait (uninterruptibly) for the workers to exit.
+ * remaining workers are forcibly killed; we then wait (uninterruptibly) for
+ * the workers to exit; and the dynamic shared memory segment is unmapped.
  */
 void
 DestroyParallelContext(ParallelContext *pcxt)
@@ -981,6 +993,20 @@ DestroyParallelContext(ParallelContext *pcxt)
 	}
 
 	/*
+	 * Wait for the workers to exit before detaching the segment, as a worker
+	 * still starting up may not have attached to it yet, and would fail to do
+	 * so once the segment is gone.  Any worker still running has been asked
+	 * to terminate.
+	 *
+	 * We can't finish transaction commit or abort until all of the workers
+	 * have exited.  This means, in particular, that we can't respond to
+	 * interrupts at this stage.
+	 */
+	HOLD_INTERRUPTS();
+	WaitForParallelWorkersToExit(pcxt);
+	RESUME_INTERRUPTS();
+
+	/*
 	 * If we have allocated a shared memory segment, detach it.  This will
 	 * implicitly detach the error queues, and any other shared memory queues,
 	 * stored there.
@@ -1000,15 +1026,6 @@ DestroyParallelContext(ParallelContext *pcxt)
 		pfree(pcxt->private_memory);
 		pcxt->private_memory = NULL;
 	}
-
-	/*
-	 * We can't finish transaction commit or abort until all of the workers
-	 * have exited.  This means, in particular, that we can't respond to
-	 * interrupts at this stage.
-	 */
-	HOLD_INTERRUPTS();
-	WaitForParallelWorkersToExit(pcxt);
-	RESUME_INTERRUPTS();
 
 	/* Free the worker array itself. */
 	if (pcxt->worker != NULL)

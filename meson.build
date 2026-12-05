@@ -2185,6 +2185,8 @@ common_functional_flags = [
   # Disable optimizations that assume no overflow; needed for gcc 4.3+
   '-fwrapv',
   '-fexcess-precision=standard',
+  # Treat only arrays with [], [0], or [1] as flexible array members.
+  '-fstrict-flex-arrays=1',
   # Without -fpch-deps gcc emits dependencies that are insufficient for ccache
   # to trigger a rebuild when the precompiled header changes. We could make
   # this depend on using gcc and precompiled headers being enabled, but that's
@@ -2209,7 +2211,6 @@ common_warning_flags = [
   '-Werror=unguarded-availability-new',
   '-Wmissing-format-attribute',
   '-Wcast-function-type',
-  '-Wshadow=compatible-local',
   # This was included in -Wall/-Wformat in older GCC versions
   '-Wformat-security',
 ]
@@ -2261,6 +2262,14 @@ cflags_no_missing_var_decls = []
 if cc.has_argument('-Wmissing-variable-declarations')
   cflags_warn += '-Wmissing-variable-declarations'
   cflags_no_missing_var_decls += '-Wno-missing-variable-declarations'
+endif
+
+# We need to be able to disable shadow warnings for the LLVM includes.
+cflags_warn += cc.get_supported_arguments('-Wshadow=local')
+cxxflags_no_shadow = []
+if have_cxx and cxx.has_argument('-Wshadow=local')
+  cxxflags_warn += '-Wshadow=local'
+  cxxflags_no_shadow += '-Wno-shadow=local'
 endif
 
 # The following tests want to suppress various unhelpful warnings by adding
@@ -3856,13 +3865,30 @@ meson_install_args = meson_args + ['install'] + {
 # setup tests should be run first,
 # so define priority for these
 setup_tests_priority = 100
+
+# Depend on a single stamp custom_target rather than on installed_targets
+# directly.  On Windows, meson adds the build directory of every target in a
+# test's 'depends:' to the test's PATH, and with NLS enabled installed_targets
+# includes hundreds of per-locale .mo targets, pushing PATH past the Windows
+# length limit.  A custom_target's own dependencies are not walked for this
+# purpose, so the stamp adds at most one entry, while still forcing
+# installed_targets to be built first.  This indirection can be removed once
+# we mandate a meson version with the upstream fix
+# (https://github.com/mesonbuild/meson/pull/16039, expected in 1.13).
+installed_targets_stamp = custom_target('installed-targets-stamp',
+  output: 'installed-targets-stamp',
+  command: [python, '-c', 'pass'],
+  depends: installed_targets,
+  build_always_stale: true,
+)
+
 test('tmp_install',
     meson_bin, args: meson_install_args ,
     env: {'DESTDIR':test_install_destdir},
     priority: setup_tests_priority,
     timeout: 300,
     is_parallel: false,
-    depends: installed_targets,
+    depends: installed_targets_stamp,
     suite: ['setup'])
 
 test('install_test_files',
@@ -4131,12 +4157,24 @@ add_test_setup('running',
 ###############################################################
 
 headerscheck = files('src/tools/pginclude/headerscheck')
+
+# These checks compile headers, so all the headers they might include
+# need to have been generated.
+headerscheck_depends = [
+  generated_headers_stamp,
+  generated_backend_headers_stamp,
+  backend_parser,
+  jsonpath_gram,
+]
+
 run_target('headerscheck',
-  command: [headerscheck, meson.project_source_root(), meson.project_build_root()]
+  command: [headerscheck, meson.project_source_root(), meson.project_build_root()],
+  depends: headerscheck_depends,
 )
 
 run_target('cpluspluscheck',
-  command: [headerscheck, '--cplusplus', meson.project_source_root(), meson.project_build_root()]
+  command: [headerscheck, '--cplusplus', meson.project_source_root(), meson.project_build_root()],
+  depends: headerscheck_depends,
 )
 
 

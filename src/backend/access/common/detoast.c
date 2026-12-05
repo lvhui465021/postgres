@@ -16,10 +16,12 @@
 #include "access/detoast.h"
 #include "access/table.h"
 #include "access/tableam.h"
+#include "access/toast_compression.h"
 #include "access/toast_internals.h"
 #include "common/int.h"
 #include "common/pg_lzcompress.h"
 #include "utils/expandeddatum.h"
+#include "utils/memutils.h"
 #include "utils/rel.h"
 
 static varlena *toast_fetch_datum(varlena *attr);
@@ -45,6 +47,14 @@ varlena *
 detoast_external_attr(varlena *attr)
 {
 	varlena    *result;
+
+	/*
+	 * It's critical that the stored varlena mask does not allow for toast
+	 * objects bigger than what can be allocated with palloc; otherwise,
+	 * buffer overflows can be caused by adversarial toast objects.
+	 */
+	StaticAssertExpr(VARLENA_EXTSIZE_MASK <= MaxAllocSize,
+					 "VARLENA_EXTSIZE_MASK is too big");
 
 	if (VARATT_IS_EXTERNAL_ONDISK(attr))
 	{
@@ -489,7 +499,7 @@ toast_decompress_datum(varlena *attr)
 	 * Fetch the compression method id stored in the compression header and
 	 * decompress the data using the appropriate decompression routine.
 	 */
-	cmid = TOAST_COMPRESS_METHOD(attr);
+	cmid = VARDATA_COMPRESSED_GET_COMPRESS_METHOD(attr);
 	switch (cmid)
 	{
 		case TOAST_PGLZ_COMPRESSION_ID:
@@ -525,14 +535,14 @@ toast_decompress_datum_slice(varlena *attr, int32 slicelength)
 	 * have been seen to give wrong results if passed an output size that is
 	 * more than the data's true decompressed size.
 	 */
-	if ((uint32) slicelength >= TOAST_COMPRESS_EXTSIZE(attr))
+	if ((uint32) slicelength >= VARDATA_COMPRESSED_GET_EXTSIZE(attr))
 		return toast_decompress_datum(attr);
 
 	/*
 	 * Fetch the compression method id stored in the compression header and
 	 * decompress the data slice using the appropriate decompression routine.
 	 */
-	cmid = TOAST_COMPRESS_METHOD(attr);
+	cmid = VARDATA_COMPRESSED_GET_COMPRESS_METHOD(attr);
 	switch (cmid)
 	{
 		case TOAST_PGLZ_COMPRESSION_ID:

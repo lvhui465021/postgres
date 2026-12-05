@@ -31,6 +31,8 @@
 #define PROGRESS_VACUUM_DELAY_TIME				10
 #define PROGRESS_VACUUM_MODE					11
 #define PROGRESS_VACUUM_STARTED_BY				12
+#define PROGRESS_VACUUM_CURRENT_INDEX_RELID		13
+/* 15 and 16 reserved for "block number" metrics */
 
 /* Phases of vacuum (as advertised via PROGRESS_VACUUM_PHASE) */
 #define PROGRESS_VACUUM_PHASE_SCAN_HEAP			1
@@ -104,6 +106,8 @@
 #define PROGRESS_REPACK_PHASE_SWAP_REL_FILES	6
 #define PROGRESS_REPACK_PHASE_REBUILD_INDEX		7
 #define PROGRESS_REPACK_PHASE_FINAL_CLEANUP		8
+#define PROGRESS_REPACK_PHASE_ENABLE_LOGICAL_DECODING	9
+#define PROGRESS_REPACK_PHASE_INIT_LOGICAL_DECODING		10
 
 /* Progress parameters for CREATE INDEX */
 /* 3, 4 and 5 reserved for "waitfor" metrics */

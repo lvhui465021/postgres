@@ -17,9 +17,10 @@
  * from being reserved), and accumulates the changes in a file.  Once the
  * initial copy is complete, we read the changes from the file and re-apply
  * them on the new heap.  Then we upgrade our ShareUpdateExclusiveLock to
- * AccessExclusiveLock and swap the relfilenodes.  This way, the time we hold
- * a strong lock on the table is much reduced, and the bloat is eliminated.
- *
+ * AccessExclusiveLock, decode and apply any remaining changes that occurred
+ * during the first re-apply pass, and swap the relfilenodes.  This way, the
+ * time we hold a strong lock on the table is much reduced, and the bloat
+ * is eliminated.
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994-5, Regents of the University of California
@@ -114,6 +115,12 @@ typedef struct ChangeContext
 	EState	   *cc_estate;
 
 	/*
+	 * The tuple descriptor to deform decoded tuples with; it must have the
+	 * attmissingval values from the relation being repacked.
+	 */
+	TupleDesc	cc_tupdesc;
+
+	/*
 	 * Existing tuples to UPDATE and DELETE are located via this index. We
 	 * keep the scankey in partially initialized state to avoid repeated work.
 	 * sk_argument is completed on the fly.
@@ -186,8 +193,8 @@ static void apply_concurrent_update(Relation rel, TupleTableSlot *spilled_tuple,
 static void apply_concurrent_delete(Relation rel, TupleTableSlot *slot);
 static void restore_tuple(BufFile *file, Relation relation,
 						  TupleTableSlot *slot);
-static void adjust_toast_pointers(Relation relation, TupleTableSlot *dest,
-								  TupleTableSlot *src);
+static void prepare_concurrent_update(TupleTableSlot *dest,
+									  TupleTableSlot *src);
 static bool find_target_tuple(Relation rel, ChangeContext *chgcxt,
 							  TupleTableSlot *locator,
 							  TupleTableSlot *retrieved);
@@ -198,14 +205,15 @@ static void process_concurrent_changes(XLogRecPtr end_of_wal,
 									   ChangeContext *chgcxt,
 									   bool done);
 static void initialize_change_context(ChangeContext *chgcxt,
-									  Relation relation,
+									  Relation src_relation,
+									  Relation tgt_relation,
 									  Oid ident_index_id);
 static void release_change_context(ChangeContext *chgcxt);
 static void rebuild_relation_finish_concurrent(Relation NewHeap, Relation OldHeap,
 											   Oid identIdx,
 											   TransactionId frozenXid,
 											   MultiXactId cutoffMulti);
-static List *build_new_indexes(Relation NewHeap, Relation OldHeap, List *OldIndexes);
+static List *build_new_indexes(Relation NewHeap, List *OldIndexes);
 static void copy_index_constraints(Relation old_index, Oid new_index_id,
 								   Oid new_heap_id);
 static void copy_attribute_defaults(Oid old_heap_oid, Oid new_heap_oid);
@@ -217,6 +225,7 @@ static Oid	determine_clustered_index(Relation rel, bool usingindex,
 									  const char *indexname);
 
 static void start_repack_decoding_worker(Oid relid);
+static void wait_for_repack_decoding_worker(void);
 static void stop_repack_decoding_worker(void);
 static void stop_repack_decoding_worker_cb(int code, Datum arg);
 static Snapshot get_initial_snapshot(DecodingWorker *worker);
@@ -529,6 +538,16 @@ cluster_rel(RepackCommand cmd, Relation OldHeap, Oid indexOid,
 		check_concurrent_repack_requirements(OldHeap, &ident_idx);
 
 	/*
+	 * In concurrent mode, also lock the toast table.  Otherwise it would be
+	 * possible for the toast relfilenode to change (e.g. because VACUUM FULL
+	 * or REPACK is run on it).  This would break concurrent repack's system
+	 * for skipping decoding changes in other tables -- see
+	 * repack_filter_by_rlocator().
+	 */
+	if (concurrent && OidIsValid(OldHeap->rd_rel->reltoastrelid))
+		LockRelationOid(OldHeap->rd_rel->reltoastrelid, lmode);
+
+	/*
 	 * Also check the state of indexes; this can abort the command for REPACK.
 	 * Historically this hasn't affected CLUSTER or VACUUM FULL, so don't do
 	 * it for those commands.
@@ -577,7 +596,8 @@ cluster_rel(RepackCommand cmd, Relation OldHeap, Oid indexOid,
 				errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 		/*- translator: first %s is name of a SQL command, eg. REPACK */
 				errmsg("cannot execute %s on a shared catalog",
-					   RepackCommandAsString(cmd)));
+					   cmd == REPACK_COMMAND_REPACK ? "REPACK ... USING INDEX" : "CLUSTER"),
+				errdetail("Marking an index as clustered on a shared catalog would only take effect in the current database."));
 
 	/*
 	 * The CONCURRENTLY case should have been rejected earlier because it does
@@ -1129,16 +1149,22 @@ rebuild_relation(Relation OldHeap, Relation index, bool verbose,
 		BecomeLockGroupLeader();
 
 		/*
+		 * If there is a toast table, it must have been locked already.
+		 * Otherwise we risk it changing underneath us (catastrophic).
+		 */
+		Assert(!OidIsValid(OldHeap->rd_rel->reltoastrelid) ||
+			   CheckRelationOidLockedByMe(OldHeap->rd_rel->reltoastrelid,
+										  lmode, false));
+
+		/*
 		 * Start the worker that decodes data changes applied while we're
 		 * copying the table contents.
 		 *
 		 * Note that the worker has to wait for all transactions with XID
 		 * already assigned to finish. If some of those transactions is
 		 * waiting for a lock conflicting with ShareUpdateExclusiveLock on our
-		 * table (e.g.  it runs CREATE INDEX), we can end up in a deadlock.
-		 * Not sure this risk is worth unlocking/locking the table (and its
-		 * clustering index) and checking again if it's still eligible for
-		 * REPACK CONCURRENTLY.
+		 * table or its TOAST relation (e.g. it runs CREATE INDEX), we can end
+		 * up in a deadlock.
 		 */
 		start_repack_decoding_worker(tableOid);
 
@@ -1423,9 +1449,17 @@ copy_table_data(Relation NewHeap, Relation OldHeap, Relation OldIndex,
 	 *
 	 * We don't need to open the toast relation here, just lock it.  The lock
 	 * will be held till end of transaction.
+	 *
+	 * Concurrent repack must hold this lock already; see cluster_rel().
 	 */
 	if (OldHeap->rd_rel->reltoastrelid)
-		LockRelationOid(OldHeap->rd_rel->reltoastrelid, lmode);
+	{
+		if (!concurrent)
+			LockRelationOid(OldHeap->rd_rel->reltoastrelid, lmode);
+		else
+			Assert(CheckRelationOidLockedByMe(OldHeap->rd_rel->reltoastrelid,
+											  lmode, false));
+	}
 
 	/*
 	 * If both tables have TOAST tables, perform toast swap by content.  It is
@@ -2400,7 +2434,46 @@ get_tables_to_repack_partitioned(RepackStmt *stmt, Relation rel,
 	 * Do not lock the children until they're processed.  Note that we do hold
 	 * a lock on the parent partitioned table.
 	 */
-	inhoids = find_all_inheritors(relid, NoLock, NULL);
+	inhoids = find_all_inheritors(RelationGetRelid(rel), NoLock, NULL);
+
+	/*
+	 * Warn about foreign-table partitions, which have no local storage and
+	 * would otherwise be skipped silently.  This has to look at the table's
+	 * partition tree: when an index is specified, the walk below covers the
+	 * index's partition tree, which cannot contain foreign tables.  Check
+	 * privileges first, like VACUUM does, so that a user who may not process
+	 * the partition gets the permission warning instead.
+	 */
+	foreach_oid(tableoid, inhoids)
+	{
+		char	   *relname;
+
+		if (get_rel_relkind(tableoid) != RELKIND_FOREIGN_TABLE ||
+			!repack_is_permitted_for_relation(stmt->command, tableoid,
+											  GetUserId(), false))
+			continue;
+
+		/*
+		 * We don't hold a lock on the partition's immediate parent if it's
+		 * below the first level, so it may have been dropped concurrently.
+		 */
+		relname = get_rel_name(tableoid);
+		if (relname == NULL)
+			continue;
+
+		ereport(WARNING,
+		/*- translator: second %s is the name of a SQL command, eg. REPACK */
+				errmsg("skipping \"%s\" --- cannot execute %s on foreign tables",
+					   relname, RepackCommandAsString(stmt->command)));
+		pfree(relname);
+	}
+
+	if (rel_is_index)
+	{
+		list_free(inhoids);
+		inhoids = find_all_inheritors(relid, NoLock, NULL);
+	}
+
 	foreach_oid(child_oid, inhoids)
 	{
 		Oid			table_oid,
@@ -2687,12 +2760,26 @@ apply_concurrent_changes(BufFile *file, ChangeContext *chgcxt)
 	bool		have_old_tuple = false;
 	MemoryContext oldcxt;
 
-	spilled_tuple = MakeSingleTupleTableSlot(RelationGetDescr(rel),
-											 &TTSOpsVirtual);
+	/*
+	 * Set up the tuple table slots for the operations.
+	 *
+	 * spilled_tuple is a tuple we read from the file spilled by the decoding
+	 * worker.  It must be read using the tuple descriptor of the original
+	 * relation, because it may contain attributes with 'attmissingval'.
+	 *
+	 * old_update_tuple is an update's OLD tuple to extract the tuple's key
+	 * from, read from the spill file, so we also use the original rel's
+	 * tupdesc.  (XXX Many places aren't prepared for that tupdesc's attribute
+	 * layout to differ from the transient rel's tupdesc.)
+	 *
+	 * ondisk_tuple is the tuple in the transient relation for UPDATEs and
+	 * DELETEs, as obtained by searching by replication identity.  It uses
+	 * tupdesc and tuptable ops appropriate for the transient relation.
+	 */
+	spilled_tuple = MakeSingleTupleTableSlot(chgcxt->cc_tupdesc, &TTSOpsVirtual);
+	old_update_tuple = MakeSingleTupleTableSlot(chgcxt->cc_tupdesc, &TTSOpsVirtual);
 	ondisk_tuple = MakeSingleTupleTableSlot(RelationGetDescr(rel),
 											table_slot_callbacks(rel));
-	old_update_tuple = MakeSingleTupleTableSlot(RelationGetDescr(rel),
-												&TTSOpsVirtual);
 
 	oldcxt = MemoryContextSwitchTo(GetPerTupleMemoryContext(chgcxt->cc_estate));
 
@@ -2771,13 +2858,11 @@ apply_concurrent_changes(BufFile *file, ChangeContext *chgcxt)
 				elog(ERROR, "could not find target tuple");
 
 			/*
-			 * If 'tup' contains TOAST pointers, they point to the old
-			 * relation's toast. Copy the corresponding TOAST pointers for the
-			 * new relation from the existing tuple. (The fact that we
-			 * received a TOAST pointer here implies that the attribute hasn't
-			 * changed.)
+			 * Adjust spilled_tuple so that it can be used as the new tuple in
+			 * the update that we're about to replay.  This fixes TOAST
+			 * pointers.
 			 */
-			adjust_toast_pointers(rel, spilled_tuple, ondisk_tuple);
+			prepare_concurrent_update(spilled_tuple, ondisk_tuple);
 
 			apply_concurrent_update(rel, spilled_tuple, ondisk_tuple, chgcxt);
 
@@ -2904,6 +2989,7 @@ restore_tuple(BufFile *file, Relation relation, TupleTableSlot *slot)
 {
 	uint32		t_len;
 	HeapTuple	tup;
+	TupleDesc	desc = slot->tts_tupleDescriptor;
 	int			natt_ext;
 
 	/* Read the tuple. */
@@ -2922,6 +3008,16 @@ restore_tuple(BufFile *file, Relation relation, TupleTableSlot *slot)
 	ExecForceStoreHeapTuple(tup, slot, false);
 
 	/*
+	 * Dropped columns can still have values in some tuples.  Null them out.
+	 * This saves space, and the new heap might not even have a TOAST table.
+	 */
+	for (int i = 0; i < desc->natts; i++)
+	{
+		if (TupleDescCompactAttr(desc, i)->attisdropped)
+			slot->tts_isnull[i] = true;
+	}
+
+	/*
 	 * Next, read any attributes we stored separately into the tts_values
 	 * array elements expecting them, if any.  This matches
 	 * repack_store_change.
@@ -2929,8 +3025,6 @@ restore_tuple(BufFile *file, Relation relation, TupleTableSlot *slot)
 	BufFileReadExact(file, &natt_ext, sizeof(natt_ext));
 	if (natt_ext > 0)
 	{
-		TupleDesc	desc = slot->tts_tupleDescriptor;
-
 		for (int i = 0; i < desc->natts; i++)
 		{
 			CompactAttribute *attr = TupleDescCompactAttr(desc, i);
@@ -2969,11 +3063,17 @@ restore_tuple(BufFile *file, Relation relation, TupleTableSlot *slot)
 }
 
 /*
- * Adjust 'dest' replacing any EXTERNAL_ONDISK toast pointers with the
- * corresponding ones from 'src'.
+ * Adjust the tuple in 'dest' so that it can be used as the NEW tuple in an
+ * update that we're about to replay.
+ *
+ * We perform the following critical change:
+ * - Update any EXTERNAL_ONDISK toast pointers so that they point to the
+ *   corresponding toast values in 'src' (the transient table) instead.
+ *   The TOAST storage for 'dest' is going to be dropped, so these values
+ *   cannot be used any longer.
  */
 static void
-adjust_toast_pointers(Relation relation, TupleTableSlot *dest, TupleTableSlot *src)
+prepare_concurrent_update(TupleTableSlot *dest, TupleTableSlot *src)
 {
 	TupleDesc	desc = dest->tts_tupleDescriptor;
 
@@ -3150,14 +3250,24 @@ process_concurrent_changes(XLogRecPtr end_of_wal, ChangeContext *chgcxt, bool do
 }
 
 /*
- * Initialize the ChangeContext struct for the given relation, with
- * the given index as identity index.
+ * Initialize ChangeContext to propagate changes of src_relation (the relation
+ * being repacked) into tgt_relation (the transient relation), using the given
+ * index (on tgt_relation) as identity.
  */
 static void
 initialize_change_context(ChangeContext *chgcxt,
-						  Relation relation, Oid ident_index_id)
+						  Relation src_relation, Relation tgt_relation,
+						  Oid ident_index_id)
 {
-	chgcxt->cc_rel = relation;
+	chgcxt->cc_rel = tgt_relation;
+
+	/*
+	 * Use the descriptor of the source relation as the one to deform the
+	 * decoded tuples with; in particular, this descriptor contains all the
+	 * missing attributes.  Tuples formed with it are also valid for the
+	 * transient relation, as the attributes are otherwise identical.
+	 */
+	chgcxt->cc_tupdesc = RelationGetDescr(src_relation);
 
 	/* Only initialize fields needed by ExecInsertIndexTuples(). */
 	chgcxt->cc_estate = CreateExecutorState();
@@ -3168,7 +3278,7 @@ initialize_change_context(ChangeContext *chgcxt,
 	 */
 	{
 		RangeTblEntry *rte;
-		TupleDesc	desc = RelationGetDescr(relation);
+		TupleDesc	desc = RelationGetDescr(tgt_relation);
 		List	   *perminfos = NIL;
 		Bitmapset  *updatedCols = NULL;
 		RTEPermissionInfo *perminfo;
@@ -3180,8 +3290,8 @@ initialize_change_context(ChangeContext *chgcxt,
 		 */
 		rte = makeNode(RangeTblEntry);
 		rte->rtekind = RTE_RELATION;
-		rte->relid = RelationGetRelid(relation);
-		rte->relkind = RelationGetForm(relation)->relkind;
+		rte->relid = RelationGetRelid(tgt_relation);
+		rte->relkind = RelationGetForm(tgt_relation)->relkind;
 		/* Create the RTEPermissionInfo instance (and set ->perminfoindex). */
 		addRTEPermissionInfo(&perminfos, rte);
 
@@ -3215,7 +3325,7 @@ initialize_change_context(ChangeContext *chgcxt,
 
 	/* Set up our ResultRelInfo to use for index updates */
 	chgcxt->cc_rri = makeNode(ResultRelInfo);
-	InitResultRelInfo(chgcxt->cc_rri, relation, 1, NULL, 0);
+	InitResultRelInfo(chgcxt->cc_rri, tgt_relation, 1, NULL, 0);
 	ExecOpenIndices(chgcxt->cc_rri, false);
 
 	/*
@@ -3352,7 +3462,7 @@ rebuild_relation_finish_concurrent(Relation NewHeap, Relation OldHeap,
 	 * are not necessarily dangerous, but can make user confused if the
 	 * changes they do get lost due to REPACK.)
 	 */
-	ind_oids_new = build_new_indexes(NewHeap, OldHeap, ind_oids_old);
+	ind_oids_new = build_new_indexes(NewHeap, ind_oids_old);
 
 	/*
 	 * The identity index in the new relation appears in the same relative
@@ -3376,7 +3486,7 @@ rebuild_relation_finish_concurrent(Relation NewHeap, Relation OldHeap,
 			 get_rel_name(identIdx));
 
 	/* Gather information to apply concurrent changes. */
-	initialize_change_context(&chgcxt, NewHeap, ident_idx_new);
+	initialize_change_context(&chgcxt, OldHeap, NewHeap, ident_idx_new);
 
 	/*
 	 * During testing, wait for another backend to perform concurrent data
@@ -3522,17 +3632,17 @@ rebuild_relation_finish_concurrent(Relation NewHeap, Relation OldHeap,
 }
 
 /*
- * Build indexes on NewHeap according to those on OldHeap.
+ * Build indexes on NewHeap according to those on the old heap.
  *
- * OldIndexes is the list of index OIDs on OldHeap. The contained indexes end
- * up locked using ShareUpdateExclusiveLock.
+ * OldIndexes is the list of index OIDs on the old heap. The contained indexes
+ * end up locked using ShareUpdateExclusiveLock.
  *
  * A list of OIDs of the corresponding indexes created on NewHeap is
  * returned. The order of items does match, so we can use these arrays to swap
  * index storage.
  */
 static List *
-build_new_indexes(Relation NewHeap, Relation OldHeap, List *OldIndexes)
+build_new_indexes(Relation NewHeap, List *OldIndexes)
 {
 	List	   *result = NIL;
 
@@ -3543,7 +3653,8 @@ build_new_indexes(Relation NewHeap, Relation OldHeap, List *OldIndexes)
 	{
 		Oid			newindex;
 		char	   *newName;
-		Relation	ind;
+		Relation	ind,
+					newind;
 
 		ind = index_open(oldindex, ShareUpdateExclusiveLock);
 
@@ -3552,10 +3663,28 @@ build_new_indexes(Relation NewHeap, Relation OldHeap, List *OldIndexes)
 									 "repacknew",
 									 get_rel_namespace(ind->rd_index->indrelid),
 									 false);
-		newindex = index_create_copy(NewHeap, INDEX_CREATE_SUPPRESS_PROGRESS,
+
+		/*
+		 * Create catalog entries for the new index by copying from the
+		 * original index, without building it; then create catalog entries
+		 * for the constraints associated with the index, if any.  Only then
+		 * can we open the new index and build it.  This is necessary in case
+		 * a parallel build is chosen and the index is backing an exclusion
+		 * constraint.
+		 */
+		newindex = index_create_copy(NewHeap,
+									 INDEX_CREATE_SKIP_BUILD |
+									 INDEX_CREATE_SUPPRESS_PROGRESS,
 									 oldindex, ind->rd_rel->reltablespace,
 									 newName);
 		copy_index_constraints(ind, newindex, RelationGetRelid(NewHeap));
+
+		/* index_create_copy() already got lock */
+		newind = index_open(newindex, NoLock);
+		index_build(NewHeap, newind, BuildIndexInfo(newind), false, true,
+					false);
+		index_close(newind, NoLock);
+
 		result = lappend_oid(result, newindex);
 
 		index_close(ind, NoLock);
@@ -3570,9 +3699,9 @@ build_new_indexes(Relation NewHeap, Relation OldHeap, List *OldIndexes)
  * Create a transient copy of a constraint -- supported by a transient
  * copy of the index that supports the original constraint.
  *
- * When repacking a table that contains exclusion constraints, the executor
- * relies on these constraints being properly catalogued.  These copies are
- * to support that.
+ * When repacking a table that contains exclusion constraints, parallel index
+ * builds and the executor rely on these constraints being properly
+ * catalogued.  These copies are to support that.
  *
  * We don't need the constraints for anything else (the original constraints
  * will be there once repack completes), so we add pg_depend entries so that
@@ -3744,6 +3873,7 @@ start_repack_decoding_worker(Oid relid)
 	DecodingWorkerShared *shared;
 	shm_mq	   *mq;
 	BackgroundWorker bgw;
+	int			reported_phase = 0;
 
 	decoding_worker = palloc0_object(DecodingWorker);
 
@@ -3754,6 +3884,7 @@ start_repack_decoding_worker(Oid relid)
 
 	shared = (DecodingWorkerShared *) dsm_segment_address(decoding_worker->seg);
 	shared->initialized = false;
+	shared->setup_phase = 0;
 	shared->lsn_upto = InvalidXLogRecPtr;
 	shared->done = false;
 	SharedFileSetInit(&shared->sfs, decoding_worker->seg);
@@ -3768,9 +3899,16 @@ start_repack_decoding_worker(Oid relid)
 	shared->roleid = GetUserId();
 	shared->relid = relid;
 	ConditionVariableInit(&shared->cv);
-	shared->backend_proc = MyProc;
 	shared->backend_pid = MyProcPid;
 	shared->backend_proc_number = MyProcNumber;
+
+	/*
+	 * Transmit any relevant settings to the worker too.  These would override
+	 * any role- or database-level configuration with that from this session.
+	 */
+	shared->lock_timeout = LockTimeout;
+	shared->transaction_timeout = TransactionTimeout;
+	shared->temp_file_limit = temp_file_limit;
 
 	mq = shm_mq_create((char *) BUFFERALIGN(shared->error_queue),
 					   REPACK_ERROR_QUEUE_SIZE);
@@ -3799,19 +3937,42 @@ start_repack_decoding_worker(Oid relid)
 				errhint("You might need to increase \"%s\".", "max_worker_processes"));
 
 	/*
+	 * Now that the worker is registered, connect the error message queue to
+	 * it.
+	 */
+	shm_mq_set_handle(decoding_worker->error_mqh, decoding_worker->handle);
+
+	/*
+	 * Make sure the worker has started before we wait for it to initialize
+	 * decoding below, so that the failure-to-start case does not hang
+	 * forever.
+	 */
+	wait_for_repack_decoding_worker();
+
+	/*
 	 * The decoding setup must be done before the caller can have XID assigned
 	 * for any reason, otherwise the worker might end up in a deadlock,
 	 * waiting for the caller's transaction to end. Therefore wait here until
 	 * the worker indicates that it has the logical decoding initialized.
+	 * While waiting, report the phase the worker asks us to report.
 	 */
 	ConditionVariablePrepareToSleep(&shared->cv);
 	for (;;)
 	{
 		bool		initialized;
+		int			setup_phase;
 
 		SpinLockAcquire(&shared->mutex);
 		initialized = shared->initialized;
+		setup_phase = shared->setup_phase;
 		SpinLockRelease(&shared->mutex);
+
+		/* Report each phase once. */
+		if (setup_phase != reported_phase)
+		{
+			pgstat_progress_update_param(PROGRESS_REPACK_PHASE, setup_phase);
+			reported_phase = setup_phase;
+		}
 
 		if (initialized)
 			break;
@@ -3819,6 +3980,74 @@ start_repack_decoding_worker(Oid relid)
 		ConditionVariableSleep(&shared->cv, WAIT_EVENT_REPACK_WORKER_EXPORT);
 	}
 	ConditionVariableCancelSleep();
+}
+
+/*
+ * Wait for the decoding worker to start up, and throw an error if it fails
+ * to do so.
+ *
+ * This is similar to WaitForParallelWorkersToAttach(). The only reliable way
+ * to tell a worker that failed to start (fork failure, or an exit before it
+ * attached) from one that is merely slow is to check whether it became the
+ * sender on the error message queue. If it stopped without attaching, nothing
+ * was queued and we report the generic failure ourselves. If it attached, any
+ * error it reported is in the queue and is thrown when we process pending
+ * messages, either here or later while we wait for it to initialize decoding.
+ */
+static void
+wait_for_repack_decoding_worker(void)
+{
+	for (;;)
+	{
+		BgwHandleStatus status;
+		shm_mq	   *mq;
+		int			rc;
+		pid_t		pid;
+
+		/*
+		 * This will process any repack messages that are pending and it may
+		 * also throw an error propagated from a worker.
+		 */
+		CHECK_FOR_INTERRUPTS();
+
+		/* If error_mqh is NULL, the worker has exited cleanly */
+		if (decoding_worker->error_mqh == NULL)
+			break;
+
+		status = GetBackgroundWorkerPid(decoding_worker->handle, &pid);
+		if (status == BGWH_STARTED)
+		{
+			/* Has the worker attached to the error message queue? */
+			mq = shm_mq_get_queue(decoding_worker->error_mqh);
+			if (shm_mq_get_sender(mq) != NULL)
+				break;
+		}
+		else if (status == BGWH_STOPPED)
+		{
+			/*
+			 * If the worker stopped without attaching to the error message
+			 * queue, throw an error. Otherwise, assume it attached and
+			 * reported an error before exiting, so mark it attached and let
+			 * the next attempt to process pending messages, here or later
+			 * while the initial snapshot is set up, throw that error.
+			 */
+			mq = shm_mq_get_queue(decoding_worker->error_mqh);
+			if (shm_mq_get_sender(mq) == NULL)
+				ereport(ERROR,
+						errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+						errmsg("REPACK decoding worker failed to start"),
+						errhint("More details may be available in the server log."));
+			break;
+		}
+
+		/* Worker neither started or stopped yet, so wait. */
+		rc = WaitLatch(MyLatch,
+					   WL_LATCH_SET | WL_EXIT_ON_PM_DEATH,
+					   -1, WAIT_EVENT_BGWORKER_STARTUP);
+
+		if (rc & WL_LATCH_SET)
+			ResetLatch(MyLatch);
+	}
 }
 
 /*
@@ -3834,13 +4063,36 @@ stop_repack_decoding_worker(void)
 	if (decoding_worker == NULL)
 		return;
 
-	/* Terminate the worker process, if one is running. */
+	/* Terminate the decoding worker, if one is running */
+	if (decoding_worker->handle != NULL)
+		TerminateBackgroundWorker(decoding_worker->handle);
+
+	/*
+	 * The error queue should have already been nulled out during worker
+	 * shutdown, but if that didn't happen, do it now.
+	 */
+	if (decoding_worker->error_mqh != NULL)
+	{
+		shm_mq_detach(decoding_worker->error_mqh);
+		decoding_worker->error_mqh = NULL;
+	}
+
+	/*
+	 * Cancel any sleep on the condition variable before detaching the shared
+	 * memory segment, because the CV lives in that segment.  Otherwise later
+	 * cleanup would touch freed memory.
+	 */
+	ConditionVariableCancelSleep();
+
+	/*
+	 * We can't finish the REPACK command until the worker has exited.  This
+	 * means, in particular, that we can't respond to interrupts at this
+	 * stage.
+	 */
 	if (decoding_worker->handle != NULL)
 	{
 		BgwHandleStatus status;
 
-		TerminateBackgroundWorker(decoding_worker->handle);
-		/* The worker should really exit before the REPACK command does. */
 		HOLD_INTERRUPTS();
 		status = WaitForBackgroundWorkerShutdown(decoding_worker->handle);
 		RESUME_INTERRUPTS();
@@ -3852,21 +4104,17 @@ stop_repack_decoding_worker(void)
 	}
 
 	/*
-	 * Now detach from our shared memory segment.  In error cases there might
-	 * still be messages from the worker in the queue, which ProcessInterrupts
-	 * would try to read; this is pointless (and causes an assertion failure),
-	 * so set the global pointer to NULL to have ProcessRepackMessages ignore
-	 * them.
-	 *
-	 * We must also cancel the current sleep, if one is still set up.  This is
-	 * critical because the CV lives in the DSM that we're about to detach, so
-	 * if we omit it, later automatic cleanup tries to clear freed memory.
+	 * Detach from the shared memory segment only now that the worker is gone.
+	 * The worker attaches to the shared file set after it maps the segment,
+	 * so detaching any earlier can destroy the file set under a worker that
+	 * is still starting up.
 	 */
-	if (decoding_worker->error_mqh != NULL)
-		shm_mq_detach(decoding_worker->error_mqh);
-	ConditionVariableCancelSleep();
 	if (decoding_worker->seg != NULL)
+	{
 		dsm_detach(decoding_worker->seg);
+		decoding_worker->seg = NULL;
+	}
+
 	pfree(decoding_worker);
 	decoding_worker = NULL;
 }
@@ -3971,9 +4219,11 @@ ProcessRepackMessages(void)
 
 	/*
 	 * Nothing to do if we haven't launched the worker yet or have already
-	 * terminated it.
+	 * terminated it. Stopping the worker detaches the error message queue
+	 * before clearing decoding_worker, so also bail out once error_mqh is
+	 * gone.
 	 */
-	if (decoding_worker == NULL)
+	if (decoding_worker == NULL || decoding_worker->error_mqh == NULL)
 		return;
 
 	/*
@@ -4003,40 +4253,49 @@ ProcessRepackMessages(void)
 	RepackMessagePending = false;
 
 	/*
-	 * Read as many messages as we can from the worker, but stop when no more
-	 * messages can be read from the worker without blocking.
+	 * Read messages from the worker, but stop if the error queue disappears,
+	 * which happens when a PqRepackMsg_Terminate is received; or as soon as
+	 * no more messages can be read without blocking.  Messages are
+	 * infrequent, so no point optimizing stringinfo allocation.
 	 */
-	while (true)
+	while (decoding_worker->error_mqh != NULL)
 	{
 		shm_mq_result res;
 		Size		nbytes;
 		void	   *data;
+		StringInfoData msg;
 
 		res = shm_mq_receive(decoding_worker->error_mqh, &nbytes,
 							 &data, true);
-		if (res == SHM_MQ_WOULD_BLOCK)
-			break;
-		else if (res == SHM_MQ_SUCCESS)
+		switch (res)
 		{
-			StringInfoData msg;
+			case SHM_MQ_SUCCESS:
+				initStringInfo(&msg);
+				appendBinaryStringInfo(&msg, data, nbytes);
+				ProcessRepackMessage(&msg);
+				pfree(msg.data);
+				break;
 
-			initStringInfo(&msg);
-			appendBinaryStringInfo(&msg, data, nbytes);
-			ProcessRepackMessage(&msg);
-			pfree(msg.data);
-		}
-		else
-		{
-			/*
-			 * The decoding worker is special in that it exits as soon as it
-			 * has its work done. Thus the DETACHED result code is fine.
-			 */
-			Assert(res == SHM_MQ_DETACHED);
+			case SHM_MQ_WOULD_BLOCK:
+				/* no more messages to process for now */
+				goto out;
 
-			break;
+			case SHM_MQ_DETACHED:
+
+				/*
+				 * Normal worker stop sends a Terminate message, causing
+				 * ProcessRepackMessage to set error_mqh to NULL, thus exiting
+				 * this loop; so this case should never happen.  If it does,
+				 * the worker terminated abnormally, so report that.
+				 */
+				ereport(ERROR,
+						errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+						errmsg("lost connection to REPACK decoding worker"),
+						errhint("More details may be available in the server log."));
 		}
 	}
 
+out:
 	MemoryContextSwitchTo(oldcontext);
 
 	/* Might as well clear the context on our way out */
@@ -4046,7 +4305,7 @@ ProcessRepackMessages(void)
 }
 
 /*
- * Process a single protocol message received from a single parallel worker.
+ * Process a single protocol message received from a repack worker.
  */
 static void
 ProcessRepackMessage(StringInfo msg)
@@ -4085,10 +4344,18 @@ ProcessRepackMessage(StringInfo msg)
 				break;
 			}
 
+		case PqRepackMsg_Terminate:
+
+			/*
+			 * The worker has completed its work; stop watching its message
+			 * queue now for orderly shutdown.
+			 */
+			shm_mq_detach(decoding_worker->error_mqh);
+			decoding_worker->error_mqh = NULL;
+			break;
+
 		default:
-			{
-				elog(ERROR, "unrecognized message type received from decoding worker: %c (message length %d bytes)",
-					 msgtype, msg->len);
-			}
+			elog(ERROR, "unrecognized message type received from decoding worker: %c (message length %d bytes)",
+				 msgtype, msg->len);
 	}
 }

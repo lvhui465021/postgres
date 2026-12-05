@@ -9,6 +9,8 @@
 
 #include "postgres_fe.h"
 
+#include "access/multixact.h"
+#include "access/transam.h"
 #include "catalog/pg_am_d.h"
 #include "catalog/pg_authid_d.h"
 #include "catalog/pg_class_d.h"
@@ -36,6 +38,7 @@ static void check_new_cluster_subscription_configuration(void);
 static void check_old_cluster_for_valid_slots(void);
 static void check_old_cluster_subscription_state(void);
 static void check_old_cluster_global_names(ClusterInfo *cluster);
+static void check_for_oldestxid_consistency(ClusterInfo *cluster);
 
 /*
  * DataTypesUsageChecks - definitions of data type checks for the old cluster
@@ -124,6 +127,40 @@ static DataTypesUsageChecks data_types_usage_checks[] =
 					 "These type OIDs are not stable across PostgreSQL versions,\n"
 					 "so this cluster cannot currently be upgraded.  You can drop the\n"
 					 "problem columns and restart the upgrade.\n"),
+		.threshold_version = ALL_VERSIONS
+	},
+
+	/*
+	 * Array values embed their element type's OID (ARR_ELEMTYPE).  System
+	 * types with auto-assigned OIDs do not keep the same OID across major
+	 * versions, so stored arrays over them would point at the wrong type
+	 * after an upgrade.  As above, the information_schema test covers a
+	 * dropped-and-reloaded information_schema.  typelem alone does not
+	 * identify a true array type (name, point, and int2vector have one too),
+	 * so also require the element's typarray back-link.
+	 *
+	 * The query below hardcodes FirstGenbkiObjectId as 10000 and
+	 * FirstNormalObjectId as 16384 rather than interpolating those C #defines
+	 * into the query because, if either #define is ever changed, the cutoffs
+	 * we want to use are the values used by pre-version 14 servers, not those
+	 * of some future version.
+	 */
+	{
+		.status = gettext_noop("Checking for arrays over system types with auto-assigned OIDs in user tables"),
+		.report_filename = "tables_using_system_arrays.txt",
+		.base_query =
+		"SELECT t.oid FROM pg_catalog.pg_type t "
+		"JOIN pg_catalog.pg_type e ON t.typelem = e.oid "
+		"LEFT JOIN pg_catalog.pg_namespace n ON e.typnamespace = n.oid "
+		"WHERE t.typtype = 'b' AND e.typarray = t.oid AND "
+		"       ((e.oid >= 10000 AND e.oid < 16384) "
+		"        OR n.nspname = 'information_schema')",
+		.report_text =
+		gettext_noop("Your installation contains arrays over system types with auto-assigned\n"
+					 "OIDs in user tables.  Array values embed the element type's OID, which\n"
+					 "is not preserved by pg_upgrade, so this cluster cannot currently be\n"
+					 "upgraded.  You can drop the problem columns, or change them to another\n"
+					 "data type, and restart the upgrade.\n"),
 		.threshold_version = ALL_VERSIONS
 	},
 
@@ -570,6 +607,7 @@ check_and_dump_old_cluster(void)
 	 */
 	check_is_install_user(&old_cluster);
 	check_for_prepared_transactions(&old_cluster);
+	check_for_oldestxid_consistency(&old_cluster);
 	check_for_isn_and_int8_passing_mismatch(&old_cluster);
 
 	if (GET_MAJOR_VERSION(old_cluster.major_version) >= 1700)
@@ -632,7 +670,7 @@ check_and_dump_old_cluster(void)
 	 * parents columns have, but schema restore fails for them.  Verify there
 	 * are none, iff applicable.
 	 */
-	if (GET_MAJOR_VERSION(old_cluster.major_version) <= 1800)
+	if (GET_MAJOR_VERSION(old_cluster.major_version) <= 1700)
 		check_for_not_null_inheritance(&old_cluster);
 
 	/*
@@ -1079,7 +1117,6 @@ check_for_connection_status(ClusterInfo *cluster)
 	int			ntups;
 	int			i_datname;
 	int			i_datallowconn;
-	int			i_datconnlimit;
 	FILE	   *script = NULL;
 	char		output_path[MAXPGPATH];
 
@@ -1093,19 +1130,18 @@ check_for_connection_status(ClusterInfo *cluster)
 
 	/* get database names */
 	dbres = executeQueryOrDie(conn_template1,
-							  "SELECT	datname, datallowconn, datconnlimit "
-							  "FROM	pg_catalog.pg_database");
+							  "SELECT datname, datallowconn "
+							  "FROM	pg_catalog.pg_database "
+							  "WHERE datconnlimit <> -2");
 
 	i_datname = PQfnumber(dbres, "datname");
 	i_datallowconn = PQfnumber(dbres, "datallowconn");
-	i_datconnlimit = PQfnumber(dbres, "datconnlimit");
 
 	ntups = PQntuples(dbres);
 	for (dbnum = 0; dbnum < ntups; dbnum++)
 	{
 		char	   *datname = PQgetvalue(dbres, dbnum, i_datname);
 		char	   *datallowconn = PQgetvalue(dbres, dbnum, i_datallowconn);
-		char	   *datconnlimit = PQgetvalue(dbres, dbnum, i_datconnlimit);
 
 		if (strcmp(datname, "template0") == 0)
 		{
@@ -1114,20 +1150,16 @@ check_for_connection_status(ClusterInfo *cluster)
 				pg_fatal("template0 must not allow connections, "
 						 "i.e. its pg_database.datallowconn must be false");
 		}
-		else
+		else if (strcmp(datallowconn, "f") == 0)
 		{
 			/*
-			 * Avoid datallowconn == false databases from being skipped on
-			 * restore, and ensure that no databases are marked invalid with
-			 * datconnlimit == -2.
+			 * avoid datallowconn == false databases from being skipped on
+			 * restore
 			 */
-			if ((strcmp(datallowconn, "f") == 0) || strcmp(datconnlimit, "-2") == 0)
-			{
-				if (script == NULL && (script = fopen_priv(output_path, "w")) == NULL)
-					pg_fatal("could not open file \"%s\": %m", output_path);
+			if (script == NULL && (script = fopen_priv(output_path, "w")) == NULL)
+				pg_fatal("could not open file \"%s\": %m", output_path);
 
-				fprintf(script, "%s\n", datname);
-			}
+			fprintf(script, "%s\n", datname);
 		}
 	}
 
@@ -1140,11 +1172,11 @@ check_for_connection_status(ClusterInfo *cluster)
 		fclose(script);
 		pg_log(PG_REPORT, "fatal");
 		pg_fatal("All non-template0 databases must allow connections, i.e. their\n"
-				 "pg_database.datallowconn must be true and pg_database.datconnlimit\n"
-				 "must not be -2.  Your installation contains non-template0 databases\n"
-				 "which cannot be connected to.  Consider allowing connection for all\n"
-				 "non-template0 databases or drop the databases which do not allow\n"
-				 "connections.  A list of databases with the problem is in the file:\n"
+				 "pg_database.datallowconn must be true.  Your installation contains\n"
+				 "non-template0 databases with their pg_database.datallowconn set to\n"
+				 "false.  Consider allowing connection for all non-template0 databases\n"
+				 "or drop the databases which do not allow connections.  A list of\n"
+				 "databases with the problem is in the file:\n"
 				 "    %s", output_path);
 	}
 	else
@@ -1176,7 +1208,8 @@ check_for_unsupported_encodings(ClusterInfo *cluster)
 
 	res = executeQueryOrDie(conn,
 							"SELECT datname, encoding "
-							"FROM pg_catalog.pg_database");
+							"FROM pg_catalog.pg_database "
+							"WHERE datconnlimit <> -2");
 	ntups = PQntuples(res);
 	i_datname = PQfnumber(res, "datname");
 	i_encoding = PQfnumber(res, "encoding");
@@ -2454,8 +2487,9 @@ check_old_cluster_subscription_state(void)
 	 *
 	 * a) SUBREL_STATE_DATASYNC: A relation upgraded while in this state would
 	 * retain a replication slot and origin. The sync worker spawned after the
-	 * upgrade cannot drop them because the subscription ID used for the slot
-	 * and origin name no longer matches.
+	 * upgrade cannot drop them because the slot name contains the system
+	 * identifier, which is different in the new cluster, and pg_upgrade does
+	 * not preserve the origin.
 	 *
 	 * b) SUBREL_STATE_SYNCDONE: A relation upgraded while in this state would
 	 * retain the replication origin when there is a failure in tablesync
@@ -2463,9 +2497,11 @@ check_old_cluster_subscription_state(void)
 	 * publisher.
 	 *
 	 * c) SUBREL_STATE_FINISHEDCOPY: A tablesync worker spawned to work on a
-	 * relation upgraded while in this state would expect an origin ID with
-	 * the OID of the subscription used before the upgrade, causing it to
-	 * fail.
+	 * relation upgraded while in this state would expect the table-specific
+	 * replication origin created before the copy, but pg_upgrade does not
+	 * preserve it. The worker would also look for a slot whose name contains
+	 * the system identifier, which is different in the new cluster, and the
+	 * slot created before the upgrade would be left behind on the publisher.
 	 *
 	 * d) SUBREL_STATE_SYNCWAIT, SUBREL_STATE_CATCHUP and
 	 * SUBREL_STATE_UNKNOWN: These states are not stored in the catalog, so we
@@ -2532,7 +2568,8 @@ check_old_cluster_global_names(ClusterInfo *cluster)
 	 */
 	res = executeQueryOrDie(conn_template1,
 							"SELECT datname AS objname, 'database' AS objtype "
-							"FROM pg_catalog.pg_database UNION ALL "
+							"FROM pg_catalog.pg_database "
+							"WHERE datconnlimit <> -2 UNION ALL "
 							"SELECT rolname AS objname, 'role' AS objtype "
 							"FROM pg_catalog.pg_roles UNION ALL "
 							"SELECT spcname AS objname, 'tablespace' AS objtype "
@@ -2569,4 +2606,72 @@ check_old_cluster_global_names(ClusterInfo *cluster)
 	}
 	else
 		check_ok();
+}
+
+/*
+ * check_for_oldestxid_consistency()
+ *
+ * Check that the oldestXid and oldestMultiXID values in the control file are
+ * consistent with the 'datfrozenxid' and 'datminmxid' values in pg_database.
+ *
+ * The invariant is that all 'datfrozenxid' and 'datminmxid' values must be
+ * greater than or equal to the values in the control file.  Otherwise you
+ * might already have truncated away clog or multixids that are still needed.
+ * If that has happened, we refuse the upgrade and require the administrator
+ * to deal with the situation first.
+ *
+ * One scenario where that is known to happen is if the cluster was upgraded
+ * in the past to version 9.3 with a buggy pg_upgrade version that didn't copy
+ * the oldestMulti value from the old cluster.  See commit a61daa14d5.
+ * That was a long time ago, though, so you're not very likely to encounter
+ * that bug in the wild anymore.  Therefore we don't assume that's the cause
+ * or try to do anything clever here.  In any case, it's still good to check
+ * to prevent further damage.
+ */
+static void
+check_for_oldestxid_consistency(ClusterInfo *cluster)
+{
+	PGconn	   *conn_template1;
+	PGresult   *dbres;
+	int			ntups;
+	int			i_datname;
+	int			i_datfrozenxid;
+	int			i_datminmxid;
+
+	prep_status("Checking oldestXID and oldestMultiXid consistency");
+
+	conn_template1 = connectToServer(cluster, "template1");
+
+	dbres = executeQueryOrDie(conn_template1,
+							  "SELECT datname, datfrozenxid, datminmxid "
+							  "FROM	pg_catalog.pg_database "
+							  "WHERE datconnlimit <> -2");
+
+	i_datname = PQfnumber(dbres, "datname");
+	i_datfrozenxid = PQfnumber(dbres, "datfrozenxid");
+	i_datminmxid = PQfnumber(dbres, "datminmxid");
+
+	ntups = PQntuples(dbres);
+	for (int dbnum = 0; dbnum < ntups; dbnum++)
+	{
+		char	   *datname = PQgetvalue(dbres, dbnum, i_datname);
+		TransactionId datfrozenxid = (TransactionId) str2uint(PQgetvalue(dbres, dbnum, i_datfrozenxid));
+		MultiXactId datminmxid = (MultiXactId) str2uint(PQgetvalue(dbres, dbnum, i_datminmxid));
+
+		if (TransactionIdPrecedes(datfrozenxid, cluster->controldata.chkpnt_oldstxid))
+		{
+			pg_fatal("oldestXID (%u) in the control file is newer than the datfrozenxid (%u) of database \"%s\"",
+					 cluster->controldata.chkpnt_oldstxid, datfrozenxid, datname);
+		}
+		if (MultiXactIdPrecedes(datminmxid, cluster->controldata.chkpnt_oldstMulti))
+		{
+			pg_fatal("oldestMultiXid (%u) in control file is newer than the datminmxid (%u) of database \"%s\"",
+					 cluster->controldata.chkpnt_oldstMulti, datminmxid, datname);
+		}
+	}
+
+	PQclear(dbres);
+	PQfinish(conn_template1);
+
+	check_ok();
 }

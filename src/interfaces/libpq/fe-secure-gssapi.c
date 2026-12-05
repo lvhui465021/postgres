@@ -185,7 +185,7 @@ pg_GSS_write(PGconn *conn, const void *ptr, size_t len)
 		else
 			input.length = bytes_to_encrypt;
 
-		input.value = (char *) ptr + bytes_encrypted;
+		input.value = unconstify(char *, (const char *) ptr) + bytes_encrypted;
 
 		output.value = NULL;
 		output.length = 0;
@@ -640,9 +640,9 @@ pqsecure_open_gss(PGconn *conn)
 
 	if (conn->gssdelegation && conn->gssdelegation[0] == '1')
 	{
-		/* Acquire credentials if possible */
+		/* Attempt to acquire credentials, if we didn't already */
 		if (conn->gcred == GSS_C_NO_CREDENTIAL)
-			(void) pg_GSS_have_cred_cache(&conn->gcred);
+			conn->gcred = pg_GSS_get_cred_cache();
 
 		/*
 		 * We have credentials and gssdelegation is enabled, so request

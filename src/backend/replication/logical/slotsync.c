@@ -74,6 +74,7 @@
 #include "storage/lmgr.h"
 #include "storage/proc.h"
 #include "storage/procarray.h"
+#include "storage/procsignal.h"
 #include "storage/subsystems.h"
 #include "tcop/tcopprot.h"
 #include "utils/builtins.h"
@@ -224,10 +225,21 @@ update_local_synced_slot(RemoteSlot *remote_slot, Oid remote_dbid)
 	ReplicationSlot *slot = MyReplicationSlot;
 	bool		updated_xmin_or_lsn = false;
 	bool		updated_config = false;
+	bool		consistent_snapshot_available = false;
 	SlotSyncSkipReason skip_reason = SS_SKIP_NONE;
 	XLogRecPtr	latestFlushPtr = GetStandbyFlushRecPtr(NULL);
 
 	Assert(slot->data.invalidated == RS_INVAL_NONE);
+
+	/*
+	 * A temporary slot reaching here is either newly created, so its
+	 * confirmed_flush is not set yet, or it was skipped by an earlier call
+	 * and still has the reason for that. If an earlier call had synced it
+	 * successfully, the caller would have made it persistent already.
+	 */
+	Assert(slot->data.persistency != RS_TEMPORARY ||
+		   !XLogRecPtrIsValid(slot->data.confirmed_flush) ||
+		   slot->slotsync_skip_reason != SS_SKIP_NONE);
 
 	/*
 	 * Make sure that concerned WAL is received and flushed before syncing
@@ -335,16 +347,16 @@ update_local_synced_slot(RemoteSlot *remote_slot, Oid remote_dbid)
 			SpinLockRelease(&slot->mutex);
 
 			updated_xmin_or_lsn = true;
+			consistent_snapshot_available = true;
 		}
 		else
 		{
-			bool		found_consistent_snapshot;
 			XLogRecPtr	old_confirmed_lsn = slot->data.confirmed_flush;
 			XLogRecPtr	old_restart_lsn = slot->data.restart_lsn;
 			TransactionId old_catalog_xmin = slot->data.catalog_xmin;
 
 			LogicalSlotAdvanceAndCheckSnapState(remote_slot->confirmed_lsn,
-												&found_consistent_snapshot);
+												&consistent_snapshot_available);
 
 			/* Sanity check */
 			if (slot->data.confirmed_flush != remote_slot->confirmed_lsn)
@@ -355,22 +367,9 @@ update_local_synced_slot(RemoteSlot *remote_slot, Oid remote_dbid)
 										   LSN_FORMAT_ARGS(remote_slot->confirmed_lsn),
 										   LSN_FORMAT_ARGS(slot->data.confirmed_flush)));
 
-			/*
-			 * If we can't reach a consistent snapshot, the slot won't be
-			 * persisted. See update_and_persist_local_synced_slot().
-			 */
-			if (!found_consistent_snapshot)
-			{
-				Assert(MyReplicationSlot->data.persistency == RS_TEMPORARY);
-
-				ereport(LOG,
-						errmsg("could not synchronize replication slot \"%s\"",
-							   remote_slot->name),
-						errdetail("Synchronization could lead to data loss, because the standby could not build a consistent snapshot to decode WALs at LSN %X/%08X.",
-								  LSN_FORMAT_ARGS(slot->data.restart_lsn)));
-
-				skip_reason = SS_SKIP_NO_CONSISTENT_SNAPSHOT;
-			}
+			/* A persistent slot must always reach a consistent snapshot. */
+			Assert(consistent_snapshot_available ||
+				   slot->data.persistency == RS_TEMPORARY);
 
 			/*
 			 * It is possible that the slot's xmin or LSNs are not updated,
@@ -381,6 +380,25 @@ update_local_synced_slot(RemoteSlot *remote_slot, Oid remote_dbid)
 								   old_restart_lsn != slot->data.restart_lsn ||
 								   old_catalog_xmin != slot->data.catalog_xmin);
 		}
+	}
+
+	/*
+	 * A temporary slot becomes sync-ready only when this call finds a
+	 * consistent snapshot for it. Otherwise report that no consistent
+	 * snapshot is available, which covers two cases. Either advancing the
+	 * slot above could not build one, or we did not try to advance because
+	 * the remote slot has not moved ahead of the local slot.
+	 */
+	if (slot->data.persistency == RS_TEMPORARY &&
+		!consistent_snapshot_available)
+	{
+		ereport(LOG,
+				errmsg("could not synchronize replication slot \"%s\"",
+					   remote_slot->name),
+				errdetail("Synchronization could lead to data loss, because the standby could not build a consistent snapshot to decode WALs at LSN %X/%08X.",
+						  LSN_FORMAT_ARGS(slot->data.restart_lsn)));
+
+		skip_reason = SS_SKIP_NO_CONSISTENT_SNAPSHOT;
 	}
 
 	/* Update slot sync skip stats */
@@ -718,41 +736,6 @@ update_and_persist_local_synced_slot(RemoteSlot *remote_slot, Oid remote_dbid,
 		return false;
 	}
 
-	/*
-	 * Do not persist the slot if logical decoding got disabled concurrently.
-	 * This can happen if the last logical slot on the primary was dropped and
-	 * the corresponding XLOG_LOGICAL_DECODING_STATUS_CHANGE record was
-	 * replayed after we fetched the remote slot information: WAL records
-	 * following the slot's restart_lsn might lack the information required by
-	 * logical decoding, and the slot invalidation performed when replaying
-	 * the record could not find our slot as it was not created yet.
-	 *
-	 * It is important to perform this check after creating the slot and
-	 * before persisting it. This way, even if the status change record is
-	 * replayed after this check, the replay will invalidate our slot.
-	 *
-	 * If the check fails, we keep the temporary slot and let the caller
-	 * retry; the next cycle fetches the remote slot information again and
-	 * will drop this slot as the remote slot no longer exists.
-	 *
-	 * XXX: this check cannot detect the case where logical decoding is
-	 * already re-enabled by a slot creation on the primary at this point.
-	 * Detecting that would require comparing the slot's restart_lsn with the
-	 * LSN at which logical decoding was last enabled.
-	 */
-	if (!IsLogicalDecodingEnabled())
-	{
-		ereport(LOG,
-				errmsg("could not synchronize replication slot \"%s\"",
-					   remote_slot->name),
-				errdetail("Logical decoding was concurrently disabled."));
-
-		if (slot_persistence_pending)
-			*slot_persistence_pending = true;
-
-		return false;
-	}
-
 	ReplicationSlotPersist();
 
 	ereport(LOG,
@@ -883,6 +866,7 @@ synchronize_one_slot(RemoteSlot *remote_slot, Oid remote_dbid,
 	{
 		NameData	plugin_name;
 		TransactionId xmin_horizon = InvalidTransactionId;
+		XLogRecPtr	replay_lsn;
 
 		/* Skip creating the local slot if remote_slot is invalidated already */
 		if (remote_slot->invalidated != RS_INVAL_NONE)
@@ -900,6 +884,63 @@ synchronize_one_slot(RemoteSlot *remote_slot, Oid remote_dbid,
 							  false,
 							  remote_slot->failover,
 							  true);
+
+		/*
+		 * The remote slot information can predate a status change record that
+		 * this standby has already replayed. That happens when the last
+		 * logical slot on the primary is dropped, and possibly re-created
+		 * with the same name, after fetch_remote_slots() ran. The resulting
+		 * deactivation could not invalidate our slot because it did not exist
+		 * yet, and WAL following the (stale) remote restart_lsn may lack the
+		 * information logical decoding needs. Checking only whether logical
+		 * decoding is enabled is not enough, as it can have been disabled and
+		 * enabled again in the meantime.
+		 *
+		 * The check has to come after ReplicationSlotCreate(), which makes
+		 * the slot both visible and acquired. A deactivation replayed from
+		 * here on finds the slot in InvalidatePossiblyObsoleteSlot(), signals
+		 * a recovery conflict and waits for the slot to be released before
+		 * invalidating it (only in hot standby, which slot synchronization
+		 * requires anyway). Replay therefore cannot get past that record
+		 * behind our back, so the slot never needs to be rechecked before
+		 * being persisted.
+		 *
+		 * The check only runs once replay has reached the remote restart_lsn;
+		 * otherwise it is skipped and the slot is kept as-is. Without this, a
+		 * standby lagging behind the primary (replay paused, or a large
+		 * recovery_min_apply_delay) could fetch a live, valid restart_lsn
+		 * from the primary and have it rejected by
+		 * StandbyLogicalDecodingEnabledSince(), whose answer reflects only
+		 * WAL replayed so far and says nothing about an LSN replay hasn't
+		 * reached yet. That would drop a perfectly good slot every cycle.
+		 * Skipping the check is safe: only a deactivation at or after the
+		 * remote restart_lsn can leave the WAL that follows it without the
+		 * information logical decoding needs, and replay has not reached such
+		 * a record yet. Replaying it later invalidates the slot whether or
+		 * not it has been persisted by then.
+		 *
+		 * Even so, the comparison uses the remote restart_lsn rather than the
+		 * local one, so a slot that would have been usable may be dropped;
+		 * the next cycle fetches fresh information. The slot cannot be kept,
+		 * as it would go on using the stale restart_lsn.
+		 */
+		replay_lsn = GetXLogReplayRecPtr(NULL);
+		if (remote_slot->restart_lsn <= replay_lsn &&
+			!StandbyLogicalDecodingEnabledSince(remote_slot->restart_lsn))
+		{
+			ereport(LOG,
+					errmsg("could not synchronize replication slot \"%s\"",
+						   remote_slot->name),
+					errdetail("Logical decoding was disabled after the remote slot's restart LSN %X/%08X.",
+							  LSN_FORMAT_ARGS(remote_slot->restart_lsn)));
+
+			ReplicationSlotDropAcquired(false);
+
+			if (slot_persistence_pending)
+				*slot_persistence_pending = true;
+
+			return false;
+		}
 
 		/* For shorter lines. */
 		slot = MyReplicationSlot;
@@ -1156,7 +1197,7 @@ validate_remote_info(WalReceiverConn *wrconn)
 
 	if (res->status != WALRCV_OK_TUPLES)
 		ereport(ERROR,
-				errmsg("could not fetch primary slot name \"%s\" info from the primary server: %s",
+				errmsg("could not fetch information on primary slot (name \"%s\") from the primary server: %s",
 					   PrimarySlotName, res->err),
 				errhint("Check if \"primary_slot_name\" is configured correctly."));
 
@@ -1232,10 +1273,20 @@ CheckAndGetDbnameFromConninfo(void)
 bool
 ValidateSlotSyncParams(int elevel)
 {
+	bool		logical_decoding_enabled;
+
 	/*
 	 * Logical slot sync/creation requires logical decoding to be enabled.
+	 *
+	 * The postmaster cannot acquire locks, so read the flag without the lock.
+	 * The answer can go stale right after the read anyway.
 	 */
-	if (!IsLogicalDecodingEnabled())
+	if (IsPostmasterEnvironment && !IsUnderPostmaster)
+		logical_decoding_enabled = IsLogicalDecodingEnabledNoLock();
+	else
+		logical_decoding_enabled = IsLogicalDecodingEnabled();
+
+	if (!logical_decoding_enabled)
 	{
 		ereport(elevel,
 				errcode(ERRCODE_INVALID_PARAMETER_VALUE),
@@ -1370,7 +1421,7 @@ slotsync_reread_config(void)
 		Assert(!is_slotsync_worker);
 		ereport(ERROR,
 				errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-				errmsg("replication slot synchronization will stop because of a parameter change"));
+				errmsg("aborting replication slot synchronization because of a parameter change"));
 	}
 
 }
@@ -1677,7 +1728,6 @@ ReplSlotSyncWorkerMain(const void *startup_data, size_t startup_data_len)
 	pqsignal(SIGUSR1, procsignal_sigusr1_handler);
 	pqsignal(SIGUSR2, PG_SIG_IGN);
 	pqsignal(SIGPIPE, PG_SIG_IGN);
-	pqsignal(SIGCHLD, PG_SIG_DFL);
 
 	check_and_set_sync_info(MyProcPid);
 

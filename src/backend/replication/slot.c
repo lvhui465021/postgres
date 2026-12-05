@@ -420,7 +420,7 @@ ReplicationSlotCreate(const char *name, bool db_specific,
 					errmsg("cannot enable failover for a temporary replication slot"));
 	}
 
-	INJECTION_POINT("replication-slot-create-begin", (char *) name);
+	INJECTION_POINT("replication-slot-create-begin", unconstify(char *, name));
 
 	/*
 	 * If some other backend ran this code concurrently with us, we'd likely
@@ -831,11 +831,19 @@ ReplicationSlotRelease(void)
 		MyReplicationSlot = NULL;
 	}
 
-	/* might not have been set when we've been a plain slot */
-	LWLockAcquire(ProcArrayLock, LW_EXCLUSIVE);
-	MyProc->statusFlags &= ~PROC_IN_LOGICAL_DECODING;
-	ProcGlobal->statusFlags[MyProc->pgxactoff] = MyProc->statusFlags;
-	LWLockRelease(ProcArrayLock);
+	/*
+	 * Update statusFlags only if PROC_IN_LOGICAL_DECODING is set.  An
+	 * auxiliary process (checkpointer or startup process) may invalidate a
+	 * slot.  Auxiliary processes are not in the proc array, and pgxactoff
+	 * would point at something which is not its own.
+	 */
+	if (MyProc->statusFlags & PROC_IN_LOGICAL_DECODING)
+	{
+		LWLockAcquire(ProcArrayLock, LW_EXCLUSIVE);
+		MyProc->statusFlags &= ~PROC_IN_LOGICAL_DECODING;
+		ProcGlobal->statusFlags[MyProc->pgxactoff] = MyProc->statusFlags;
+		LWLockRelease(ProcArrayLock);
+	}
 
 	if (am_walsender)
 	{
@@ -1742,6 +1750,12 @@ ReplicationSlotReserveWal(void)
 	 * independently on the primary, so that a snapshot can be built using the
 	 * record.
 	 *
+	 * During recovery, logical decoding can become enabled before
+	 * GetXLogReplayRecPtr() advances past the status-change record (in
+	 * xlog_redo() or UpdateLogicalDecodingStatusEndOfRecovery()), so advance
+	 * restart_lsn to at least GetLogicalDecodingEnabledLSN() to avoid
+	 * decoding that record.
+	 *
 	 * None of this is needed (or indeed helpful) for physical slots as
 	 * they'll start replay at the last logged checkpoint anyway. Instead,
 	 * return the location of the last redo LSN, where a base backup has to
@@ -1750,7 +1764,12 @@ ReplicationSlotReserveWal(void)
 	if (SlotIsPhysical(slot))
 		restart_lsn = GetRedoRecPtr();
 	else if (RecoveryInProgress())
-		restart_lsn = GetXLogReplayRecPtr(NULL);
+	{
+		XLogRecPtr	replay_lsn = GetXLogReplayRecPtr(NULL);
+		XLogRecPtr	enable_lsn = GetLogicalDecodingEnabledLSN();
+
+		restart_lsn = Max(replay_lsn, enable_lsn);
+	}
 	else
 		restart_lsn = GetXLogInsertRecPtr();
 

@@ -22,6 +22,7 @@
 #ifndef PG_ATTRIBUTE_H
 #define PG_ATTRIBUTE_H
 
+#include "access/xlogdefs.h"
 #include "catalog/genbki.h"
 #include "catalog/pg_attribute_d.h" /* IWYU pragma: export */
 
@@ -82,6 +83,11 @@ CATALOG(pg_attribute,1249,AttributeRelationId) BKI_BOOTSTRAP BKI_ROWTYPE_OID(75,
 	 * value will generally be -1 for types that do not need typmod.
 	 */
 	int32		atttypmod BKI_DEFAULT(-1);
+
+	/*
+	 * Attribute version. See src/backend/catalog/README.attver.md.
+	 */
+	XLogRecPtr	attversion BKI_DEFAULT('0/0');
 
 	/*
 	 * attndims is the declared number of dimensions, if an array type,
@@ -171,13 +177,13 @@ CATALOG(pg_attribute,1249,AttributeRelationId) BKI_BOOTSTRAP BKI_ROWTYPE_OID(75,
 	int16		attstattarget BKI_DEFAULT(_null_) BKI_FORCE_NULL;
 
 	/* Column-level access permissions */
-	aclitem		attacl[1] BKI_DEFAULT(_null_);
+	aclitem		attacl[] BKI_DEFAULT(_null_);
 
 	/* Column-level options */
-	text		attoptions[1] BKI_DEFAULT(_null_);
+	text		attoptions[] BKI_DEFAULT(_null_);
 
 	/* Column-level FDW options */
-	text		attfdwoptions[1] BKI_DEFAULT(_null_);
+	text		attfdwoptions[] BKI_DEFAULT(_null_);
 
 	/*
 	 * Missing value for added columns. This is a one element array which lets
@@ -232,6 +238,15 @@ MAKE_SYSCACHE(ATTNUM, pg_attribute_relid_attnum_index, 128);
 
 #define		  ATTRIBUTE_GENERATED_STORED	's'
 #define		  ATTRIBUTE_GENERATED_VIRTUAL	'v'
+
+/*
+ * Reserved attoptions key used, in the back branches, to store the
+ * per-attribute version.  This sticks around in newer branches to handle the
+ * special key being set via DDL.
+ *
+ * This is defined here to make it visible to pg_dump.c.
+ */
+#define ATTRIBUTE_VERSION_ATTOPTION "pg_attver"
 
 #endif							/* EXPOSE_TO_CLIENT_CODE */
 

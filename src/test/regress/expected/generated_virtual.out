@@ -1403,6 +1403,14 @@ CREATE TABLE gtest31_2 (x int, y gtest31_1);
 ALTER TABLE gtest31_1 ALTER COLUMN b TYPE varchar;  -- fails
 ERROR:  cannot alter table "gtest31_1" because column "gtest31_2.y" uses its row type
 DROP TABLE gtest31_1, gtest31_2;
+-- Check if the rowtype is used in PARTITION BY expression of another table.
+CREATE TABLE gtest31_1 (a int GENERATED ALWAYS AS (123) VIRTUAL);
+CREATE TABLE gtest31_2 (b text) PARTITION BY RANGE ((('(1)'::gtest31_1).a + length(b)));
+ALTER TABLE gtest31_1 ALTER COLUMN a TYPE bigint;
+ERROR:  cannot alter table "gtest31_1" because table gtest31_2 uses its row type
+ALTER TABLE gtest31_1 ALTER COLUMN a SET EXPRESSION AS (124);
+ERROR:  unexpected object depending on column: table gtest31_2
+DROP TABLE gtest31_1, gtest31_2;
 -- triggers
 CREATE TABLE gtest26 (
     a int PRIMARY KEY,
@@ -1886,3 +1894,24 @@ select * from gtest_cursor order by id;
 
 commit;
 drop table gtest_cursor;
+-- NOT NULL on a partitioned table's virtual column does not prove non-nullness,
+-- because a partition can have a different generation expression
+CREATE TABLE gtestnn_parent2 (a int NOT NULL, b int GENERATED ALWAYS AS (nullif(a, 0)) VIRTUAL NOT NULL) PARTITION BY LIST (a);
+CREATE TABLE gtestnn_child2 PARTITION OF gtestnn_parent2 (b GENERATED ALWAYS AS (a + 1) VIRTUAL) FOR VALUES IN (0);
+INSERT INTO gtestnn_parent2 VALUES (0);
+EXPLAIN (COSTS OFF)
+SELECT a FROM gtestnn_parent2 WHERE a NOT IN (SELECT b FROM gtestnn_parent2);
+                       QUERY PLAN                        
+---------------------------------------------------------
+ Seq Scan on gtestnn_child2 gtestnn_parent2
+   Filter: (NOT (ANY (a = (hashed SubPlan any_1).col1)))
+   SubPlan any_1
+     ->  Seq Scan on gtestnn_child2 gtestnn_parent2_1
+(4 rows)
+
+SELECT a FROM gtestnn_parent2 WHERE a NOT IN (SELECT b FROM gtestnn_parent2);
+ a 
+---
+(0 rows)
+
+DROP TABLE gtestnn_parent2;

@@ -393,7 +393,9 @@ comp_option		: '#' K_OPTION K_DUMP
 						else if (strcmp($3, "off") == 0)
 							plpgsql_curr_compile->print_strict_params = false;
 						else
-							elog(ERROR, "unrecognized print_strict_params option %s", $3);
+							ereport(ERROR,
+									(errcode(ERRCODE_SYNTAX_ERROR),
+									 errmsg("unrecognized %s option \"%s\"", "print_strict_params", $3)));
 					}
 				| '#' K_VARIABLE_CONFLICT K_ERROR
 					{
@@ -2788,11 +2790,12 @@ read_sql_construct(int until,
 		tok = yylex(yylvalp, yyllocp, yyscanner);
 		if (startlocation < 0)	/* remember loc of first token */
 			startlocation = *yyllocp;
+		/* until2 and until3 are zero if unused; don't let them match EOF */
 		if (tok == until && parenlevel == 0)
 			break;
-		if (tok == until2 && parenlevel == 0)
+		if (until2 != 0 && tok == until2 && parenlevel == 0)
 			break;
-		if (tok == until3 && parenlevel == 0)
+		if (until3 != 0 && tok == until3 && parenlevel == 0)
 			break;
 		if (tok == '(' || tok == '[')
 			parenlevel++;
