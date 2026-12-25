@@ -786,7 +786,38 @@ CreateSubscription(ParseState *pstate, CreateSubscriptionStmt *stmt,
 
 	if (!IsSet(opts.specified_opts, SUBOPT_SLOT_NAME) &&
 		opts.slot_name == NULL)
+	{
+		int			err_code;
+		char	   *err_msg = NULL;
+		char	   *err_hint = NULL;
+
+		/*
+		 * The default slot name must be valid, like an explicit one.  The
+		 * message and hint are already translated, hence the _internal
+		 * variants.
+		 */
+		if (!ReplicationSlotValidateNameInternal(stmt->subname, false,
+												 &err_code, &err_msg,
+												 &err_hint))
+			ereport(ERROR,
+					errcode(err_code),
+					errmsg_internal("%s", err_msg),
+					errdetail("The subscription name is used as the replication slot name when slot_name is not specified."),
+					(err_hint != NULL) ? errhint_internal("%s", err_hint) : 0);
+
+		/*
+		 * slot_name = 'none' is treated as no slot, so "none" can't be the
+		 * default slot name either.
+		 */
+		if (strcmp(stmt->subname, "none") == 0)
+			ereport(ERROR,
+					errcode(ERRCODE_INVALID_NAME),
+					errmsg("replication slot name \"%s\" cannot be used for a subscription",
+						   stmt->subname),
+					errdetail("The subscription name is used as the replication slot name when slot_name is not specified."));
+
 		opts.slot_name = stmt->subname;
+	}
 
 	/* The default for synchronous_commit of subscriptions is off. */
 	if (opts.synchronous_commit == NULL)
@@ -1165,6 +1196,7 @@ AlterSubscription_refresh(Subscription *sub, bool copy_data,
 	int			off;
 	int			tbl_count = 0;
 	int			seq_count = 0;
+	bool		stop_sync = false;
 	Relation	rel = NULL;
 	typedef struct SubRemoveRels
 	{
@@ -1372,6 +1404,9 @@ AlterSubscription_refresh(Subscription *sub, bool copy_data,
 			if (!bsearch(&relid, pubrel_local_oids,
 						 list_length(pubrels), sizeof(Oid), oid_cmp))
 			{
+				char		state;
+				XLogRecPtr	statelsn;
+
 				/*
 				 * This locking ensures that the state of rels won't change
 				 * till we are done with this refresh operation.
@@ -1379,20 +1414,52 @@ AlterSubscription_refresh(Subscription *sub, bool copy_data,
 				if (!rel)
 					rel = table_open(SubscriptionRelRelationId, AccessExclusiveLock);
 
+				/* Last known sequence state. */
+				state = GetSubscriptionRelState(sub->oid, relid, &statelsn);
+
 				RemoveSubscriptionRel(sub->oid, relid);
 
-				/*
-				 * A sequence sync worker may already be running with this
-				 * sequence in its to-do list. It does not have to be stopped.
-				 * It notices that the sequence is no longer part of the
-				 * subscription and skips it, see copy_sequence().
-				 */
+				/* Only INIT sequences are in the worker's to-do list. */
+				if (state == SUBREL_STATE_INIT)
+					stop_sync = true;
+
 				ereport(DEBUG1,
 						errmsg_internal("sequence \"%s.%s\" removed from subscription \"%s\"",
 										get_namespace_name(get_rel_namespace(relid)),
 										get_rel_name(relid),
 										sub->name));
 			}
+		}
+
+		/*
+		 * A sequencesync worker may hold a value fetched for a sequence that
+		 * was just removed. If a later command adds the sequence again, the
+		 * worker cannot tell the new entry from the old one, as both are in
+		 * the INIT state, so it would apply the stale value and mark the new
+		 * entry READY. Stop the worker to prevent this. The apply worker
+		 * starts a new one if sequences still need synchronization.
+		 *
+		 * This is race-free because we hold AccessExclusiveLock on the
+		 * subscription, which the worker needs in copy_sequence() before it
+		 * changes a sequence.
+		 *
+		 * XXX: We could avoid the stop by comparing the xmin and TID of the
+		 * sequence's pg_subscription_rel row with those recorded when the
+		 * worker collected it, but both could theoretically recur after xid
+		 * wraparound and TID reuse. Removing an unsynchronized sequence
+		 * should be rare, so keep it simple.
+		 */
+		if (stop_sync)
+		{
+			logicalrep_worker_stop(WORKERTYPE_SEQUENCESYNC, sub->oid,
+								   InvalidOid);
+
+			/*
+			 * The stop is intentional, not a failure, so let the apply worker
+			 * start a replacement without waiting for
+			 * wal_retrieve_retry_interval.
+			 */
+			logicalrep_reset_seqsync_start_time(sub->oid);
 		}
 
 		/*
@@ -1517,6 +1584,12 @@ AlterSubscription_refresh_seq(Subscription *sub, char *conninfo)
 #endif
 
 	logicalrep_worker_stop(WORKERTYPE_SEQUENCESYNC, sub->oid, InvalidOid);
+
+	/*
+	 * The stop is intentional, so let the apply worker start a replacement
+	 * without waiting for wal_retrieve_retry_interval.
+	 */
+	logicalrep_reset_seqsync_start_time(sub->oid);
 
 	/* Reset every local sequence of this subscription to INIT. */
 	subrel_states = GetSubscriptionRelations(sub->oid, false, true, false);
@@ -1731,18 +1804,22 @@ AlterSubscription(ParseState *pstate, AlterSubscriptionStmt *stmt,
 
 	rel = table_open(SubscriptionRelationId, RowExclusiveLock);
 
-	/* Fetch the existing tuple. */
-	tup = SearchSysCacheCopy2(SUBSCRIPTIONNAME, ObjectIdGetDatum(MyDatabaseId),
-							  CStringGetDatum(stmt->subname));
+	/*
+	 * Lock the subscription so nobody else can do anything with it. Use
+	 * get_object_address() in case the subscription was dropped or renamed
+	 * while waiting for the lock. Like RemoveObjects() and RenameSchema(),
+	 * ownership is checked after acquiring the lock.
+	 */
+	myself = get_object_address(OBJECT_SUBSCRIPTION,
+								(Node *) makeString(stmt->subname),
+								NULL, AccessExclusiveLock, false);
+	subid = myself.objectId;
 
+	tup = SearchSysCacheCopy1(SUBSCRIPTIONOID, ObjectIdGetDatum(subid));
 	if (!HeapTupleIsValid(tup))
-		ereport(ERROR,
-				(errcode(ERRCODE_UNDEFINED_OBJECT),
-				 errmsg("subscription \"%s\" does not exist",
-						stmt->subname)));
+		elog(ERROR, "cache lookup failed for subscription %u", subid);
 
 	form = (Form_pg_subscription) GETSTRUCT(tup);
-	subid = form->oid;
 
 	/* must be owner */
 	if (!object_ownercheck(SubscriptionRelationId, subid, GetUserId()))
@@ -1868,15 +1945,10 @@ AlterSubscription(ParseState *pstate, AlterSubscriptionStmt *stmt,
 				 errmsg("password_required=false is superuser-only"),
 				 errhint("Subscriptions with the password_required option set to false may only be created or modified by the superuser.")));
 
-	/* Lock the subscription so nobody else can do anything with it. */
-	LockSharedObject(SubscriptionRelationId, subid, 0, AccessExclusiveLock);
-
 	/* Form a new tuple. */
 	memset(values, 0, sizeof(values));
 	memset(nulls, false, sizeof(nulls));
 	memset(replaces, false, sizeof(replaces));
-
-	ObjectAddressSet(myself, SubscriptionRelationId, subid);
 
 	switch (stmt->kind)
 	{
@@ -2038,6 +2110,16 @@ AlterSubscription(ParseState *pstate, AlterSubscriptionStmt *stmt,
 
 					CheckAlterSubOption(sub, "failover", update_failover,
 										isTopLevel);
+
+					/*
+					 * Modifying the failover slot option requires a slot
+					 * lookup by slot name, so changing the slot name at the
+					 * same time is not allowed.
+					 */
+					if (IsSet(opts.specified_opts, SUBOPT_SLOT_NAME))
+						ereport(ERROR,
+								(errcode(ERRCODE_SYNTAX_ERROR),
+								 errmsg("\"slot_name\" and \"failover\" cannot be altered at the same time")));
 
 					values[Anum_pg_subscription_subfailover - 1] =
 						BoolGetDatum(opts.failover);
@@ -2755,7 +2837,6 @@ DropSubscription(DropSubscriptionStmt *stmt, bool isTopLevel)
 	char	   *subname;
 	char	   *conninfo = NULL;
 	char	   *slotname;
-	List	   *subworkers;
 	ListCell   *lc;
 	char		originname[NAMEDATALEN];
 	char	   *err = NULL;
@@ -2772,25 +2853,29 @@ DropSubscription(DropSubscriptionStmt *stmt, bool isTopLevel)
 	 */
 	rel = table_open(SubscriptionRelationId, RowExclusiveLock);
 
-	tup = SearchSysCache2(SUBSCRIPTIONNAME, ObjectIdGetDatum(MyDatabaseId),
-						  CStringGetDatum(stmt->subname));
-
-	if (!HeapTupleIsValid(tup))
+	/*
+	 * Lock the subscription so nobody else can do anything with it (including
+	 * the replication workers). Use get_object_address() in case the
+	 * subscription was dropped or renamed while waiting for the lock. Like
+	 * RemoveObjects() and RenameSchema(), ownership is checked after
+	 * acquiring the lock.
+	 */
+	myself = get_object_address(OBJECT_SUBSCRIPTION,
+								(Node *) makeString(stmt->subname),
+								NULL, AccessExclusiveLock, stmt->missing_ok);
+	if (!OidIsValid(myself.objectId))
 	{
 		table_close(rel, NoLock);
-
-		if (!stmt->missing_ok)
-			ereport(ERROR,
-					(errcode(ERRCODE_UNDEFINED_OBJECT),
-					 errmsg("subscription \"%s\" does not exist",
-							stmt->subname)));
-		else
-			ereport(NOTICE,
-					(errmsg("subscription \"%s\" does not exist, skipping",
-							stmt->subname)));
-
+		ereport(NOTICE,
+				(errmsg("subscription \"%s\" does not exist, skipping",
+						stmt->subname)));
 		return;
 	}
+	subid = myself.objectId;
+
+	tup = SearchSysCache1(SUBSCRIPTIONOID, ObjectIdGetDatum(subid));
+	if (!HeapTupleIsValid(tup))
+		elog(ERROR, "cache lookup failed for subscription %u", subid);
 
 	datum = SysCacheGetAttr(SUBSCRIPTIONOID, tup,
 							Anum_pg_subscription_subconninfo, &isnull);
@@ -2798,7 +2883,6 @@ DropSubscription(DropSubscriptionStmt *stmt, bool isTopLevel)
 		subconninfo = TextDatumGetCString(datum);
 
 	form = (Form_pg_subscription) GETSTRUCT(tup);
-	subid = form->oid;
 	subowner = form->subowner;
 	subserver = form->subserver;
 	subconflictlogrelid = form->subconflictlogrelid;
@@ -2812,12 +2896,6 @@ DropSubscription(DropSubscriptionStmt *stmt, bool isTopLevel)
 
 	/* DROP hook for the subscription being removed */
 	InvokeObjectDropHook(SubscriptionRelationId, subid, 0);
-
-	/*
-	 * Lock the subscription so nobody else can do anything with it (including
-	 * the replication workers).
-	 */
-	LockSharedObject(SubscriptionRelationId, subid, 0, AccessExclusiveLock);
 
 	/* Get subname */
 	datum = SysCacheGetAttrNotNull(SUBSCRIPTIONOID, tup,
@@ -2846,13 +2924,7 @@ DropSubscription(DropSubscriptionStmt *stmt, bool isTopLevel)
 	if (slotname)
 		PreventInTransactionBlock(isTopLevel, "DROP SUBSCRIPTION");
 
-	ObjectAddressSet(myself, SubscriptionRelationId, subid);
 	EventTriggerSQLDropAddObject(&myself, true, true);
-
-	/* Remove the tuple from catalog. */
-	CatalogTupleDelete(rel, &tup->t_self);
-
-	ReleaseSysCache(tup);
 
 	/*
 	 * Stop all the subscription workers immediately.
@@ -2870,14 +2942,7 @@ DropSubscription(DropSubscriptionStmt *stmt, bool isTopLevel)
 	 * New workers won't be started because we hold an exclusive lock on the
 	 * subscription till the end of the transaction.
 	 */
-	subworkers = logicalrep_workers_find(subid, false, true);
-	foreach(lc, subworkers)
-	{
-		LogicalRepWorker *w = (LogicalRepWorker *) lfirst(lc);
-
-		logicalrep_worker_stop(w->type, w->subid, w->relid);
-	}
-	list_free(subworkers);
+	logicalrep_workers_stop(subid);
 
 	/*
 	 * Disallow dropping a subscription that has a conflict log table while it
@@ -2907,6 +2972,15 @@ DropSubscription(DropSubscriptionStmt *stmt, bool isTopLevel)
 	 */
 	drop_sub_conflict_log_table(subid, subname, subconflictlogrelid,
 								stmt->behavior, true);
+
+	/*
+	 * Delete the pg_subscription tuple after dropping the conflict log table,
+	 * keeping the lock acquisition order consistent with ALTER SUBSCRIPTION
+	 * and ALTER SUBSCRIPTION ... OWNER TO.
+	 */
+	CatalogTupleDelete(rel, &tup->t_self);
+
+	ReleaseSysCache(tup);
 
 	/*
 	 * Remove the no-longer-useful entry in the launcher's table of apply
@@ -3126,26 +3200,31 @@ ReplicationSlotDropAtPubNode(WalReceiverConn *wrconn, char *slotname, bool missi
 }
 
 /*
- * Internal workhorse for changing a subscription owner
+ * Internal workhorse for changing a subscription owner.
+ *
+ * Caller must have already verified that the subscription belongs to the
+ * current database and acquired AccessExclusiveLock on it.
  */
 static void
 AlterSubscriptionOwner_internal(Relation rel, HeapTuple tup, Oid newOwnerId)
 {
-	Form_pg_subscription form;
+	Form_pg_subscription form = (Form_pg_subscription) GETSTRUCT(tup);
 	AclResult	aclresult;
-	HeapTuple	curtup = tup;
-
-	form = (Form_pg_subscription) GETSTRUCT(tup);
+#ifdef USE_ASSERT_CHECKING
+	LOCKTAG		tag;
 
 	/* Must only alter subscriptions belonging to the current database. */
 	Assert(form->subdbid == MyDatabaseId);
-
-	if (form->subowner == newOwnerId)
-		return;
+	SET_LOCKTAG_OBJECT(tag, InvalidOid, SubscriptionRelationId, form->oid, 0);
+	Assert(LockHeldByMe(&tag, AccessExclusiveLock, true));
+#endif
 
 	if (!object_ownercheck(SubscriptionRelationId, form->oid, GetUserId()))
 		aclcheck_error(ACLCHECK_NOT_OWNER, OBJECT_SUBSCRIPTION,
 					   NameStr(form->subname));
+
+	if (form->subowner == newOwnerId)
+		return;
 
 	/*
 	 * Don't allow non-superuser modification of a subscription with
@@ -3186,32 +3265,55 @@ AlterSubscriptionOwner_internal(Relation rel, HeapTuple tup, Oid newOwnerId)
 
 	/*
 	 * Update owner of the conflict log table first, if it exists, before
-	 * updating the subscription's row. Changing its owner can wait for a
-	 * prepared transaction of this subscription that holds a lock on it. If
-	 * we had already updated the row, the apply worker could wait for us when
-	 * it updates the row itself, e.g. to disable the subscription after an
-	 * error, while we wait for the prepared transaction to be resolved by the
-	 * apply worker.
+	 * updating the subscription's row, keeping the lock acquisition order
+	 * consistent with ALTER SUBSCRIPTION and DROP SUBSCRIPTION.
 	 */
 	if (OidIsValid(form->subconflictlogrelid))
 	{
-		Oid			subid = form->oid;
+		/*
+		 * Stop all the subscription workers before checking for prepared
+		 * transactions or locking the conflict log table. Otherwise, a
+		 * running worker could prepare a new transaction after the check, or
+		 * wait for the subscription lock while holding a lock on the table. A
+		 * worker launched after this point cannot do either, as it blocks in
+		 * InitializeLogRepWorker() on the subscription lock and stays there
+		 * until this transaction ends.
+		 *
+		 * Stopping the workers does no harm, as they would be restarted on an
+		 * ownership change via maybe_reread_subscription() anyway. If the
+		 * command later fails (for example, because prepared transactions
+		 * exist), the launcher will simply restart them.
+		 */
+		logicalrep_workers_stop(form->oid);
+
+		/*
+		 * Reset the apply worker's last-start time so that the launcher will
+		 * restart it without waiting for wal_retrieve_retry_interval, as
+		 * apply_worker_exit() would have done.
+		 */
+		ApplyLauncherForgetWorkerStartTime(form->oid);
+
+		/*
+		 * Disallow changing the owner when prepared transactions exist, as a
+		 * prepared transaction may hold a lock on the conflict log table that
+		 * cannot be released while we hold the subscription lock. See
+		 * DropSubscription() for details.
+		 */
+		if (form->subtwophasestate != LOGICALREP_TWOPHASE_STATE_DISABLED &&
+			LookupGXactBySubid(form->oid))
+			ereport(ERROR,
+					errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+					errmsg("cannot change owner of subscription \"%s\" when prepared transactions exist",
+						   NameStr(form->subname)),
+					errdetail("A prepared transaction of the subscription may hold a lock on the subscription's conflict log table."),
+					errhint("Resolve these transactions and try again."));
 
 		ATExecChangeOwner(form->subconflictlogrelid, newOwnerId, true,
 						  AccessExclusiveLock);
-
-		/*
-		 * The row may have been updated while we waited for the lock, so
-		 * update its current version.
-		 */
-		curtup = SearchSysCacheCopy1(SUBSCRIPTIONOID, ObjectIdGetDatum(subid));
-		if (!HeapTupleIsValid(curtup))
-			elog(ERROR, "cache lookup failed for subscription %u", subid);
-		form = (Form_pg_subscription) GETSTRUCT(curtup);
 	}
 
 	form->subowner = newOwnerId;
-	CatalogTupleUpdate(rel, &curtup->t_self, curtup);
+	CatalogTupleUpdate(rel, &tup->t_self, tup);
 
 	/* Update owner dependency reference */
 	changeDependencyOnOwner(SubscriptionRelationId,
@@ -3224,9 +3326,6 @@ AlterSubscriptionOwner_internal(Relation rel, HeapTuple tup, Oid newOwnerId)
 	/* Wake up related background processes to handle this change quickly. */
 	ApplyLauncherWakeupAtCommit();
 	LogicalRepWorkersWakeupAtCommit(form->oid);
-
-	if (curtup != tup)
-		heap_freetuple(curtup);
 }
 
 /*
@@ -3239,24 +3338,25 @@ AlterSubscriptionOwner(const char *name, Oid newOwnerId)
 	HeapTuple	tup;
 	Relation	rel;
 	ObjectAddress address;
-	Form_pg_subscription form;
 
 	rel = table_open(SubscriptionRelationId, RowExclusiveLock);
 
-	tup = SearchSysCacheCopy2(SUBSCRIPTIONNAME, ObjectIdGetDatum(MyDatabaseId),
-							  CStringGetDatum(name));
+	/*
+	 * Lock the subscription so nobody else can do anything with it. Use
+	 * get_object_address() in case the subscription was dropped or renamed
+	 * while waiting for the lock. Like RemoveObjects() and RenameSchema(),
+	 * ownership is checked after acquiring the lock.
+	 */
+	address = get_object_address(OBJECT_SUBSCRIPTION,
+								 (Node *) makeString(pstrdup(name)),
+								 NULL, AccessExclusiveLock, false);
+	subid = address.objectId;
 
+	tup = SearchSysCacheCopy1(SUBSCRIPTIONOID, ObjectIdGetDatum(subid));
 	if (!HeapTupleIsValid(tup))
-		ereport(ERROR,
-				(errcode(ERRCODE_UNDEFINED_OBJECT),
-				 errmsg("subscription \"%s\" does not exist", name)));
-
-	form = (Form_pg_subscription) GETSTRUCT(tup);
-	subid = form->oid;
+		elog(ERROR, "cache lookup failed for subscription %u", subid);
 
 	AlterSubscriptionOwner_internal(rel, tup, newOwnerId);
-
-	ObjectAddressSet(address, SubscriptionRelationId, subid);
 
 	heap_freetuple(tup);
 
@@ -3273,26 +3373,14 @@ AlterSubscriptionOwner_oid(Oid subid, Oid newOwnerId)
 {
 	HeapTuple	tup;
 	Relation	rel;
-	Form_pg_subscription form;
 
 	rel = table_open(SubscriptionRelationId, RowExclusiveLock);
 
 	tup = SearchSysCacheCopy1(SUBSCRIPTIONOID, ObjectIdGetDatum(subid));
-
 	if (!HeapTupleIsValid(tup))
-		ereport(ERROR,
-				(errcode(ERRCODE_UNDEFINED_OBJECT),
-				 errmsg("subscription with OID %u does not exist", subid)));
+		elog(ERROR, "cache lookup failed for subscription %u", subid);
 
-	form = (Form_pg_subscription) GETSTRUCT(tup);
-
-	/*
-	 * Don't process subscriptions belonging to other databases. While
-	 * pg_subscription is a shared catalog, subscriptions refer to db-local
-	 * objects which exist only in the database identified by subdbid.
-	 */
-	if (form->subdbid == MyDatabaseId)
-		AlterSubscriptionOwner_internal(rel, tup, newOwnerId);
+	AlterSubscriptionOwner_internal(rel, tup, newOwnerId);
 
 	heap_freetuple(tup);
 

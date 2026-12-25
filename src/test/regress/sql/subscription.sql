@@ -88,6 +88,14 @@ CREATE SUBSCRIPTION regress_testsub3 CONNECTION 'dbname=regress_doesnotexist' PU
 ALTER SUBSCRIPTION regress_testsub3 ENABLE;
 ALTER SUBSCRIPTION regress_testsub3 REFRESH PUBLICATION;
 
+-- fail - the default slot name (the subscription name) must be a valid slot name
+CREATE SUBSCRIPTION "regress_TestSub" CONNECTION 'dbname=regress_doesnotexist' PUBLICATION testpub WITH (connect = false);
+-- these names can't start with "regress_", so hide the warning about that
+SET client_min_messages = ERROR;
+CREATE SUBSCRIPTION pg_conflict_detection CONNECTION 'dbname=regress_doesnotexist' PUBLICATION testpub WITH (connect = false);
+CREATE SUBSCRIPTION none CONNECTION 'dbname=regress_doesnotexist' PUBLICATION testpub WITH (connect = false);
+RESET client_min_messages;
+
 -- fail - origin must be either none or any
 CREATE SUBSCRIPTION regress_testsub4 CONNECTION 'dbname=regress_doesnotexist' PUBLICATION testpub WITH (slot_name = NONE, connect = false, origin = foo);
 
@@ -268,6 +276,7 @@ COMMIT;
 -- fail - must be owner of subscription
 SET ROLE regress_subscription_user_dummy;
 ALTER SUBSCRIPTION regress_testsub RENAME TO regress_testsub_dummy;
+ALTER SUBSCRIPTION regress_testsub OWNER TO regress_subscription_user;
 RESET ROLE;
 
 ALTER SUBSCRIPTION regress_testsub RENAME TO regress_testsub_foo;
@@ -504,6 +513,12 @@ BEGIN;
 ALTER SUBSCRIPTION regress_testsub SET (failover);
 COMMIT;
 
+-- fail - cannot alter slot_name and failover at the same time
+ALTER SUBSCRIPTION regress_testsub SET (slot_name = 'regress_testsub_new', failover = true);
+
+-- fail - cannot alter slot_name and two_phase = false at the same time
+ALTER SUBSCRIPTION regress_testsub SET (slot_name = 'regress_testsub_new', two_phase = false);
+
 -- ok, owning it is enough for this stuff
 ALTER SUBSCRIPTION regress_testsub SET (slot_name = NONE);
 DROP SUBSCRIPTION regress_testsub;
@@ -578,8 +593,30 @@ SELECT COUNT(*) FROM :conflict_log_table;
 
 RESET ROLE;
 
--- Restore the original subscription owner.
+-- Grant a privilege to the target owner before REASSIGN OWNED BY to verify
+-- that no table owner dependency is recorded in pg_shdepend and that its
+-- prior ACL dependency on the conflict log table is removed (allowing the
+-- role to be dropped once ownership moves on).
+CREATE ROLE regress_clt_temp_owner;
+GRANT DELETE ON :conflict_log_table TO regress_clt_temp_owner;
+REASSIGN OWNED BY regress_subscription_user2 TO regress_clt_temp_owner;
+SELECT s.subowner::regrole, c.relowner::regrole,
+       (SELECT count(*) FROM pg_catalog.pg_shdepend d
+        WHERE d.classid = 'pg_catalog.pg_class'::regclass
+          AND d.objid = c.oid) AS clt_shdeps
+FROM pg_catalog.pg_subscription s
+JOIN pg_catalog.pg_class c ON c.oid = s.subconflictlogrelid
+WHERE s.subname = 'regress_conflict_test1';
+
+-- Verify DROP OWNED BY (even with CASCADE) skips subscriptions and their
+-- conflict log tables rather than failing to drop the table directly.
+DROP OWNED BY regress_clt_temp_owner CASCADE;
+SELECT COUNT(*) FROM :conflict_log_table;
+
+-- Restore the original subscription owner and verify the intermediate owner
+-- has no lingering ACL dependency blocking DROP ROLE.
 ALTER SUBSCRIPTION regress_conflict_test1 OWNER TO regress_subscription_user;
+DROP ROLE regress_clt_temp_owner;
 
 --
 -- ALTER SUBSCRIPTION - conflict_log_destination state transitions
@@ -722,6 +759,7 @@ CREATE RULE r1 AS ON INSERT TO :clt DO INSTEAD NOTHING;
 ALTER RULE non_existent_rule ON :clt RENAME TO new_rule;
 CREATE INDEX idx1 ON :clt (relname);
 SELECT 1 FROM :clt FOR UPDATE;
+SELECT 1 FROM :clt FOR SHARE;
 CREATE PUBLICATION testpub_for_clt FOR TABLE :clt;
 \set VERBOSITY default
 
@@ -731,6 +769,28 @@ DROP FUNCTION public.dummy_trigger_func();
 -- TRUNCATE and DELETE are allowed so that users can prune the conflict log.
 TRUNCATE :clt;
 DELETE FROM :clt;
+
+-- Reading a conflict log table, without locking its own rows, is allowed in
+-- queries that modify or lock rows of another table.
+CREATE TEMP TABLE regress_clt_ref (id oid);
+UPDATE regress_clt_ref r SET id = r.id FROM :clt c WHERE r.id = c.relid;
+DELETE FROM regress_clt_ref r USING :clt c WHERE r.id = c.relid;
+MERGE INTO regress_clt_ref r USING :clt c ON r.id = c.relid
+    WHEN MATCHED THEN DELETE;
+SELECT r.id FROM regress_clt_ref r JOIN :clt c ON r.id = c.relid
+    FOR UPDATE OF r;
+UPDATE regress_clt_ref r SET id = r.id
+    WHERE EXISTS (SELECT 1 FROM :clt c WHERE r.id = c.relid);
+
+-- Pruning the conflict log table with a self-join is also allowed.
+DELETE FROM :clt a USING :clt b WHERE a.relid = b.relid;
+
+-- Locking all tables in a join with a conflict log table is still rejected.
+\set VERBOSITY sqlstate
+SELECT r.id FROM regress_clt_ref r JOIN :clt c ON r.id = c.relid
+    FOR UPDATE;
+\set VERBOSITY default
+DROP TABLE regress_clt_ref;
 
 -- Creating a table directly in the pg_conflict namespace is rejected for
 -- everyone (the schema is reserved for conflict log tables).

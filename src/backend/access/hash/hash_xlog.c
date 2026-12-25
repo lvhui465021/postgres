@@ -510,6 +510,8 @@ hash_xlog_move_page_contents(XLogReaderState *record)
 			 */
 			(void) XLogReadBufferForRedoExtended(record, 0, RBM_NORMAL, true, &bucketbuf);
 		}
+		else
+			XLogMarkBlockSkippedForRedo(record, 0);
 
 		action = XLogReadBufferForRedo(record, 1, &writebuf);
 	}
@@ -648,6 +650,8 @@ hash_xlog_squeeze_page(XLogReaderState *record)
 			 */
 			(void) XLogReadBufferForRedoExtended(record, 0, RBM_NORMAL, true, &bucketbuf);
 		}
+		else
+			XLogMarkBlockSkippedForRedo(record, 0);
 
 		if (xldata->ntups > 0 || xldata->is_prev_bucket_same_wrt)
 			action = XLogReadBufferForRedo(record, 1, &writebuf);
@@ -890,6 +894,8 @@ hash_xlog_delete(XLogReaderState *record)
 			 */
 			(void) XLogReadBufferForRedoExtended(record, 0, RBM_NORMAL, true, &bucketbuf);
 		}
+		else
+			XLogMarkBlockSkippedForRedo(record, 0);
 
 		action = XLogReadBufferForRedo(record, 1, &deletebuf);
 	}
@@ -1152,14 +1158,14 @@ hash_mask(char *pagedata, BlockNumber blkno)
 		/*
 		 * In hash bucket and overflow pages, it is possible to modify the
 		 * LP_FLAGS without emitting any WAL record. Hence, mask the line
-		 * pointer flags. See hashgettuple(), _hash_kill_items() for details.
+		 * pointer flags. See hashkillitemsbatch() for details.
 		 */
 		mask_lp_flags(page);
 	}
 
 	/*
 	 * It is possible that the hint bit LH_PAGE_HAS_DEAD_TUPLES may remain
-	 * unlogged. So, mask it. See _hash_kill_items() for details.
+	 * unlogged. So, mask it. See hashkillitemsbatch() for details.
 	 */
 	opaque->hasho_flag &= ~LH_PAGE_HAS_DEAD_TUPLES;
 }

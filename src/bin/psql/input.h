@@ -44,11 +44,15 @@
 #endif							/* HAVE_READLINE_READLINE_H, etc */
 #endif							/* HAVE_LIBREADLINE */
 
+#include "common/string.h"
 #include "pqexpbuffer.h"
+#include "tab-complete.h"
 
 
-extern char *gets_interactive(const char *prompt, PQExpBuffer query_buf);
-extern char *gets_fromFile(FILE *source);
+extern char *gets_interactive(const char *prompt, PQExpBuffer query_buf,
+							  tabCompletionMode completion_mode,
+							  PromptInterruptContext *prompt_ctx);
+extern char *gets_fromFile(FILE *source, PromptInterruptContext *prompt_ctx);
 
 extern void initializeInput(int flags);
 

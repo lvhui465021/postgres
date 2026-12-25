@@ -682,6 +682,26 @@ logicalrep_worker_stop(LogicalRepWorkerType wtype, Oid subid, Oid relid)
 }
 
 /*
+ * Stop all the logical replication workers for the given subscription.
+ */
+void
+logicalrep_workers_stop(Oid subid)
+{
+	LWLockAcquire(LogicalRepWorkerLock, LW_SHARED);
+
+	for (int i = 0; i < max_logical_replication_workers; i++)
+	{
+		LogicalRepWorker *w = &LogicalRepCtx->workers[i];
+
+		/* Parallel apply workers are stopped by their leader. */
+		if (w->in_use && w->subid == subid && !isParallelApplyWorker(w))
+			logicalrep_worker_stop_internal(w, SIGTERM);
+	}
+
+	LWLockRelease(LogicalRepWorkerLock);
+}
+
+/*
  * Stop the given logical replication parallel apply worker.
  *
  * Node that the function sends SIGUSR2 instead of SIGTERM to the parallel apply
@@ -808,9 +828,6 @@ logicalrep_worker_detach(void)
 	/* Stop the parallel apply workers. */
 	if (am_leader_apply_worker())
 	{
-		List	   *workers;
-		ListCell   *lc;
-
 		/*
 		 * Detach from the error_mq_handle for all parallel apply workers
 		 * before terminating them. This prevents the leader apply worker from
@@ -821,18 +838,17 @@ logicalrep_worker_detach(void)
 
 		LWLockAcquire(LogicalRepWorkerLock, LW_SHARED);
 
-		workers = logicalrep_workers_find(MyLogicalRepWorker->subid, true, false);
-		foreach(lc, workers)
+		for (int i = 0; i < max_logical_replication_workers; i++)
 		{
-			LogicalRepWorker *w = (LogicalRepWorker *) lfirst(lc);
+			LogicalRepWorker *w = &LogicalRepCtx->workers[i];
 
-			if (isParallelApplyWorker(w))
+			if (isParallelApplyWorker(w) &&
+				w->subid == MyLogicalRepWorker->subid &&
+				w->proc)
 				logicalrep_worker_stop_internal(w, SIGTERM);
 		}
 
 		LWLockRelease(LogicalRepWorkerLock);
-
-		list_free(workers);
 	}
 
 	/* Block concurrent access. */
@@ -875,25 +891,27 @@ logicalrep_launcher_onexit(int code, Datum arg)
 
 /*
  * Reset the last_seqsync_start_time of the sequencesync worker in the
- * subscription's apply worker.
+ * apply worker of the given subscription.
  *
  * Note that this value is not stored in the sequencesync worker, because that
- * has finished already and is about to exit.
+ * has finished already and is about to exit, or has been stopped on purpose.
  */
 void
-logicalrep_reset_seqsync_start_time(void)
+logicalrep_reset_seqsync_start_time(Oid subid)
 {
 	LogicalRepWorker *worker;
 
 	/*
-	 * The apply worker can't access last_seqsync_start_time concurrently, so
-	 * it is okay to use SHARED lock here. See ProcessSequencesForSync().
+	 * The apply worker can update last_seqsync_start_time at the same time as
+	 * ALTER SUBSCRIPTION calls us, without taking this lock (see
+	 * ProcessSequencesForSync()). That is harmless, because it only changes
+	 * when the next sequencesync worker may be launched. We hold the lock
+	 * just to keep the apply worker's slot from being reused while we write
+	 * to it.
 	 */
 	LWLockAcquire(LogicalRepWorkerLock, LW_SHARED);
 
-	worker = logicalrep_worker_find(WORKERTYPE_APPLY,
-									MyLogicalRepWorker->subid, InvalidOid,
-									true);
+	worker = logicalrep_worker_find(WORKERTYPE_APPLY, subid, InvalidOid, true);
 	if (worker)
 		worker->last_seqsync_start_time = 0;
 

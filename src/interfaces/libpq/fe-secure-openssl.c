@@ -46,7 +46,7 @@
 #include <sys/stat.h>
 
 #ifdef WIN32
-#include "pthread-win32.h"
+#include "port/pthread-win32.h"
 #else
 #include <pthread.h>
 #endif
@@ -1813,10 +1813,8 @@ pgconn_bio_read(BIO *h, char *buf, int size)
 		/* If we were interrupted, tell caller to retry */
 		switch (SOCK_ERRNO)
 		{
-#ifdef EAGAIN
 			case EAGAIN:
-#endif
-#if defined(EWOULDBLOCK) && (!defined(EAGAIN) || (EWOULDBLOCK != EAGAIN))
+#if EWOULDBLOCK != EAGAIN
 			case EWOULDBLOCK:
 #endif
 			case EINTR:
@@ -1843,10 +1841,8 @@ pgconn_bio_write(BIO *h, const char *buf, int size)
 		/* If we were interrupted, tell caller to retry */
 		switch (SOCK_ERRNO)
 		{
-#ifdef EAGAIN
 			case EAGAIN:
-#endif
-#if defined(EWOULDBLOCK) && (!defined(EAGAIN) || (EWOULDBLOCK != EAGAIN))
+#if EWOULDBLOCK != EAGAIN
 			case EWOULDBLOCK:
 #endif
 			case EINTR:

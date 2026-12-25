@@ -831,11 +831,21 @@ NextCopyFromRawFieldsInternal(CopyFromState cstate, char ***fields, int *nfields
 		if (cstate->opts.header_line == COPY_HEADER_MATCH)
 		{
 			int			fldnum;
+			char	   *save_default_print = cstate->opts.default_print;
+
+			/*
+			 * Disable DEFAULT marker recognition while parsing the header
+			 * line, so that column names matching the default string are not
+			 * treated as default markers.
+			 */
+			cstate->opts.default_print = NULL;
 
 			if (is_csv)
 				fldct = CopyReadAttributesCSV(cstate);
 			else
 				fldct = CopyReadAttributesText(cstate);
+
+			cstate->opts.default_print = save_default_print;
 
 			if (fldct != list_length(cstate->attnumlist))
 				ereport(ERROR,
@@ -930,6 +940,16 @@ NextCopyFrom(CopyFromState cstate, ExprContext *econtext,
 	/* Get one row from source */
 	if (!cstate->routine->CopyFromOneRow(cstate, econtext, values, nulls))
 		return false;
+
+	/*
+	 * If a soft error occurred with ON_ERROR ignore, the caller will skip
+	 * this row.  Don't evaluate the default expressions for the columns not
+	 * provided by the input, since they might have side effects or raise an
+	 * error.
+	 */
+	if (cstate->opts.on_error == COPY_ON_ERROR_IGNORE &&
+		cstate->escontext->error_occurred)
+		return true;
 
 	/*
 	 * Now compute and insert any defaults available for the columns not

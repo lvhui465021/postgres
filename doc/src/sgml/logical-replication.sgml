@@ -1867,6 +1867,22 @@ Included in publications:
      same cached block (typically 32 values).
     </para>
    </warning>
+   <para>
+    If a switchover or failover to the subscriber is intended, the sequences
+    must be brought up to date first.  For a planned switchover, stop writes on
+    the publisher and then run
+    <link linkend="sql-altersubscription-params-refresh-sequences">
+    <command>ALTER SUBSCRIPTION ... REFRESH SEQUENCES</command></link>,
+    since a sequence synchronized while the publisher is still advancing can
+    be out of date again by the time of the switchover.  If
+    <command>ALTER SUBSCRIPTION ... REFRESH SEQUENCES</command> cannot be
+    used, for example because the publisher is unavailable or is running a
+    version earlier than <productname>PostgreSQL</productname> 19, set the
+    sequences manually: copy their current values from the publisher if it is
+    reachable (for example using <application>pg_dump</application>), or set
+    each sequence to a sufficiently high value determined from the tables
+    themselves.
+   </para>
   </sect2>
 
   <sect2 id="logical-replication-sequences-examples">
@@ -2053,11 +2069,11 @@ Included in publications:
       <listitem>
        <para>
         Inserting a row that violates a <literal>NOT DEFERRABLE</literal>
-        unique constraint. Note that to log the origin and commit
-        timestamp details of the conflicting key,
+        unique constraint. To log the origin and commit timestamp details of
+        the conflicting key, ensure that
         <link linkend="guc-track-commit-timestamp"><varname>track_commit_timestamp</varname></link>
-        should be enabled on the subscriber. In this case, an error will be
-        raised until the conflict is resolved manually.
+        is enabled on the subscriber. This conflict raises an error, and
+        replication cannot proceed until the conflict is resolved manually.
        </para>
       </listitem>
      </varlistentry>
@@ -2066,7 +2082,7 @@ Included in publications:
       <listitem>
        <para>
         Updating a row that was previously modified by another origin.
-        Note that this conflict can only be detected when
+        This conflict can only be detected when
         <link linkend="guc-track-commit-timestamp"><varname>track_commit_timestamp</varname></link>
         is enabled on the subscriber. Currently, the update is always applied
         regardless of the origin of the local row.
@@ -2078,15 +2094,15 @@ Included in publications:
       <listitem>
        <para>
         The updated value of a row violates a <literal>NOT DEFERRABLE</literal>
-        unique constraint. Note that to log the origin and commit
-        timestamp details of the conflicting key,
+        unique constraint. To log the origin and commit timestamp details of
+        the conflicting key, ensure that
         <link linkend="guc-track-commit-timestamp"><varname>track_commit_timestamp</varname></link>
-        should be enabled on the subscriber. In this case, an error will be
-        raised until the conflict is resolved manually. Note that when updating a
-        partitioned table, if the updated row value satisfies another partition
-        constraint resulting in the row being inserted into a new partition, the
-        <literal>insert_exists</literal> conflict may arise if the new row
-        violates a <literal>NOT DEFERRABLE</literal> unique constraint.
+        is enabled on the subscriber. This conflict raises an error, and
+        replication cannot proceed until the conflict is resolved manually.
+        When an update moves a row to another partition, an <literal>insert_exists</literal>
+        conflict, rather than <literal>update_exists</literal>, may arise if
+        the insertion violates a <literal>NOT DEFERRABLE</literal> unique
+        constraint.
        </para>
       </listitem>
      </varlistentry>
@@ -2094,15 +2110,15 @@ Included in publications:
       <term><literal>update_deleted</literal></term>
       <listitem>
        <para>
-        The tuple to be updated was concurrently deleted by another origin. The
-        update will simply be skipped in this scenario. Note that this conflict
+        The row to be updated was concurrently deleted by another origin. The
+        update will simply be skipped in this scenario. This conflict
         can only be detected when
         <link linkend="guc-track-commit-timestamp"><varname>track_commit_timestamp</varname></link>
-        and <link linkend="sql-createsubscription-params-with-retain-dead-tuples"><literal>retain_dead_tuples</literal></link>
-        are enabled. Note that if a tuple cannot be found due to the table being
-        truncated, only an <literal>update_missing</literal> conflict will
-        arise. Additionally, if the tuple was deleted by the same origin, an
-        <literal>update_missing</literal> conflict will arise.
+        is enabled on the subscriber and
+        <link linkend="sql-createsubscription-params-with-retain-dead-tuples"><literal>retain_dead_tuples</literal></link>
+        is enabled for the subscription. If the row cannot be found because
+        the table was truncated, or if the row was deleted by the same origin,
+        an <literal>update_missing</literal> conflict arises instead.
        </para>
       </listitem>
      </varlistentry>
@@ -2119,8 +2135,8 @@ Included in publications:
       <term><literal>delete_origin_differs</literal></term>
       <listitem>
        <para>
-        Deleting a row that was previously modified by another origin. Note that
-        this conflict can only be detected when
+        Deleting a row that was previously modified by another origin.
+        This conflict can only be detected when
         <link linkend="guc-track-commit-timestamp"><varname>track_commit_timestamp</varname></link>
         is enabled on the subscriber. Currently, the delete is always applied
         regardless of the origin of the local row.
@@ -2141,11 +2157,11 @@ Included in publications:
       <listitem>
        <para>
         Inserting or updating a row violates multiple
-        <literal>NOT DEFERRABLE</literal> unique constraints. Note that to log
-        the origin and commit timestamp details of conflicting keys, ensure
-        that <link linkend="guc-track-commit-timestamp"><varname>track_commit_timestamp</varname></link>
-        is enabled on the subscriber. In this case, an error will be raised until
-        the conflict is resolved manually.
+        <literal>NOT DEFERRABLE</literal> unique constraints. To log the
+        origin and commit timestamp details of conflicting keys, ensure that
+        <link linkend="guc-track-commit-timestamp"><varname>track_commit_timestamp</varname></link>
+        is enabled on the subscriber. This conflict raises an error, and
+        replication cannot proceed until the conflict is resolved manually.
        </para>
       </listitem>
      </varlistentry>
@@ -2254,7 +2270,10 @@ DETAIL:  <replaceable class="parameter">detailed_explanation</replaceable>[: <re
         <listitem>
          <para>
           <replaceable class="parameter">column_value</replaceable> is the column value.
-          The large column values are truncated to 64 bytes.
+          For <literal>local row</literal>, <literal>remote row</literal>, and
+          <literal>replica identity full</literal> cases, column values longer
+          than 64 bytes are truncated to 64 bytes. Key values, including those
+          of a replica identity key, are shown in full.
          </para>
         </listitem>
         <listitem>
@@ -2284,6 +2303,40 @@ DETAIL:  <replaceable class="parameter">detailed_explanation</replaceable>[: <re
      <literal>pg_conflict_log_&lt;subid&gt;</literal>. The predefined
      schema of this table is detailed in
      <xref linkend="logical-replication-conflict-log-schema"/>.
+    </para>
+
+    <para>
+     The conflict log destination and the conflict log table of each
+     subscription in the current database can be found in
+     <link linkend="catalog-pg-subscription"><structname>pg_subscription</structname></link>:
+<programlisting>
+SELECT subname, subconflictlogdest,
+       subconflictlogrelid::regclass AS conflict_log_table
+FROM pg_subscription
+WHERE subdbid = (SELECT oid FROM pg_database
+                 WHERE datname = current_database());
+ subname | subconflictlogdest |        conflict_log_table
+---------+--------------------+-----------------------------------
+ sub1    | log                | -
+ sub2    | all                | pg_conflict.pg_conflict_log_16402
+(2 rows)
+</programlisting>
+    </para>
+
+    <para>
+     The conflict log table is owned by the subscription owner.  To allow
+     other roles to access it, privileges on it must be granted with
+     <link linkend="sql-grant"><command>GRANT</command></link>; default
+     privileges set with
+     <link linkend="sql-alterdefaultprivileges"><command>ALTER DEFAULT PRIVILEGES</command></link>
+     are not applied to it.  Only the system can add or change rows in the
+     table, so granting <literal>INSERT</literal> or
+     <literal>UPDATE</literal> has no effect.  Granting
+     <literal>SELECT</literal>, <literal>DELETE</literal> or
+     <literal>TRUNCATE</literal> allows other roles to read or remove rows.
+     Privileges granted on the table are lost if the table is dropped, for
+     example when <literal>conflict_log_destination</literal> is changed to
+     <literal>log</literal>.
     </para>
 
     <note>
@@ -2589,12 +2642,11 @@ CONTEXT:  processing remote data for replication origin "pg_16395" during "INSER
     and the next LSN of the finish LSN (i.e., 0/014C0379).  The current position of
     origins can be seen in the <link linkend="view-pg-replication-origin-status">
     <structname>pg_replication_origin_status</structname></link> system view.
-    Please note that skipping the whole transaction includes skipping changes that
-    might not violate any constraint.  This can easily make the subscriber
-    inconsistent.
+    Skipping the whole transaction also skips changes that might not violate
+    any constraint, which can easily make the subscriber inconsistent.
     The additional details regarding conflicting rows, such as their origin and
     commit timestamp can be seen in the <literal>DETAIL</literal> line of the
-    log. But note that this information is only available when
+    log. However, this information is only available when
     <link linkend="guc-track-commit-timestamp"><varname>track_commit_timestamp</varname></link>
     is enabled on the subscriber. Users can use this information to decide
     whether to retain the local change or adopt the remote alteration. For
@@ -2647,24 +2699,9 @@ CONTEXT:  processing remote data for replication origin "pg_16395" during "INSER
      serial or identity columns backed by sequences will be replicated as part
      of the table, the sequences themselves do not replicate ongoing changes.
      On the subscriber, a sequence will retain the last value it synchronized
-     from the publisher. If the subscriber is used as a read-only database,
-     then this should typically not be a problem.  If, however, some kind of
-     switchover or failover to the subscriber database is intended, then the
-     sequences would need to be updated to the latest values, either by
-     executing <link linkend="sql-altersubscription-params-refresh-sequences">
-     <command>ALTER SUBSCRIPTION ... REFRESH SEQUENCES</command></link>
-     or by copying the current data from the publisher (perhaps using
-     <command>pg_dump</command>) or by determining a sufficiently high value
-     from the tables themselves.  Note that
-     <link linkend="sql-altersubscription-params-refresh-sequences">
-     <command>ALTER SUBSCRIPTION ... REFRESH SEQUENCES</command></link> only
-     re-synchronizes sequences that are already known to the subscription
-     (see <xref linkend="logical-replication-sequences"/>); in particular, it
-     requires the publisher to be running <productname>PostgreSQL</productname>
-     19 or later. Before relying on it to prepare for a switchover or
-     failover, confirm that the publisher's version supports sequence
-     replication and that the sequences of interest are already known to the
-     subscription.
+     from the publisher.  See <xref linkend="logical-replication-sequences"/>
+     for how to synchronize sequences, including before a switchover or
+     failover.
     </para>
    </listitem>
 
@@ -3150,11 +3187,19 @@ CONTEXT:  processing remote data for replication origin "pg_16395" during "INSER
     <application>pg_upgrade</application> attempts to migrate subscription
     dependencies which includes the subscription's table information present in
     <link linkend="catalog-pg-subscription-rel">pg_subscription_rel</link>
-    system catalog and also the subscription's replication origin. This allows
+    system catalog (including its sequence entries) and also the
+    subscription's replication origin. This allows
     logical replication on the new subscriber to continue from where the
     old subscriber was up to. Migration of subscription dependencies is only
     supported when the old cluster is version 17.0 or later. Subscription
     dependencies on clusters before version 17.0 will silently be ignored.
+   </para>
+
+   <para>
+    Sequence values on the upgraded subscriber are those the old subscriber
+    last synchronized and can lag behind the publisher.  See
+    <xref linkend="sequences-out-of-sync"/> for how to detect and refresh
+    out-of-sync sequences.
    </para>
 
    <note>
@@ -3163,8 +3208,8 @@ CONTEXT:  processing remote data for replication origin "pg_16395" during "INSER
      As a result, even if
      <link linkend="sql-createsubscription-params-with-retain-dead-tuples"><literal>retain_dead_tuples</literal></link>
      is enabled, the upgraded subscriber may be unable to detect conflicts or
-     log relevant commit timestamps and origins when applying changes from the
-     publisher occurred before the upgrade. Additionally, immediately after the
+     log relevant commit timestamps and origins when applying changes that
+     occurred on the publisher before the upgrade. Additionally, immediately after the
      upgrade, the vacuum may remove the deleted rows that are required for
      conflict detection. This can affect the changes that were not replicated
      before the upgrade. To ensure consistent conflict tracking, users should
@@ -3182,7 +3227,8 @@ CONTEXT:  processing remote data for replication origin "pg_16395" during "INSER
    <itemizedlist>
     <listitem>
      <para>
-      All the subscription tables in the old subscriber should be in state
+      All the subscription tables and sequences in the old subscriber should be
+      in state
       <literal>i</literal> (initialize) or <literal>r</literal> (ready). This
       can be verified by checking <link linkend="catalog-pg-subscription-rel">pg_subscription_rel</link>.<structfield>srsubstate</structfield>.
      </para>

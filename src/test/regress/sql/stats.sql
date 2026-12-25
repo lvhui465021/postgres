@@ -52,6 +52,8 @@ CREATE TABLE trunc_stats_test2(id serial);
 CREATE TABLE trunc_stats_test3(id serial, stuff text);
 CREATE TABLE trunc_stats_test4(id serial);
 CREATE TABLE trunc_stats_test5(id serial);
+CREATE TABLE trunc_stats_test6(id serial);
+CREATE TABLE trunc_stats_test7(id serial);
 
 -- check that n_live_tup is reset to 0 after truncate
 INSERT INTO trunc_stats_test DEFAULT VALUES;
@@ -96,7 +98,10 @@ INSERT INTO trunc_stats_test3 DEFAULT VALUES;
 ROLLBACK TO SAVEPOINT p1;
 COMMIT;
 
--- rollback a truncate: this should count 2 inserts and produce 2 dead tuples
+-- rollback a truncate: this should count 5 inserts, with 3 live tuples and 2
+-- dead ones.
+INSERT INTO trunc_stats_test4 SELECT generate_series(1, 3);
+SELECT pg_stat_force_next_flush();
 BEGIN;
 INSERT INTO trunc_stats_test4 DEFAULT VALUES;
 INSERT INTO trunc_stats_test4 DEFAULT VALUES;
@@ -112,6 +117,23 @@ UPDATE trunc_stats_test5 SET id = id + 10 WHERE id = 1;
 DELETE FROM trunc_stats_test5 WHERE id = 2;
 SELECT pg_stat_force_next_flush();
 TRUNCATE trunc_stats_test5;
+
+-- aborted inserts after a truncate still count
+BEGIN;
+TRUNCATE trunc_stats_test6;
+SAVEPOINT p1;
+INSERT INTO trunc_stats_test6 SELECT generate_series(1, 5);
+ROLLBACK TO SAVEPOINT p1;
+COMMIT;
+
+-- inserts discarded by repeated truncates do not count on abort
+BEGIN;
+INSERT INTO trunc_stats_test7 SELECT generate_series(1, 2);
+TRUNCATE trunc_stats_test7;
+INSERT INTO trunc_stats_test7 SELECT generate_series(1, 3);
+TRUNCATE trunc_stats_test7;
+INSERT INTO trunc_stats_test7 SELECT generate_series(1, 4);
+ROLLBACK;
 
 -- do a seqscan
 SELECT count(*) FROM tenk2;
@@ -130,11 +152,16 @@ SET LOCAL stats_fetch_consistency = snapshot;
 
 SELECT relname, n_tup_ins, n_tup_upd, n_tup_del, n_live_tup, n_dead_tup
   FROM pg_stat_user_tables
- WHERE relname like 'trunc_stats_test%' order by relname;
+ WHERE relname like 'trunc_stats_test%'
+   AND relname <> 'trunc_stats_test6'
+ ORDER BY relname;
 
 SELECT relname, n_ins_since_vacuum
   FROM pg_stat_user_tables
- WHERE relname = 'trunc_stats_test5';
+ WHERE relname IN ('trunc_stats_test3', 'trunc_stats_test4',
+                   'trunc_stats_test5', 'trunc_stats_test6',
+                   'trunc_stats_test7')
+ ORDER BY relname;
 
 SELECT st.seq_scan >= pr.seq_scan + 1,
        st.seq_tup_read >= pr.seq_tup_read + cl.reltuples,
@@ -179,6 +206,81 @@ COMMIT;
 -- index scan, 200 from bitmap index scan).  However, we only expect 200 tuple
 -- fetches, because bitmap index scans/heap scans don't affect the relevant
 -- counter.
+SELECT pg_stat_force_next_flush();
+SELECT idx_scan, idx_tup_read, idx_tup_fetch FROM pg_stat_all_indexes
+  WHERE indexrelid = 'test_idx_tup_read_a_idx'::regclass;
+
+-- Test a plain index scan that ends early
+SELECT pg_stat_reset_single_index_counters('test_idx_tup_read_a_idx'::regclass);
+
+BEGIN;
+SET LOCAL enable_seqscan TO off;
+SET LOCAL enable_bitmapscan TO off;
+EXPLAIN (COSTS off) SELECT a FROM test_idx_tup_read WHERE a BETWEEN 1 AND 200 ORDER BY a LIMIT 3;
+SELECT a FROM test_idx_tup_read WHERE a BETWEEN 1 AND 200 ORDER BY a LIMIT 3;
+COMMIT;
+
+-- We expect 1 index scan with 3 tuples read and 3 tuple fetches.  The scan
+-- only counts the index entries that it returns.
+SELECT pg_stat_force_next_flush();
+SELECT idx_scan, idx_tup_read, idx_tup_fetch FROM pg_stat_all_indexes
+  WHERE indexrelid = 'test_idx_tup_read_a_idx'::regclass;
+
+-- Test a plain index scan that is rescanned by a nested loop join
+SELECT pg_stat_reset_single_index_counters('test_idx_tup_read_a_idx'::regclass);
+
+BEGIN;
+SET LOCAL enable_seqscan TO off;
+SET LOCAL enable_bitmapscan TO off;
+SET LOCAL enable_indexonlyscan TO off;
+EXPLAIN (COSTS off) SELECT count(*) FROM generate_series(1, 3) g, test_idx_tup_read t
+  WHERE t.a BETWEEN g AND g + 9;
+SELECT count(*) FROM generate_series(1, 3) g, test_idx_tup_read t
+  WHERE t.a BETWEEN g AND g + 9;
+COMMIT;
+
+-- We expect 3 index scans that each read and fetch 10 tuples
+SELECT pg_stat_force_next_flush();
+SELECT idx_scan, idx_tup_read, idx_tup_fetch FROM pg_stat_all_indexes
+  WHERE indexrelid = 'test_idx_tup_read_a_idx'::regclass;
+
+-- Test a plain index scan that restores a mark during a merge join
+SELECT pg_stat_reset_single_index_counters('test_idx_tup_read_a_idx'::regclass);
+
+BEGIN;
+SET LOCAL enable_seqscan TO off;
+SET LOCAL enable_bitmapscan TO off;
+SET LOCAL enable_indexonlyscan TO off;
+SET LOCAL enable_hashjoin TO off;
+SET LOCAL enable_nestloop TO off;
+EXPLAIN (COSTS off) SELECT count(*) FROM (VALUES (5), (5), (5)) v(x)
+  JOIN test_idx_tup_read t ON t.a = v.x;
+SELECT count(*) FROM (VALUES (5), (5), (5)) v(x)
+  JOIN test_idx_tup_read t ON t.a = v.x;
+COMMIT;
+
+-- We expect 1 index scan with 8 tuples read and 8 tuple fetches.  The scan
+-- returns a = 1 through to a = 6, and then returns a = 6 once more after
+-- each of the two times that it restores the mark set on a = 5.
+SELECT pg_stat_force_next_flush();
+SELECT idx_scan, idx_tup_read, idx_tup_fetch FROM pg_stat_all_indexes
+  WHERE indexrelid = 'test_idx_tup_read_a_idx'::regclass;
+
+-- Test plain index scans that end early on their second leaf page, in both
+-- scan directions
+INSERT INTO test_idx_tup_read SELECT g FROM generate_series(201, 1000) g;
+SELECT pg_stat_reset_single_index_counters('test_idx_tup_read_a_idx'::regclass);
+
+BEGIN;
+SET LOCAL enable_seqscan TO off;
+SET LOCAL enable_bitmapscan TO off;
+SET LOCAL enable_indexonlyscan TO off;
+EXPLAIN (COSTS off) SELECT a FROM test_idx_tup_read ORDER BY a DESC OFFSET 499 LIMIT 1;
+SELECT a FROM test_idx_tup_read ORDER BY a OFFSET 499 LIMIT 1;
+SELECT a FROM test_idx_tup_read ORDER BY a DESC OFFSET 499 LIMIT 1;
+COMMIT;
+
+-- We expect 2 index scans that each read and fetch 500 tuples
 SELECT pg_stat_force_next_flush();
 SELECT idx_scan, idx_tup_read, idx_tup_fetch FROM pg_stat_all_indexes
   WHERE indexrelid = 'test_idx_tup_read_a_idx'::regclass;
@@ -295,6 +397,7 @@ SELECT pg_stat_get_xact_tuples_inserted(:drop_stats_test_xact_oid);
 ROLLBACK;
 SELECT pg_stat_force_next_flush();
 SELECT pg_stat_get_live_tuples(:drop_stats_test_xact_oid);
+SELECT pg_stat_get_dead_tuples(:drop_stats_test_xact_oid);
 SELECT pg_stat_get_tuples_inserted(:drop_stats_test_xact_oid);
 
 -- transactional drop
@@ -345,7 +448,9 @@ RELEASE SAVEPOINT sp1;
 COMMIT;
 SELECT pg_stat_get_live_tuples(:drop_stats_test_subxact_oid);
 
-DROP TABLE trunc_stats_test, trunc_stats_test1, trunc_stats_test2, trunc_stats_test3, trunc_stats_test4, trunc_stats_test5;
+DROP TABLE trunc_stats_test, trunc_stats_test1, trunc_stats_test2,
+           trunc_stats_test3, trunc_stats_test4, trunc_stats_test5,
+           trunc_stats_test6, trunc_stats_test7;
 DROP TABLE prevstats;
 
 

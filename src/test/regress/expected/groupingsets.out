@@ -2221,6 +2221,7 @@ set work_mem='64kB';
 -- Produce results with sorting.
 set enable_groupagg = true;
 set enable_hashagg = false;
+set jit = on;
 set jit_above_cost = 0;
 explain (costs off)
 select g100, g10, sum(g::numeric), count(*), max(g::text)
@@ -2270,6 +2271,8 @@ create table gs_hash_1 as
 select g100, g10, sum(g::numeric), count(*), max(g::text)
 from gs_data_1 group by cube (g1000, g100,g10);
 set enable_groupagg = true;
+set jit_above_cost to default;
+set jit to default;
 set work_mem to default;
 set hash_mem_multiplier to default;
 -- Compare results
@@ -2707,6 +2710,33 @@ group by grouping sets((a, b), (a));
  1 | 1 |          2
  2 |   |          3
  2 | 2 |          4
+(4 rows)
+
+-- test handling of grouping items with no Vars of the current query level
+select array[]::varchar(500)[] group by rollup(cast('true' as boolean));
+ array 
+-------
+ {}
+ {}
+(2 rows)
+
+select 1+2 as three, (1+2)*10 as x where false group by rollup(three);
+ three | x  
+-------+----
+       | 30
+(1 row)
+
+select s.*
+from (values (1), (2)) as o (a),
+  lateral (select o.a, coalesce(o.a, -1) as b
+           from gstest2 group by rollup(o.a)) s
+order by s.a, s.b;
+ a | b 
+---+---
+ 1 | 1
+ 2 | 2
+   | 1
+   | 2
 (4 rows)
 
 -- test handling of SRFs with grouping sets

@@ -4836,6 +4836,8 @@ restore_command = 'copy "C:\\server\\archivedir\\%f" "%p"'  # Windows
         <para>
          Specifies the maximum number of replication slots for use of
          the <command>REPACK</command> command.  The default is 5.
+         With a value of zero, <command>REPACK</command> cannot be used
+         with the <literal>CONCURRENTLY</literal> option.
          This parameter can only be set at server start.
         </para>
        </listitem>
@@ -8006,7 +8008,7 @@ local0.*    /var/log/postgresql
       </term>
       <listitem>
        <para>
-        Causes vacuum action executed by autovacuum to be logged if it ran for at
+        Causes each vacuum action executed by autovacuum to be logged if it ran for at
         least the specified amount of time.  Setting this to zero logs
         all vacuum actions by autovacuum. <literal>-1</literal> disables logging
         vacuum actions by autovacuum. If this value is specified without units,
@@ -8033,7 +8035,7 @@ local0.*    /var/log/postgresql
       </term>
       <listitem>
        <para>
-        Causes analyze action executed by autovacuum to be logged if it ran for at
+        Causes each analyze action executed by autovacuum to be logged if it ran for at
         least the specified amount of time.  Setting this to zero logs
         all analyze actions by autovacuum. <literal>-1</literal> disables logging
         analyze actions by autovacuum. If this value is specified without units,
@@ -10475,13 +10477,17 @@ COPY postgres_log FROM '/full/path/to/logfile.csv' WITH csv;
        <para>
         This variable controls whether to raise an error in lieu of applying a
         row security policy.  When set to <literal>on</literal>, policies apply
-        normally.  When set to <literal>off</literal>, queries fail which would
-        otherwise apply at least one policy.  The default is <literal>on</literal>.
+        normally.  When set to <literal>off</literal>, queries fail if they
+        reference a table that has row security enabled and the current user
+        does not bypass row security for that table, even if no rows would be
+        filtered or the table has no policies.  The default is
+        <literal>on</literal>.
         Change to <literal>off</literal> where limited row visibility could cause
         incorrect results; for example, <application>pg_dump</application> makes that
         change by default.  This variable has no effect on roles which bypass
-        every row security policy, to wit, superusers and roles with
-        the <literal>BYPASSRLS</literal> attribute.
+        row security for the table, i.e., superusers, roles with the
+        <literal>BYPASSRLS</literal> attribute, and table owners (unless
+        <literal>FORCE ROW LEVEL SECURITY</literal> is enabled).
        </para>
 
        <para>

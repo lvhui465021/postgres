@@ -5213,8 +5213,13 @@ maybe_reread_subscription(void)
 	/* !slotname should never happen when enabled is true. */
 	Assert(newsub->slotname);
 
-	/* two-phase cannot be altered while the worker is running */
-	Assert(newsub->twophasestate == MySubscription->twophasestate);
+	/*
+	 * Two-phase cannot be altered while the worker is running, except for the
+	 * sequencesync worker, which the apply worker does not wait for and which
+	 * does not use the state.
+	 */
+	Assert(am_sequencesync_worker() ||
+		   newsub->twophasestate == MySubscription->twophasestate);
 
 	/*
 	 * Exit if any parameter that affects the remote connection was changed.
@@ -5978,6 +5983,25 @@ InitializeLogRepWorker(void)
 		ereport(LOG,
 				(errmsg("logical replication worker for subscription \"%s\" will not start because the subscription was disabled during startup",
 						MySubscription->name)));
+
+		apply_worker_exit();
+	}
+
+	/*
+	 * Restart the worker if the subscription owner changed after we connected
+	 * to the database as the old owner. Otherwise, the worker would continue
+	 * running as the old owner, and would not notice the change later because
+	 * it has already read the new owner.
+	 *
+	 * Skip parallel apply workers. The leader apply worker will detect the
+	 * owner change and restart, stopping them as it exits.
+	 */
+	if (!am_parallel_apply_worker() &&
+		MySubscription->owner != MyLogicalRepWorker->userid)
+	{
+		ereport(LOG,
+				errmsg("logical replication worker for subscription \"%s\" will restart because the subscription owner changed during startup",
+					   MySubscription->name));
 
 		apply_worker_exit();
 	}

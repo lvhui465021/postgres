@@ -1928,7 +1928,7 @@ pg_dumpall -p 5432 | psql -d postgres -p 5433
     The <xref linkend="pgupgrade"/> module allows an installation to
     be migrated in-place from one major <productname>PostgreSQL</productname>
     version to another.  Upgrades can be performed in minutes,
-    particularly with <option>--link</option> mode.  It requires steps similar to
+    particularly with <option>--transfer-mode=link</option>.  It requires steps similar to
     <application>pg_dumpall</application> above, e.g.,  starting/stopping the server,
     running <application>initdb</application>.  The <application>pg_upgrade</application> <link
     linkend="pgupgrade">documentation</link> outlines the necessary steps.
@@ -2677,8 +2677,8 @@ openssl x509 -req -in server.csr -text -days 365 \
         <entry>Required</entry>
         <entry>
          Certificate and key to use for connections to the host specified in
-         the connection.  Multiple hostnames can be defined by using a comma
-         separated list. The certificate and key will be used for connections
+         the connection.  Multiple hostnames can be defined by using a
+         comma-separated list. The certificate and key will be used for connections
          to all hosts in the list.
         </entry>
        </row>

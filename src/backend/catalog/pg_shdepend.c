@@ -360,6 +360,34 @@ changeDependencyOnOwner(Oid classId, Oid objectId, Oid newOwnerId)
 }
 
 /*
+ * deleteOwnerAclDependencies
+ *
+ * Drop any SHARED_DEPENDENCY_ACL entries for newOwnerId on an object (and
+ * its sub-objects).  This is for objects that record no
+ * SHARED_DEPENDENCY_OWNER entry of their own, such as conflict log tables,
+ * where calling changeDependencyOnOwner() would add an unwanted one.  We
+ * still must remove any prior ACL dependencies for the new owner for the
+ * reasons explained in changeDependencyOnOwner().
+ */
+void
+deleteOwnerAclDependencies(Oid classId, Oid objectId, Oid newOwnerId)
+{
+	Relation	sdepRel;
+
+	/* Pinned roles have no pg_shdepend entries, so nothing to delete. */
+	if (IsPinnedObject(AuthIdRelationId, newOwnerId))
+		return;
+
+	sdepRel = table_open(SharedDependRelationId, RowExclusiveLock);
+
+	shdepDropDependency(sdepRel, classId, objectId, 0, true,
+						AuthIdRelationId, newOwnerId,
+						SHARED_DEPENDENCY_ACL);
+
+	table_close(sdepRel, RowExclusiveLock);
+}
+
+/*
  * recordDependencyOnTablespace
  *
  * A convenient wrapper of recordSharedDependencyOn -- register the specified
@@ -1452,6 +1480,19 @@ shdepDropOwned(List *roleids, DropBehavior behavior)
 					if (sdepForm->classid != AuthMemRelationId)
 					{
 						/*
+						 * Skip default ACLs already scheduled for deletion:
+						 * revoking a grant may delete them right away.
+						 */
+						if (sdepForm->classid == DefaultAclRelationId)
+						{
+							obj.classId = sdepForm->classid;
+							obj.objectId = sdepForm->objid;
+							obj.objectSubId = 0;
+							if (object_address_present(&obj, deleteobjs))
+								break;
+						}
+
+						/*
 						 * Lock tablespaces before updating their catalog
 						 * tuple.
 						 */
@@ -1653,6 +1694,56 @@ shdepReassignOwned(List *roleids, Oid newrole)
 							UnlockSharedObject(sdepForm->classid,
 											   sdepForm->objid, 0,
 											   AccessShareLock);
+							break;
+						}
+					}
+					else if (sdepForm->classid == SubscriptionRelationId)
+					{
+						HeapTuple	subtup;
+						Oid			subdbid;
+
+						subtup = SearchSysCache1(SUBSCRIPTIONOID,
+												 ObjectIdGetDatum(sdepForm->objid));
+						if (!HeapTupleIsValid(subtup))
+							break;
+						subdbid = ((Form_pg_subscription) GETSTRUCT(subtup))->subdbid;
+						ReleaseSysCache(subtup);
+
+						/*
+						 * Don't process subscriptions belonging to other
+						 * databases. While pg_subscription is a shared
+						 * catalog, subscriptions refer to db-local objects
+						 * which exist only in the database identified by
+						 * subdbid.
+						 */
+						if (subdbid != MyDatabaseId)
+							break;
+
+						/*
+						 * Lock the subscription so nobody else can do
+						 * anything with it (including the replication
+						 * workers), and recheck the dependency in case the
+						 * subscription was dropped or reassigned while
+						 * waiting.
+						 *
+						 * We visit objects in pg_shdepend scan order, so we
+						 * may lock the subscription before or after its
+						 * subscribed relations. This can deadlock with the
+						 * synchronization workers. A tablesync worker locks
+						 * its table and then the subscription. A sequencesync
+						 * worker keeps the subscription lock while it moves
+						 * on to the next sequence in its batch. Such
+						 * deadlocks are rare and detected normally, so we
+						 * don't try to avoid them.
+						 */
+						LockSharedObject(SubscriptionRelationId,
+										 sdepForm->objid, 0,
+										 AccessExclusiveLock);
+						if (!systable_recheck_tuple(scan, tuple))
+						{
+							UnlockSharedObject(SubscriptionRelationId,
+											   sdepForm->objid, 0,
+											   AccessExclusiveLock);
 							break;
 						}
 					}

@@ -36,7 +36,7 @@
 #include <sys/stat.h>
 
 #ifdef WIN32
-#include "pthread-win32.h"
+#include "port/pthread-win32.h"
 #else
 #include <pthread.h>
 #endif
@@ -207,10 +207,8 @@ pqsecure_raw_read(PGconn *conn, void *ptr, size_t len)
 		/* Set error message if appropriate */
 		switch (result_errno)
 		{
-#ifdef EAGAIN
 			case EAGAIN:
-#endif
-#if defined(EWOULDBLOCK) && (!defined(EAGAIN) || (EWOULDBLOCK != EAGAIN))
+#if EWOULDBLOCK != EAGAIN
 			case EWOULDBLOCK:
 #endif
 			case EINTR:
@@ -389,10 +387,8 @@ retry_masked:
 		/* Set error message if appropriate */
 		switch (result_errno)
 		{
-#ifdef EAGAIN
 			case EAGAIN:
-#endif
-#if defined(EWOULDBLOCK) && (!defined(EAGAIN) || (EWOULDBLOCK != EAGAIN))
+#if EWOULDBLOCK != EAGAIN
 			case EWOULDBLOCK:
 #endif
 			case EINTR:

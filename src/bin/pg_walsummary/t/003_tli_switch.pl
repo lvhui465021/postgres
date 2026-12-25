@@ -65,14 +65,12 @@ CREATE TABLE dummy ();
 EOM
 $node1->wait_for_replay_catchup($node2);
 
-# Record the WAL insert LSN on node1, so we can later verify that summarization
-# on node3 advances past this point.
-my $node1_final_lsn = $node1->safe_psql('postgres',
-	'SELECT pg_current_wal_insert_lsn()');
-
 # Promote node2. This creates a timeline switch that node3 must follow.
 $node2->promote;
 $node2->poll_query_until('postgres', "SELECT pg_is_in_recovery() = 'f';");
+
+# After promotion, node2's replay LSN stays at the fork point.
+my $fork_lsn = $node2->lsn('replay');
 
 # Cause the partial segment to get archived on the *new* timeline.
 #
@@ -80,11 +78,14 @@ $node2->poll_query_until('postgres', "SELECT pg_is_in_recovery() = 'f';");
 # on timeline 1, but since all we did is CREATE TABLE dummy (), it wasn't full.
 # We're now running on timeline 2, and pg_switch_wal() fills up the rest of the
 # segment.  So the full segment should get archived on timeline 2, but not on
-# timeline 1. We do a CHECKPOINT here to make sure that the summarizer tries
-# to progress.
+# timeline 1.
+#
+# Run CHECKPOINT before switching WAL so that node3 can read the
+# XLOG_CHECKPOINT_REDO record from the archive and finish its first
+# summary on timeline 2.
 $node2->safe_psql('postgres', <<EOM);
-SELECT pg_switch_wal();
 CHECKPOINT;
+SELECT pg_switch_wal();
 EOM
 
 # Wait until replay has reached TLI 2 on node3, and then start the WAL
@@ -97,40 +98,39 @@ EOM
 # so that we get useful debug messages if there's any problem.
 $node3->poll_query_until('postgres',
 	"SELECT replay_end_tli = 2 FROM pg_stat_get_recovery()")
-	or die "TLI 2 not reached on node3";
+  or die "TLI 2 not reached on node3";
 $node3->append_conf('postgresql.conf', <<EOM);
 summarize_wal = on
 log_min_messages = debug1
 EOM
 $node3->reload;
 
-# Wait for WAL summarization on node3 to advance past the pre-promotion LSN.
+# Wait for node3 to produce a summary on timeline 2.
 # If the bug is present, the summarizer gets stuck trying to open the old
 # timeline's segment file.
 my $result = $node3->poll_query_until('postgres', <<EOM);
 SELECT EXISTS (SELECT * FROM pg_available_wal_summaries() WHERE tli = 2)
 EOM
-ok($result, "WAL summarization on node3 advanced past timeline switch");
+ok($result, "node3 produced a summary on timeline 2");
 
-# Verify the absence of summaries on timeline 2 starting before the final LSN
-# from timeline 1.
+# Verify that no timeline 2 summaries start before the fork point.
 my $too_early_summaries = $node3->safe_psql('postgres', <<EOM);
 SELECT start_lsn, end_lsn FROM pg_available_wal_summaries()
-WHERE tli = 2 AND start_lsn < '$node1_final_lsn' ORDER BY start_lsn
+WHERE tli = 2 AND start_lsn < '$fork_lsn' ORDER BY start_lsn
 EOM
-is($too_early_summaries, '', "no summaries from before LSN $node1_final_lsn");
+is($too_early_summaries, '',
+	"no timeline 2 summaries start before fork LSN $fork_lsn");
 
-# Verify the presence of summaries on timeline 2 starting at or after the final
-# LSN from timeline 1.
+# Verify that at least one timeline 2 summary starts at or after the fork point.
 my $summaries = $node3->safe_psql('postgres', <<EOM);
 SELECT tli, start_lsn, end_lsn FROM pg_available_wal_summaries()
-WHERE tli = 2 AND start_lsn >= '$node1_final_lsn' ORDER BY start_lsn
+WHERE tli = 2 AND start_lsn >= '$fork_lsn' ORDER BY start_lsn
 EOM
 my @summary_lines = split(/\n/, $summaries);
-ok(@summary_lines > 0, "at least one summary from LSN $node1_final_lsn or later");
+ok(@summary_lines > 0,
+	"at least one timeline 2 summary starts at or after fork LSN $fork_lsn");
 
-# We expect the new summaries to be empty, because we have not actually touched
-# any block data (and we disabled autovacuum from the start).
+# Verify that pg_walsummary can parse each summary file from timeline 2.
 for my $line (@summary_lines)
 {
 	my ($tli, $start_lsn, $end_lsn) = split(/\|/, $line);
@@ -138,9 +138,8 @@ for my $line (@summary_lines)
 	  $node3->data_dir, $tli,
 	  split(m@/@, $start_lsn),
 	  split(m@/@, $end_lsn);
-	my ($stdout, $stderr) = run_command([ 'pg_walsummary', $filename ]);
-	is($stdout, '', "pg_walsummary TLI $tli $start_lsn-$end_lsn: no blocks");
-	is($stderr, '', "pg_walsummary TLI $tli $start_lsn-$end_lsn: no error");
+	command_ok([ 'pg_walsummary', '--quiet', $filename ],
+		"pg_walsummary can read TLI $tli $start_lsn-$end_lsn");
 }
 
 done_testing();

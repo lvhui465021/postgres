@@ -361,6 +361,16 @@ $node->command_fails_like(
 	],
 	qr/directory name too long/,
 	'--tablespace-mapping with too long new directory fails');
+# MAXPGPATH - 1 bytes fit, so this gets past the length check.
+$node->command_fails_like(
+	[
+		@pg_basebackup_defs,
+		'--pgdata' => "$tempdir/backup_foo",
+		'--format' => 'plain',
+		'--tablespace-mapping' => ('a' x 1023) . '=bar'
+	],
+	qr/old directory is not an absolute path in tablespace mapping/,
+	'--tablespace-mapping allows MAXPGPATH - 1 old directory');
 $node->command_fails_like(
 	[
 		@pg_basebackup_defs,
@@ -716,7 +726,7 @@ $node->command_fails_like(
 		'--wal-method' => 'none',
 		'--pgdata' => "$tempdir/blackhole"
 	],
-	qr/cannot specify both output directory and backup target/,
+	qr/options -D\/--pgdata and -t\/--target cannot be used together/,
 	'backup target and output directory');
 $node->command_fails_like(
 	[
@@ -725,7 +735,7 @@ $node->command_fails_like(
 		'--wal-method' => 'none',
 		'--format' => 'tar'
 	],
-	qr/cannot specify both format and backup target/,
+	qr/options -F\/--format and -t\/--target cannot be used together/,
 	'backup target and format');
 $node->command_ok(
 	[
@@ -786,7 +796,7 @@ $node->command_fails_like(
 		'--slot' => 'slot0',
 		'--no-slot'
 	],
-	qr/--no-slot cannot be used with slot name/,
+	qr/options --no-slot and -S\/--slot cannot be used together/,
 	'pg_basebackup fails with --create-slot --slot --no-slot');
 $node->command_fails_like(
 	[
@@ -794,7 +804,7 @@ $node->command_fails_like(
 		'--target' => 'blackhole',
 		'--pgdata' => "$tempdir/blackhole"
 	],
-	qr/cannot specify both output directory and backup target/,
+	qr/options -D\/--pgdata and -t\/--target cannot be used together/,
 	'backup target and output directory');
 
 $node->command_ok(
