@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * nodeMemoize.c
- *	  Routines to handle caching of results from parameterized nodes
+ * 	  用于处理参数化节点结果缓存的例程
  *
  * Portions Copyright (c) 2021-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -75,52 +75,49 @@
 #include "utils/datum.h"
 #include "utils/lsyscache.h"
 
-/* States of the ExecMemoize state machine */
-#define MEMO_CACHE_LOOKUP			1	/* Attempt to perform a cache lookup */
-#define MEMO_CACHE_FETCH_NEXT_TUPLE	2	/* Get another tuple from the cache */
-#define MEMO_FILLING_CACHE			3	/* Read outer node to fill cache */
-#define MEMO_CACHE_BYPASS_MODE		4	/* Bypass mode.  Just read from our
-										 * subplan without caching anything */
-#define MEMO_END_OF_SCAN			5	/* Ready for rescan */
+/* ExecMemoize 状态机的状态 */
+#define MEMO_CACHE_LOOKUP			1	/* 尝试执行缓存查找 */
+#define MEMO_CACHE_FETCH_NEXT_TUPLE	2	/* 从缓存获取另一个元组 */
+#define MEMO_FILLING_CACHE			3	/* 读取外层节点以填充缓存 */
+#define MEMO_CACHE_BYPASS_MODE		4	/* 旁路模式。直接从子计划读取而不缓存任何内容 */
+#define MEMO_END_OF_SCAN			5	/* 准备就绪等待重新扫描 */
 
 
-/* Helper macros for memory accounting */
+/* 用于内存统计的辅助宏 */
 #define EMPTY_ENTRY_MEMORY_BYTES(e)		(sizeof(MemoizeEntry) + \
 										 sizeof(MemoizeKey) + \
 										 (e)->key->params->t_len);
 #define CACHE_TUPLE_BYTES(t)			(sizeof(MemoizeTuple) + \
 										 (t)->mintuple->t_len)
 
- /* MemoizeTuple Stores an individually cached tuple */
+ /* MemoizeTuple 存储单个已缓存的元组 */
 typedef struct MemoizeTuple
 {
-	MinimalTuple mintuple;		/* Cached tuple */
-	struct MemoizeTuple *next;	/* The next tuple with the same parameter
-								 * values or NULL if it's the last one */
+	MinimalTuple mintuple;		/* 已缓存的元组 */
+	struct MemoizeTuple *next;	/* 具有相同参数值的下一个元组；如果是最后一个，则为 NULL */
 } MemoizeTuple;
 
 /*
  * MemoizeKey
- * The hash table key for cached entries plus the LRU list link
+ * 用于缓存条目的哈希表键，外加 LRU 链表链接
  */
 typedef struct MemoizeKey
 {
 	MinimalTuple params;
-	dlist_node	lru_node;		/* Pointer to next/prev key in LRU list */
+	dlist_node	lru_node;		/* 指向 LRU 链表中下一个/前一个键的指针 */
 } MemoizeKey;
 
 /*
  * MemoizeEntry
- *		The data struct that the cache hash table stores
+ * 		缓存哈希表存储的数据结构体
  */
 typedef struct MemoizeEntry
 {
-	MemoizeKey *key;			/* Hash key for hash table lookups */
-	MemoizeTuple *tuplehead;	/* Pointer to the first tuple or NULL if no
-								 * tuples are cached for this entry */
-	uint32		hash;			/* Hash value (cached) */
-	char		status;			/* Hash status */
-	bool		complete;		/* Did we read the outer plan to completion? */
+	MemoizeKey *key;			/* 用于哈希表查找的哈希键 */
+	MemoizeTuple *tuplehead;	/* 指向第一个元组的指针；如果此条目未缓存任何元组，则为 NULL */
+	uint32		hash;			/* 哈希值（已缓存） */
+	char		status;			/* 哈希状态 */
+	bool		complete;		/* 是否已将外层计划读取完毕？ */
 } MemoizeEntry;
 
 
@@ -151,9 +148,8 @@ static bool MemoizeHash_equal(struct memoize_hash *tb,
 
 /*
  * MemoizeHash_hash
- *		Hash function for simplehash hashtable.  'key' is unused here as we
- *		require that all table lookups first populate the MemoizeState's
- *		probeslot with the key values to be looked up.
+ * 		simplehash 哈希表的哈希函数。此处不使用 'key'，因为我们要求所有
+ * 		表查找都先用待查找的键值填充 MemoizeState 的 probeslot。
  */
 static uint32
 MemoizeHash_hash(struct memoize_hash *tb, const MemoizeKey *key)
@@ -171,10 +167,10 @@ MemoizeHash_hash(struct memoize_hash *tb, const MemoizeKey *key)
 	{
 		for (int i = 0; i < numkeys; i++)
 		{
-			/* combine successive hashkeys by rotating */
+			/* 通过循环左移合并连续的哈希键 */
 			hashkey = pg_rotate_left32(hashkey, 1);
 
-			if (!pslot->tts_isnull[i])	/* treat nulls as having hash key 0 */
+			if (!pslot->tts_isnull[i])	/* 将空值视为具有哈希键 0 */
 			{
 				CompactAttribute *attr;
 				uint32		hkey;
@@ -194,10 +190,10 @@ MemoizeHash_hash(struct memoize_hash *tb, const MemoizeKey *key)
 
 		for (int i = 0; i < numkeys; i++)
 		{
-			/* combine successive hashkeys by rotating */
+			/* 通过循环左移合并连续的哈希键 */
 			hashkey = pg_rotate_left32(hashkey, 1);
 
-			if (!pslot->tts_isnull[i])	/* treat nulls as having hash key 0 */
+			if (!pslot->tts_isnull[i])	/* 将空值视为具有哈希键 0 */
 			{
 				uint32		hkey;
 
@@ -214,9 +210,8 @@ MemoizeHash_hash(struct memoize_hash *tb, const MemoizeKey *key)
 
 /*
  * MemoizeHash_equal
- *		Equality function for confirming hash value matches during a hash
- *		table lookup.  'key2' is never used.  Instead the MemoizeState's
- *		probeslot is always populated with details of what's being looked up.
+ * 		用于在哈希表查找期间确认哈希值匹配的相等性函数。从不使用 'key2'。
+ * 		相反，MemoizeState 的 probeslot 总是填充有待查找内容的详细信息。
  */
 static bool
 MemoizeHash_equal(struct memoize_hash *tb, const MemoizeKey *key1,
@@ -227,7 +222,7 @@ MemoizeHash_equal(struct memoize_hash *tb, const MemoizeKey *key1,
 	TupleTableSlot *tslot = mstate->tableslot;
 	TupleTableSlot *pslot = mstate->probeslot;
 
-	/* probeslot should have already been prepared by prepare_probe_slot() */
+	/* probeslot 应已由 prepare_probe_slot() 准备好 */
 	ExecStoreMinimalTuple(key1->params, tslot, false);
 
 	if (mstate->binary_mode)
@@ -251,11 +246,11 @@ MemoizeHash_equal(struct memoize_hash *tb, const MemoizeKey *key1,
 				break;
 			}
 
-			/* both NULL? they're equal */
+			/* 两者均为 NULL？它们相等 */
 			if (tslot->tts_isnull[i])
 				continue;
 
-			/* perform binary comparison on the two datums */
+			/* 对两个 datum 执行二进制比较 */
 			attr = TupleDescCompactAttr(tslot->tts_tupleDescriptor, i);
 			if (!datum_image_eq(tslot->tts_values[i], pslot->tts_values[i],
 								attr->attbyval, attr->attlen))
@@ -277,27 +272,25 @@ MemoizeHash_equal(struct memoize_hash *tb, const MemoizeKey *key1,
 }
 
 /*
- * Initialize the hash table to empty.  The MemoizeState's hashtable field
- * must point to NULL.
+ * 将哈希表初始化为空。MemoizeState 的 hashtable 字段必须指向 NULL。
  */
 static void
 build_hash_table(MemoizeState *mstate, uint32 size)
 {
 	Assert(mstate->hashtable == NULL);
 
-	/* Make a guess at a good size when we're not given a valid size. */
+	/* 当未给定有效大小时，猜测一个合适的大小。 */
 	if (size == 0)
 		size = 1024;
 
-	/* memoize_create will convert the size to a power of 2 */
+	/* memoize_create 会将大小转换为 2 的幂 */
 	mstate->hashtable = memoize_create(mstate->tableContext, size, mstate);
 }
 
 /*
  * prepare_probe_slot
- *		Populate mstate's probeslot with the values from the tuple stored
- *		in 'key'.  If 'key' is NULL, then perform the population by evaluating
- *		mstate's param_exprs.
+ * 		用存储在 'key' 中的元组值填充 mstate 的 probeslot。如果 'key'
+ * 		为 NULL，则通过求值 mstate 的 param_exprs 来执行填充。
  */
 static inline void
 prepare_probe_slot(MemoizeState *mstate, MemoizeKey *key)
@@ -315,7 +308,7 @@ prepare_probe_slot(MemoizeState *mstate, MemoizeKey *key)
 
 		oldcontext = MemoryContextSwitchTo(econtext->ecxt_per_tuple_memory);
 
-		/* Set the probeslot's values based on the current parameter values */
+		/* 根据当前参数值设置 probeslot 的值 */
 		for (int i = 0; i < numKeys; i++)
 			pslot->tts_values[i] = ExecEvalExpr(mstate->param_exprs[i],
 												econtext,
@@ -325,7 +318,7 @@ prepare_probe_slot(MemoizeState *mstate, MemoizeKey *key)
 	}
 	else
 	{
-		/* Process the key's MinimalTuple and store the values in probeslot */
+		/* 处理 key 的 MinimalTuple 并将值存入 probeslot */
 		ExecStoreMinimalTuple(key->params, tslot, false);
 		slot_getallattrs(tslot);
 		memcpy(pslot->tts_values, tslot->tts_values, sizeof(Datum) * numKeys);
@@ -337,9 +330,8 @@ prepare_probe_slot(MemoizeState *mstate, MemoizeKey *key)
 
 /*
  * entry_purge_tuples
- *		Remove all tuples from the cache entry pointed to by 'entry'.  This
- *		leaves an empty cache entry.  Also, update the memory accounting to
- *		reflect the removal of the tuples.
+ * 		从 'entry' 指向的缓存条目中移除所有元组。这会留下一个空的缓存条目。
+ * 		同时更新内存统计以反映元组的移除。
  */
 static inline void
 entry_purge_tuples(MemoizeState *mstate, MemoizeEntry *entry)
@@ -353,7 +345,7 @@ entry_purge_tuples(MemoizeState *mstate, MemoizeEntry *entry)
 
 		freed_mem += CACHE_TUPLE_BYTES(tuple);
 
-		/* Free memory used for this tuple */
+		/* 释放此元组使用的内存 */
 		pfree(tuple->mintuple);
 		pfree(tuple);
 
@@ -363,13 +355,13 @@ entry_purge_tuples(MemoizeState *mstate, MemoizeEntry *entry)
 	entry->complete = false;
 	entry->tuplehead = NULL;
 
-	/* Update the memory accounting */
+	/* 更新内存统计 */
 	mstate->mem_used -= freed_mem;
 }
 
 /*
  * remove_cache_entry
- *		Remove 'entry' from the cache and free memory used by it.
+ * 		从缓存中移除 'entry' 并释放其使用的内存。
  */
 static void
 remove_cache_entry(MemoizeState *mstate, MemoizeEntry *entry)
@@ -378,17 +370,16 @@ remove_cache_entry(MemoizeState *mstate, MemoizeEntry *entry)
 
 	dlist_delete(&entry->key->lru_node);
 
-	/* Remove all of the tuples from this entry */
+	/* 从此条目中移除所有元组 */
 	entry_purge_tuples(mstate, entry);
 
 	/*
-	 * Update memory accounting. entry_purge_tuples should have already
-	 * subtracted the memory used for each cached tuple.  Here we just update
-	 * the amount used by the entry itself.
+	 * 更新内存统计。entry_purge_tuples 应已减去了每个已缓存元组使用的内存。
+	 * 这里我们只更新条目本身使用的内存量。
 	 */
 	mstate->mem_used -= EMPTY_ENTRY_MEMORY_BYTES(entry);
 
-	/* Remove the entry from the cache */
+	/* 从缓存中移除该条目 */
 	memoize_delete_item(mstate->hashtable, entry);
 
 	pfree(key->params);
@@ -397,7 +388,7 @@ remove_cache_entry(MemoizeState *mstate, MemoizeEntry *entry)
 
 /*
  * cache_purge_all
- *		Remove all items from the cache
+ * 		从缓存中移除所有项
  */
 static void
 cache_purge_all(MemoizeState *mstate)
@@ -408,122 +399,110 @@ cache_purge_all(MemoizeState *mstate)
 		evictions = mstate->hashtable->members;
 
 	/*
-	 * Likely the most efficient way to remove all items is to just reset the
-	 * memory context for the cache and then rebuild a fresh hash table.  This
-	 * saves having to remove each item one by one and pfree each cached tuple
+	 * 移除所有项最高效的方法很可能是直接重置缓存的内存上下文，然后重建一个
+	 * 全新的哈希表。这省去了逐一移除每一项和 pfree 每个已缓存元组的开销
 	 */
 	MemoryContextReset(mstate->tableContext);
 
-	/* NULLify so we recreate the table on the next call */
+	/* 置为 NULL 以便我们在下次调用时重建表 */
 	mstate->hashtable = NULL;
 
-	/* reset the LRU list */
+	/* 重置 LRU 链表 */
 	dlist_init(&mstate->lru_list);
 	mstate->last_tuple = NULL;
 	mstate->entry = NULL;
 
 	mstate->mem_used = 0;
 
-	/* XXX should we add something new to track these purges? */
-	mstate->stats.cache_evictions += evictions; /* Update Stats */
+	/* XXX 我们是否应该添加新字段来跟踪这些清除操作？ */
+	mstate->stats.cache_evictions += evictions; /* 更新统计信息 */
 }
 
 /*
  * cache_reduce_memory
- *		Evict older and less recently used items from the cache in order to
- *		reduce the memory consumption back to something below the
- *		MemoizeState's mem_limit.
+ * 		从缓存中驱逐较旧和较不常用的项，以将内存消耗降回到 MemoizeState 的
+ * 		mem_limit 以下。
  *
- * 'specialkey', if not NULL, causes the function to return false if the entry
- * which the key belongs to is removed from the cache.
+ * 如果 'specialkey' 非 NULL，则在该键所属的条目被从缓存中移除时导致函数
+ * 返回 false。
  */
 static bool
 cache_reduce_memory(MemoizeState *mstate, MemoizeKey *specialkey)
 {
-	bool		specialkey_intact = true;	/* for now */
+	bool		specialkey_intact = true;	/* 目前如此 */
 	dlist_mutable_iter iter;
 	uint64		evictions = 0;
 
-	/* Update peak memory usage */
+	/* 更新峰值内存使用量 */
 	if (mstate->mem_used > mstate->stats.mem_peak)
 		mstate->stats.mem_peak = mstate->mem_used;
 
-	/* We expect only to be called when we've gone over budget on memory */
+	/* 我们预期仅在内存超出预算时才被调用 */
 	Assert(mstate->mem_used > mstate->mem_limit);
 
-	/* Start the eviction process starting at the head of the LRU list. */
+	/* 从 LRU 链表头部开始执行驱逐过程。 */
 	dlist_foreach_modify(iter, &mstate->lru_list)
 	{
 		MemoizeKey *key = dlist_container(MemoizeKey, lru_node, iter.cur);
 		MemoizeEntry *entry;
 
 		/*
-		 * Populate the hash probe slot in preparation for looking up this LRU
-		 * entry.
+		 * 填充哈希探测槽，准备查找此 LRU 条目。
 		 */
 		prepare_probe_slot(mstate, key);
 
 		/*
-		 * Ideally the LRU list pointers would be stored in the entry itself
-		 * rather than in the key.  Unfortunately, we can't do that as the
-		 * simplehash.h code may resize the table and allocate new memory for
-		 * entries which would result in those pointers pointing to the old
-		 * buckets.  However, it's fine to use the key to store this as that's
-		 * only referenced by a pointer in the entry, which of course follows
-		 * the entry whenever the hash table is resized.  Since we only have a
-		 * pointer to the key here, we must perform a hash table lookup to
-		 * find the entry that the key belongs to.
+		 * 理想情况下，LRU 链表指针应存储在条目本身中，而不是键中。不幸的是，
+		 * 我们无法这样做，因为 simplehash.h 代码可能会调整表大小并为条目分配
+		 * 新内存，这会导致这些指针指向旧桶。不过，用键来存储它是可以的，因为
+		 * 键只由条目中的一个指针引用，每当哈希表调整大小时，该指针自然会跟随
+		 * 条目移动。由于此处我们只有指向键的指针，因此必须执行一次哈希表查找，
+		 * 以找到该键所属的条目。
 		 */
 		entry = memoize_lookup(mstate->hashtable, NULL);
 
 		/*
-		 * Sanity check that we found the entry belonging to the LRU list
-		 * item.  A misbehaving hash or equality function could cause the
-		 * entry not to be found or the wrong entry to be found.
+		 * 完整性检查：确保找到了属于该 LRU 链表项的条目。行为不当的哈希函数
+		 * 或相等性函数可能会导致找不到条目或找到错误的条目。
 		 */
 		if (unlikely(entry == NULL || entry->key != key))
 			elog(ERROR, "could not find memoization table entry");
 
 		/*
-		 * If we're being called to free memory while the cache is being
-		 * populated with new tuples, then we'd better take some care as we
-		 * could end up freeing the entry which 'specialkey' belongs to.
-		 * Generally callers will pass 'specialkey' as the key for the cache
-		 * entry which is currently being populated, so we must set
-		 * 'specialkey_intact' to false to inform the caller the specialkey
-		 * entry has been removed.
+		 * 如果在用新元组填充缓存期间调用我们释放内存，那么最好小心一些，因为
+		 * 我们可能会最终释放 'specialkey' 所属的条目。通常调用者会将当前正在
+		 * 填充的缓存条目的键作为 'specialkey' 传入，因此我们必须将
+		 * 'specialkey_intact' 设为 false，以通知调用者 specialkey 条目已被移除。
 		 */
 		if (key == specialkey)
 			specialkey_intact = false;
 
 		/*
-		 * Finally remove the entry.  This will remove from the LRU list too.
+		 * 最后移除该条目。这也会同时从 LRU 链表中将其移除。
 		 */
 		remove_cache_entry(mstate, entry);
 
 		evictions++;
 
-		/* Exit if we've freed enough memory */
+		/* 如果已释放足够内存则退出 */
 		if (mstate->mem_used <= mstate->mem_limit)
 			break;
 	}
 
-	mstate->stats.cache_evictions += evictions; /* Update Stats */
+	mstate->stats.cache_evictions += evictions; /* 更新统计信息 */
 
 	return specialkey_intact;
 }
 
 /*
  * cache_lookup
- *		Perform a lookup to see if we've already cached tuples based on the
- *		scan's current parameters.  If we find an existing entry we move it to
- *		the end of the LRU list, set *found to true then return it.  If we
- *		don't find an entry then we create a new one and add it to the end of
- *		the LRU list.  We also update cache memory accounting and remove older
- *		entries if we go over the memory budget.  If we managed to free enough
- *		memory we return the new entry, else we return NULL.
+ * 		执行查找，查看我们是否已根据扫描的当前参数缓存了元组。如果找到
+ * 		现有条目，则将其移至 LRU 链表末尾，将 *found 设为 true 并返回它。
+ * 		如果未找到条目，则创建一个新条目并将其添加到 LRU 链表末尾。我们
+ * 		还会更新缓存内存统计，并在超出内存预算时移除较旧的条目。如果设法
+ * 		释放了足够内存，则返回新条目；否则返回 NULL。
  *
- * Callers can assume we'll never return NULL when *found is true.
+ * 当 *found 为 true 时，调用者可以假定我们绝不会返回 NULL。
  */
 static MemoizeEntry *
 cache_lookup(MemoizeState *mstate, bool *found)
@@ -532,20 +511,19 @@ cache_lookup(MemoizeState *mstate, bool *found)
 	MemoizeEntry *entry;
 	MemoryContext oldcontext;
 
-	/* prepare the probe slot with the current scan parameters */
+	/* 用当前扫描参数准备探测槽 */
 	prepare_probe_slot(mstate, NULL);
 
 	/*
-	 * Add the new entry to the cache.  No need to pass a valid key since the
-	 * hash function uses mstate's probeslot, which we populated above.
+	 * 将新条目添加到缓存中。无需传入有效键，因为哈希函数使用我们上面填充
+	 * 的 mstate 的 probeslot。
 	 */
 	entry = memoize_insert(mstate->hashtable, NULL, found);
 
 	if (*found)
 	{
 		/*
-		 * Move existing entry to the tail of the LRU list to mark it as the
-		 * most recently used item.
+		 * 将现有条目移至 LRU 链表尾部，以将其标记为最近使用的项。
 		 */
 		dlist_move_tail(&mstate->lru_list, &entry->key->lru_node);
 
@@ -554,20 +532,19 @@ cache_lookup(MemoizeState *mstate, bool *found)
 
 	oldcontext = MemoryContextSwitchTo(mstate->tableContext);
 
-	/* Allocate a new key */
+	/* 分配新键 */
 	entry->key = key = palloc_object(MemoizeKey);
 	key->params = ExecCopySlotMinimalTuple(mstate->probeslot);
 
-	/* Update the total cache memory utilization */
+	/* 更新缓存总内存使用量 */
 	mstate->mem_used += EMPTY_ENTRY_MEMORY_BYTES(entry);
 
-	/* Initialize this entry */
+	/* 初始化此条目 */
 	entry->complete = false;
 	entry->tuplehead = NULL;
 
 	/*
-	 * Since this is the most recently used entry, push this entry onto the
-	 * end of the LRU list.
+	 * 由于这是最近使用的条目，将该条目推至 LRU 链表末尾。
 	 */
 	dlist_push_tail(&mstate->lru_list, &entry->key->lru_node);
 
@@ -576,37 +553,32 @@ cache_lookup(MemoizeState *mstate, bool *found)
 	MemoryContextSwitchTo(oldcontext);
 
 	/*
-	 * If we've gone over our memory budget, then we'll free up some space in
-	 * the cache.
+	 * 如果已超出内存预算，我们将在缓存中释放一些空间。
 	 */
 	if (mstate->mem_used > mstate->mem_limit)
 	{
 		/*
-		 * Try to free up some memory.  It's highly unlikely that we'll fail
-		 * to do so here since the entry we've just added is yet to contain
-		 * any tuples and we're able to remove any other entry to reduce the
-		 * memory consumption.
+		 * 尝试释放一些内存。在这里失败的可能性极小，因为我们刚添加的条目尚未
+		 * 包含任何元组，而我们可以移除任何其他条目以降低内存消耗。
 		 */
 		if (unlikely(!cache_reduce_memory(mstate, key)))
 			return NULL;
 
 		/*
-		 * The process of removing entries from the cache may have caused the
-		 * code in simplehash.h to shuffle elements to earlier buckets in the
-		 * hash table.  If it has, we'll need to find the entry again by
-		 * performing a lookup.  Fortunately, we can detect if this has
-		 * happened by seeing if the entry is still in use and that the key
-		 * pointer matches our expected key.
+		 * 从缓存中移除条目的过程可能导致 simplehash.h 中的代码将元素重排到
+		 * 哈希表中更靠前的桶中。如果发生了这种情况，我们将需要通过执行一次查找
+		 * 来重新找到该条目。幸运的是，我们可以通过检查条目是否仍在使用中且键
+		 * 指针是否匹配预期键来检测是否发生了这种情况。
 		 */
 		if (entry->status != memoize_SH_IN_USE || entry->key != key)
 		{
 			/*
-			 * We need to repopulate the probeslot as lookups performed during
-			 * the cache evictions above will have stored some other key.
+			 * 我们需要重新填充 probeslot，因为上面缓存驱逐期间执行的查找会存入
+			 * 其他键。
 			 */
 			prepare_probe_slot(mstate, key);
 
-			/* Re-find the newly added entry */
+			/* 重新查找新添加的条目 */
 			entry = memoize_lookup(mstate->hashtable, NULL);
 			Assert(entry != NULL);
 		}
@@ -617,10 +589,9 @@ cache_lookup(MemoizeState *mstate, bool *found)
 
 /*
  * cache_store_tuple
- *		Add the tuple stored in 'slot' to the mstate's current cache entry.
- *		The cache entry must have already been made with cache_lookup().
- *		mstate's last_tuple field must point to the tail of mstate->entry's
- *		list of tuples.
+ * 		将存储在 'slot' 中的元组添加到 mstate 的当前缓存条目中。该缓存
+ * 		条目必须已通过 cache_lookup() 创建。mstate 的 last_tuple 字段必须
+ * 		指向 mstate->entry 元组链表的尾部。
  */
 static bool
 cache_store_tuple(MemoizeState *mstate, TupleTableSlot *slot)
@@ -638,20 +609,19 @@ cache_store_tuple(MemoizeState *mstate, TupleTableSlot *slot)
 	tuple->mintuple = ExecCopySlotMinimalTuple(slot);
 	tuple->next = NULL;
 
-	/* Account for the memory we just consumed */
+	/* 计入我们刚消耗的内存 */
 	mstate->mem_used += CACHE_TUPLE_BYTES(tuple);
 
 	if (entry->tuplehead == NULL)
 	{
 		/*
-		 * This is the first tuple for this entry, so just point the list head
-		 * to it.
+		 * 这是此条目的第一个元组，因此直接让链表头指向它。
 		 */
 		entry->tuplehead = tuple;
 	}
 	else
 	{
-		/* push this tuple onto the tail of the list */
+		/* 将此元组推至链表尾部 */
 		mstate->last_tuple->next = tuple;
 	}
 
@@ -659,8 +629,7 @@ cache_store_tuple(MemoizeState *mstate, TupleTableSlot *slot)
 	MemoryContextSwitchTo(oldcontext);
 
 	/*
-	 * If we've gone over our memory budget then free up some space in the
-	 * cache.
+	 * 如果已超出内存预算，则在缓存中释放一些空间。
 	 */
 	if (mstate->mem_used > mstate->mem_limit)
 	{
@@ -670,22 +639,20 @@ cache_store_tuple(MemoizeState *mstate, TupleTableSlot *slot)
 			return false;
 
 		/*
-		 * The process of removing entries from the cache may have caused the
-		 * code in simplehash.h to shuffle elements to earlier buckets in the
-		 * hash table.  If it has, we'll need to find the entry again by
-		 * performing a lookup.  Fortunately, we can detect if this has
-		 * happened by seeing if the entry is still in use and that the key
-		 * pointer matches our expected key.
+		 * 从缓存中移除条目的过程可能导致 simplehash.h 中的代码将元素重排到
+		 * 哈希表中更靠前的桶中。如果发生了这种情况，我们将需要通过执行一次查找
+		 * 来重新找到该条目。幸运的是，我们可以通过检查条目是否仍在使用中且键
+		 * 指针是否匹配预期键来检测是否发生了这种情况。
 		 */
 		if (entry->status != memoize_SH_IN_USE || entry->key != key)
 		{
 			/*
-			 * We need to repopulate the probeslot as lookups performed during
-			 * the cache evictions above will have stored some other key.
+			 * 我们需要重新填充 probeslot，因为上面缓存驱逐期间执行的查找会存入
+			 * 其他键。
 			 */
 			prepare_probe_slot(mstate, key);
 
-			/* Re-find the entry */
+			/* 重新查找该条目 */
 			mstate->entry = entry = memoize_lookup(mstate->hashtable, NULL);
 			Assert(entry != NULL);
 		}
@@ -705,8 +672,8 @@ ExecMemoize(PlanState *pstate)
 	CHECK_FOR_INTERRUPTS();
 
 	/*
-	 * Reset per-tuple memory context to free any expression evaluation
-	 * storage allocated in the previous tuple cycle.
+	 * 重置每元组内存上下文，以释放在上一个元组周期中分配的所有表达式求值
+	 * 存储空间。
 	 */
 	ResetExprContext(econtext);
 
@@ -720,39 +687,34 @@ ExecMemoize(PlanState *pstate)
 
 				Assert(node->entry == NULL);
 
-				/* first call? we'll need a hash table. */
+				/* 首次调用？我们需要一个哈希表。 */
 				if (unlikely(node->hashtable == NULL))
 					build_hash_table(node, ((Memoize *) pstate->plan)->est_entries);
 
 				/*
-				 * We're only ever in this state for the first call of the
-				 * scan.  Here we have a look to see if we've already seen the
-				 * current parameters before and if we have already cached a
-				 * complete set of records that the outer plan will return for
-				 * these parameters.
+				 * 我们只在扫描的第一次调用时处于此状态。这里我们检查以前是否见过当前
+				 * 参数，以及是否已为这些参数缓存了外层计划将返回的完整记录集合。
 				 *
-				 * When we find a valid cache entry, we'll return the first
-				 * tuple from it. If not found, we'll create a cache entry and
-				 * then try to fetch a tuple from the outer scan.  If we find
-				 * one there, we'll try to cache it.
+				 * 当找到有效的缓存条目时，我们将返回其中的第一个元组。如果未找到，我们
+				 * 将创建一个缓存条目，然后尝试从外层扫描获取一个元组。如果在那里找到
+				 * 一个元组，我们将尝试缓存它。
 				 */
 
-				/* see if we've got anything cached for the current parameters */
+				/* 查看当前参数是否有任何已缓存内容 */
 				entry = cache_lookup(node, &found);
 
 				if (found && entry->complete)
 				{
-					node->stats.cache_hits += 1;	/* stats update */
+					node->stats.cache_hits += 1;	/* 更新统计信息 */
 
 					/*
-					 * Set last_tuple and entry so that the state
-					 * MEMO_CACHE_FETCH_NEXT_TUPLE can easily find the next
-					 * tuple for these parameters.
+					 * 设置 last_tuple 和 entry，以便 MEMO_CACHE_FETCH_NEXT_TUPLE 状态能轻松
+					 * 找到这些参数的下一个元组。
 					 */
 					node->last_tuple = entry->tuplehead;
 					node->entry = entry;
 
-					/* Fetch the first cached tuple, if there is one */
+					/* 获取第一个已缓存元组（如果有） */
 					if (entry->tuplehead)
 					{
 						node->mstatus = MEMO_CACHE_FETCH_NEXT_TUPLE;
@@ -764,38 +726,33 @@ ExecMemoize(PlanState *pstate)
 						return slot;
 					}
 
-					/* The cache entry is void of any tuples. */
+					/* 该缓存条目没有任何元组。 */
 					node->mstatus = MEMO_END_OF_SCAN;
 					return NULL;
 				}
 
-				/* Handle cache miss */
-				node->stats.cache_misses += 1;	/* stats update */
+				/* 处理缓存未命中 */
+				node->stats.cache_misses += 1;	/* 更新统计信息 */
 
 				if (found)
 				{
 					/*
-					 * A cache entry was found, but the scan for that entry
-					 * did not run to completion.  We'll just remove all
-					 * tuples and start again.  It might be tempting to
-					 * continue where we left off, but there's no guarantee
-					 * the outer node will produce the tuples in the same
-					 * order as it did last time.
+					 * 找到了一个缓存条目，但该条目的扫描并未运行完成。我们将直接移除所有
+					 * 元组并重新开始。从上次停下的地方继续或许很诱人，但无法保证外层节点
+					 * 会按与上次相同的顺序产生元组。
 					 */
 					entry_purge_tuples(node, entry);
 				}
 
-				/* Scan the outer node for a tuple to cache */
+				/* 扫描外层节点以获取要缓存的元组 */
 				outerNode = outerPlanState(node);
 				outerslot = ExecProcNode(outerNode);
 				if (TupIsNull(outerslot))
 				{
 					/*
-					 * cache_lookup may have returned NULL due to failure to
-					 * free enough cache space, so ensure we don't do anything
-					 * here that assumes it worked. There's no need to go into
-					 * bypass mode here as we're setting mstatus to end of
-					 * scan.
+					 * cache_lookup 可能因无法释放足够的缓存空间而返回 NULL，因此请确保这里
+					 * 不要做任何假定它成功的操作。无需在此进入旁路模式，因为我们将把
+					 * mstatus 设为扫描结束。
 					 */
 					if (likely(entry))
 						entry->complete = true;
@@ -807,28 +764,24 @@ ExecMemoize(PlanState *pstate)
 				node->entry = entry;
 
 				/*
-				 * If we failed to create the entry or failed to store the
-				 * tuple in the entry, then go into bypass mode.
+				 * 如果创建条目失败或将元组存入条目失败，则进入旁路模式。
 				 */
 				if (unlikely(entry == NULL ||
 							 !cache_store_tuple(node, outerslot)))
 				{
-					node->stats.cache_overflows += 1;	/* stats update */
+					node->stats.cache_overflows += 1;	/* 更新统计信息 */
 
 					node->mstatus = MEMO_CACHE_BYPASS_MODE;
 
 					/*
-					 * No need to clear out last_tuple as we'll stay in bypass
-					 * mode until the end of the scan.
+					 * 无需清除 last_tuple，因为我们将一直保持在旁路模式直到扫描结束。
 					 */
 				}
 				else
 				{
 					/*
-					 * If we only expect a single row from this scan then we
-					 * can mark that we're not expecting more.  This allows
-					 * cache lookups to work even when the scan has not been
-					 * executed to completion.
+					 * 如果此扫描预期只返回单行，我们就可以标记不再预期更多行。这使得即便
+					 * 扫描尚未执行完毕，缓存查找也能正常工作。
 					 */
 					entry->complete = node->singlerow;
 					node->mstatus = MEMO_FILLING_CACHE;
@@ -841,14 +794,14 @@ ExecMemoize(PlanState *pstate)
 
 		case MEMO_CACHE_FETCH_NEXT_TUPLE:
 			{
-				/* We shouldn't be in this state if these are not set */
+				/* 如果未设置这些字段，我们不应处于此状态 */
 				Assert(node->entry != NULL);
 				Assert(node->last_tuple != NULL);
 
-				/* Skip to the next tuple to output */
+				/* 跳到下一个要输出的元组 */
 				node->last_tuple = node->last_tuple->next;
 
-				/* No more tuples in the cache */
+				/* 缓存中没有更多元组 */
 				if (node->last_tuple == NULL)
 				{
 					node->mstatus = MEMO_END_OF_SCAN;
@@ -867,43 +820,41 @@ ExecMemoize(PlanState *pstate)
 				TupleTableSlot *outerslot;
 				MemoizeEntry *entry = node->entry;
 
-				/* entry should already have been set by MEMO_CACHE_LOOKUP */
+				/* entry 应已由 MEMO_CACHE_LOOKUP 设置 */
 				Assert(entry != NULL);
 
 				/*
-				 * When in the MEMO_FILLING_CACHE state, we've just had a
-				 * cache miss and are populating the cache with the current
-				 * scan tuples.
+				 * 处于 MEMO_FILLING_CACHE 状态时，我们刚发生一次缓存未命中，并正在用
+				 * 当前扫描元组填充缓存。
 				 */
 				outerNode = outerPlanState(node);
 				outerslot = ExecProcNode(outerNode);
 				if (TupIsNull(outerslot))
 				{
-					/* No more tuples.  Mark it as complete */
+					/* 没有更多元组。将其标记为完成 */
 					entry->complete = true;
 					node->mstatus = MEMO_END_OF_SCAN;
 					return NULL;
 				}
 
 				/*
-				 * Validate if the planner properly set the singlerow flag. It
-				 * should only set that if each cache entry can, at most,
-				 * return 1 row.
+				 * 验证规划器是否正确设置了 singlerow 标志。它仅应在每个缓存条目最多
+				 * 返回 1 行时才设置该标志。
 				 */
 				if (unlikely(entry->complete))
 					elog(ERROR, "cache entry already complete");
 
-				/* Record the tuple in the current cache entry */
+				/* 将元组记录到当前缓存条目中 */
 				if (unlikely(!cache_store_tuple(node, outerslot)))
 				{
-					/* Couldn't store it?  Handle overflow */
-					node->stats.cache_overflows += 1;	/* stats update */
+					/* 无法存储？处理溢出 */
+					node->stats.cache_overflows += 1;	/* 更新统计信息 */
 
 					node->mstatus = MEMO_CACHE_BYPASS_MODE;
 
 					/*
-					 * No need to clear out entry or last_tuple as we'll stay
-					 * in bypass mode until the end of the scan.
+					 * 无需清除 entry 或 last_tuple，因为我们将一直保持在旁路模式直到扫描
+					 * 结束。
 					 */
 				}
 
@@ -917,9 +868,8 @@ ExecMemoize(PlanState *pstate)
 				TupleTableSlot *outerslot;
 
 				/*
-				 * When in bypass mode we just continue to read tuples without
-				 * caching.  We need to wait until the next rescan before we
-				 * can come out of this mode.
+				 * 处于旁路模式时，我们只是继续读取元组而不缓存。需要等到下一次重新扫描
+				 * 才能退出此模式。
 				 */
 				outerNode = outerPlanState(node);
 				outerslot = ExecProcNode(outerNode);
@@ -937,8 +887,7 @@ ExecMemoize(PlanState *pstate)
 		case MEMO_END_OF_SCAN:
 
 			/*
-			 * We've already returned NULL for this scan, but just in case
-			 * something calls us again by mistake.
+			 * 对于本次扫描我们已经返回了 NULL，以防有代码误再次调用我们。
 			 */
 			return NULL;
 
@@ -958,7 +907,7 @@ ExecInitMemoize(Memoize *node, EState *estate, int eflags)
 	int			nkeys;
 	Oid		   *eqfuncoids;
 
-	/* check for unsupported flags */
+	/* 检查不支持的标志 */
 	Assert(!(eflags & (EXEC_FLAG_BACKWARD | EXEC_FLAG_MARK)));
 
 	mstate->ss.ps.plan = (Plan *) node;
@@ -966,9 +915,9 @@ ExecInitMemoize(Memoize *node, EState *estate, int eflags)
 	mstate->ss.ps.ExecProcNode = ExecMemoize;
 
 	/*
-	 * Miscellaneous initialization
+	 * 其他初始化
 	 *
-	 * create expression context for node
+	 * 为节点创建表达式上下文
 	 */
 	ExecAssignExprContext(estate, &mstate->ss.ps);
 
@@ -976,21 +925,19 @@ ExecInitMemoize(Memoize *node, EState *estate, int eflags)
 	outerPlanState(mstate) = ExecInitNode(outerNode, estate, eflags);
 
 	/*
-	 * Initialize return slot and type. No need to initialize projection info
-	 * because this node doesn't do projections.
+	 * 初始化返回槽和类型。无需初始化投影信息，因为此节点不执行投影。
 	 */
 	ExecInitResultTupleSlotTL(&mstate->ss.ps, &TTSOpsMinimalTuple);
 	mstate->ss.ps.ps_ProjInfo = NULL;
 
 	/*
-	 * Initialize scan slot and type.
+	 * 初始化扫描槽和类型。
 	 */
 	ExecCreateScanSlotFromOuterPlan(estate, &mstate->ss, &TTSOpsMinimalTuple);
 
 	/*
-	 * Set the state machine to lookup the cache.  We won't find anything
-	 * until we cache something, but this saves a special case to create the
-	 * first entry.
+	 * 将状态机设置为查找缓存。在缓存某些内容之前我们不会找到任何东西，但这
+	 * 省去了创建第一个条目的特殊情况。
 	 */
 	mstate->mstatus = MEMO_CACHE_LOOKUP;
 
@@ -1002,8 +949,7 @@ ExecInitMemoize(Memoize *node, EState *estate, int eflags)
 												 &TTSOpsVirtual);
 
 	mstate->param_exprs = (ExprState **) palloc(nkeys * sizeof(ExprState *));
-	mstate->collations = node->collations;	/* Just point directly to the plan
-											 * data */
+	mstate->collations = node->collations;	/* 直接指向计划数据 */
 	mstate->hashfunctions = (FmgrInfo *) palloc(nkeys * sizeof(FmgrInfo));
 
 	eqfuncoids = palloc(nkeys * sizeof(Oid));
@@ -1036,10 +982,10 @@ ExecInitMemoize(Memoize *node, EState *estate, int eflags)
 	pfree(eqfuncoids);
 	mstate->mem_used = 0;
 
-	/* Limit the total memory consumed by the cache to this */
+	/* 将缓存消耗的总内存限制为此值 */
 	mstate->mem_limit = get_hash_memory_limit();
 
-	/* A memory context dedicated for the cache */
+	/* 专用于缓存的内存上下文 */
 	mstate->tableContext = AllocSetContextCreate(CurrentMemoryContext,
 												 "MemoizeHashTable",
 												 ALLOCSET_DEFAULT_SIZES);
@@ -1049,28 +995,24 @@ ExecInitMemoize(Memoize *node, EState *estate, int eflags)
 	mstate->entry = NULL;
 
 	/*
-	 * Mark if we can assume the cache entry is completed after we get the
-	 * first record for it.  Some callers might not call us again after
-	 * getting the first match. e.g. A join operator performing a unique join
-	 * is able to skip to the next outer tuple after getting the first
-	 * matching inner tuple.  In this case, the cache entry is complete after
-	 * getting the first tuple.  This allows us to mark it as so.
+	 * 标记我们是否可以在获取第一条记录后就假定缓存条目已完成。某些调用者在
+	 * 获取第一个匹配项后可能不会再次调用我们。例如，执行唯一连接的连接算子
+	 * 在获取第一个匹配的内层元组后即可跳到下一个外层元组。在这种情况下，
+	 * 缓存条目在获取第一个元组后就完成了。这使我们能够将其标记为已完成。
 	 */
 	mstate->singlerow = node->singlerow;
 	mstate->keyparamids = node->keyparamids;
 
 	/*
-	 * Record if the cache keys should be compared bit by bit, or logically
-	 * using the type's hash equality operator
+	 * 记录缓存键是应该逐位比较，还是使用类型的哈希相等操作符进行逻辑比较
 	 */
 	mstate->binary_mode = node->binary_mode;
 
-	/* Zero the statistics counters */
+	/* 将统计计数器清零 */
 	memset(&mstate->stats, 0, sizeof(MemoizeInstrumentation));
 
 	/*
-	 * Because it may require a large allocation, we delay building of the
-	 * hash table until executor run.
+	 * 由于可能需要大额分配，我们将哈希表的构建推迟到执行器运行时。
 	 */
 	mstate->hashtable = NULL;
 
@@ -1081,7 +1023,7 @@ void
 ExecEndMemoize(MemoizeState *node)
 {
 #ifdef USE_ASSERT_CHECKING
-	/* Validate the memory accounting code is correct in assert builds. */
+	/* 在启用断言的构建中验证内存统计代码是否正确。 */
 	if (node->hashtable != NULL)
 	{
 		int			count;
@@ -1111,15 +1053,14 @@ ExecEndMemoize(MemoizeState *node)
 #endif
 
 	/*
-	 * When ending a parallel worker, copy the statistics gathered by the
-	 * worker back into shared memory so that it can be picked up by the main
-	 * process to report in EXPLAIN ANALYZE.
+	 * 结束并行工作进程时，将该工作进程收集的统计信息拷贝回共享内存，以便
+	 * 主进程提取并在 EXPLAIN ANALYZE 中报告。
 	 */
 	if (node->shared_info != NULL && IsParallelWorker())
 	{
 		MemoizeInstrumentation *si;
 
-		/* Make mem_peak available for EXPLAIN */
+		/* 使 mem_peak 可供 EXPLAIN 使用 */
 		if (node->stats.mem_peak == 0)
 			node->stats.mem_peak = node->mem_used;
 
@@ -1128,11 +1069,11 @@ ExecEndMemoize(MemoizeState *node)
 		memcpy(si, &node->stats, sizeof(MemoizeInstrumentation));
 	}
 
-	/* Remove the cache context */
+	/* 移除缓存上下文 */
 	MemoryContextDelete(node->tableContext);
 
 	/*
-	 * shut down the subplan
+	 * 关闭子计划
 	 */
 	ExecEndNode(outerPlanState(node));
 }
@@ -1142,23 +1083,22 @@ ExecReScanMemoize(MemoizeState *node)
 {
 	PlanState  *outerPlan = outerPlanState(node);
 
-	/* Mark that we must lookup the cache for a new set of parameters */
+	/* 标记我们必须为新的一组参数查找缓存 */
 	node->mstatus = MEMO_CACHE_LOOKUP;
 
-	/* nullify pointers used for the last scan */
+	/* 将上次扫描使用的指针置为 NULL */
 	node->entry = NULL;
 	node->last_tuple = NULL;
 
 	/*
-	 * if chgParam of subnode is not null then plan will be re-scanned by
-	 * first ExecProcNode.
+	 * 如果子节点的 chgParam 非 NULL，那么该计划将在首次 ExecProcNode 时被
+	 * 重新扫描。
 	 */
 	if (outerPlan->chgParam == NULL)
 		ExecReScan(outerPlan);
 
 	/*
-	 * Purge the entire cache if a parameter changed that is not part of the
-	 * cache key.
+	 * 如果发生变更的参数不属于缓存键的一部分，则清除整个缓存。
 	 */
 	if (bms_nonempty_difference(outerPlan->chgParam, node->keyparamids))
 		cache_purge_all(node);
@@ -1166,8 +1106,7 @@ ExecReScanMemoize(MemoizeState *node)
 
 /*
  * ExecEstimateCacheEntryOverheadBytes
- *		For use in the query planner to help it estimate the amount of memory
- *		required to store a single entry in the cache.
+ * 		供查询规划器使用，以帮助其估算在缓存中存储单个条目所需的内存量。
  */
 double
 ExecEstimateCacheEntryOverheadBytes(double ntuples)
@@ -1177,14 +1116,14 @@ ExecEstimateCacheEntryOverheadBytes(double ntuples)
 }
 
 /* ----------------------------------------------------------------
- *						Parallel Query Support
+ * 						并行查询支持
  * ----------------------------------------------------------------
  */
 
  /* ----------------------------------------------------------------
-  *		ExecMemoizeEstimate
+  * 		ExecMemoizeEstimate
   *
-  *		Estimate space required to propagate memoize statistics.
+  * 		估算传播 memoize 统计信息所需的空间。
   * ----------------------------------------------------------------
   */
 void
@@ -1192,7 +1131,7 @@ ExecMemoizeEstimate(MemoizeState *node, ParallelContext *pcxt)
 {
 	Size		size;
 
-	/* don't need this if not instrumenting or no workers */
+	/* 如果没有插桩或没有工作进程，则不需要此项 */
 	if (!node->ss.ps.instrument || pcxt->nworkers == 0)
 		return;
 
@@ -1203,9 +1142,9 @@ ExecMemoizeEstimate(MemoizeState *node, ParallelContext *pcxt)
 }
 
 /* ----------------------------------------------------------------
- *		ExecMemoizeInitializeDSM
+ * 		ExecMemoizeInitializeDSM
  *
- *		Initialize DSM space for memoize statistics.
+ * 		为 memoize 统计信息初始化 DSM 空间。
  * ----------------------------------------------------------------
  */
 void
@@ -1213,14 +1152,14 @@ ExecMemoizeInitializeDSM(MemoizeState *node, ParallelContext *pcxt)
 {
 	Size		size;
 
-	/* don't need this if not instrumenting or no workers */
+	/* 如果没有插桩或没有工作进程，则不需要此项 */
 	if (!node->ss.ps.instrument || pcxt->nworkers == 0)
 		return;
 
 	size = offsetof(SharedMemoizeInfo, sinstrument)
 		+ pcxt->nworkers * sizeof(MemoizeInstrumentation);
 	node->shared_info = shm_toc_allocate(pcxt->toc, size);
-	/* ensure any unfilled slots will contain zeroes */
+	/* 确保所有未填充的槽都包含零值 */
 	memset(node->shared_info, 0, size);
 	node->shared_info->num_workers = pcxt->nworkers;
 	shm_toc_insert(pcxt->toc, node->ss.ps.plan->plan_node_id,
@@ -1228,9 +1167,9 @@ ExecMemoizeInitializeDSM(MemoizeState *node, ParallelContext *pcxt)
 }
 
 /* ----------------------------------------------------------------
- *		ExecMemoizeInitializeWorker
+ * 		ExecMemoizeInitializeWorker
  *
- *		Attach worker to DSM space for memoize statistics.
+ * 		将工作进程附着到 memoize 统计信息的 DSM 空间。
  * ----------------------------------------------------------------
  */
 void
@@ -1241,9 +1180,9 @@ ExecMemoizeInitializeWorker(MemoizeState *node, ParallelWorkerContext *pwcxt)
 }
 
 /* ----------------------------------------------------------------
- *		ExecMemoizeRetrieveInstrumentation
+ * 		ExecMemoizeRetrieveInstrumentation
  *
- *		Transfer memoize statistics from DSM to private memory.
+ * 		将 memoize 统计信息从 DSM 传输到私有内存。
  * ----------------------------------------------------------------
  */
 void

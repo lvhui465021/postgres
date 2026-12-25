@@ -1,31 +1,25 @@
 /*-------------------------------------------------------------------------
  *
  * tidpath.c
- *	  Routines to determine which TID conditions are usable for scanning
- *	  a given relation, and create TidPaths and TidRangePaths accordingly.
+ * 	  用于确定哪些 TID 条件可用于扫描给定关系，并据此创建 TidPath 和
+ * 	  TidRangePath 的例程。
  *
- * For TidPaths, we look for WHERE conditions of the form
- * "CTID = pseudoconstant", which can be implemented by just fetching
- * the tuple directly via heap_fetch().  We can also handle OR'd conditions
- * such as (CTID = const1) OR (CTID = const2), as well as ScalarArrayOpExpr
- * conditions of the form CTID = ANY(pseudoconstant_array).  In particular
- * this allows
- *		WHERE ctid IN (tid1, tid2, ...)
+ * 对于 TidPath，我们查找形如 "CTID = pseudoconstant" 的 WHERE 条件，它们可以
+ * 直接通过 heap_fetch() 获取元组来实现。我们还可以处理 OR 组合的条件，例如
+ * (CTID = const1) OR (CTID = const2)，以及形如 CTID = ANY(pseudoconstant_array)
+ * 的 ScalarArrayOpExpr 条件。特别是这允许
+ * 		WHERE ctid IN (tid1, tid2, ...)
  *
- * As with indexscans, our definition of "pseudoconstant" is pretty liberal:
- * we allow anything that doesn't involve a volatile function or a Var of
- * the relation under consideration.  Vars belonging to other relations of
- * the query are allowed, giving rise to parameterized TID scans.
+ * 与索引扫描一样，我们对 "pseudoconstant" 的定义相当宽松：我们允许任何不涉及
+ * 易变函数或当前所考虑关系的 Var 的表达式。属于查询中其他关系的 Var 是允许的，
+ * 从而产生参数化 TID 扫描。
  *
- * We also support "WHERE CURRENT OF cursor" conditions (CurrentOfExpr),
- * which amount to "CTID = run-time-determined-TID".  These could in
- * theory be translated to a simple comparison of CTID to the result of
- * a function, but in practice it works better to keep the special node
- * representation all the way through to execution.
+ * 我们还支持 "WHERE CURRENT OF cursor" 条件（CurrentOfExpr），它等价于
+ * "CTID = 运行时确定的 TID"。理论上这些条件可以翻译为将 CTID 与函数结果进行
+ * 简单比较，但实践中一路保留这种特殊节点表示直至执行阶段效果更好。
  *
- * Additionally, TidRangePaths may be created for conditions of the form
- * "CTID relop pseudoconstant", where relop is one of >,>=,<,<=, and
- * AND-clauses composed of such conditions.
+ * 此外，还可以为形如 "CTID relop pseudoconstant"（其中 relop 是 >、>=、<、<=
+ * 之一）以及由此类条件构成的 AND 子句创建 TidRangePath。
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -50,12 +44,12 @@
 
 
 /*
- * Does this Var represent the CTID column of the specified baserel?
+ * 该 Var 是否表示指定基关系的 CTID 列？
  */
 static inline bool
 IsCTIDVar(Var *var, RelOptInfo *rel)
 {
-	/* The vartype check is strictly paranoia */
+	/* 检查 vartype 纯粹是为了保险 */
 	if (var->varattno == SelfItemPointerAttributeNumber &&
 		var->vartype == TIDOID &&
 		var->varno == rel->relid &&
@@ -66,12 +60,12 @@ IsCTIDVar(Var *var, RelOptInfo *rel)
 }
 
 /*
- * Check to see if a RestrictInfo is of the form
- *		CTID OP pseudoconstant
- * or
- *		pseudoconstant OP CTID
- * where OP is a binary operation, the CTID Var belongs to relation "rel",
- * and nothing on the other side of the clause does.
+ * 检查 RestrictInfo 是否形如
+ * 		CTID OP pseudoconstant
+ * 或
+ * 		pseudoconstant OP CTID
+ * 其中 OP 是二元操作，CTID Var 属于关系 "rel"，且子句另一侧没有任何内容属于
+ * "rel"。
  */
 static bool
 IsBinaryTidClause(RestrictInfo *rinfo, RelOptInfo *rel)
@@ -82,18 +76,18 @@ IsBinaryTidClause(RestrictInfo *rinfo, RelOptInfo *rel)
 			   *other;
 	Relids		other_relids;
 
-	/* Must be an OpExpr */
+	/* 必须是 OpExpr */
 	if (!is_opclause(rinfo->clause))
 		return false;
 	node = (OpExpr *) rinfo->clause;
 
-	/* OpExpr must have two arguments */
+	/* OpExpr 必须有两个参数 */
 	if (list_length(node->args) != 2)
 		return false;
 	arg1 = linitial(node->args);
 	arg2 = lsecond(node->args);
 
-	/* Look for CTID as either argument */
+	/* 在任一参数中查找 CTID */
 	other = NULL;
 	other_relids = NULL;
 	if (arg1 && IsA(arg1, Var) &&
@@ -111,7 +105,7 @@ IsBinaryTidClause(RestrictInfo *rinfo, RelOptInfo *rel)
 	if (!other)
 		return false;
 
-	/* The other argument must be a pseudoconstant */
+	/* 另一个参数必须是伪常量 */
 	if (bms_is_member(rel->relid, other_relids) ||
 		contain_volatile_functions(other))
 		return false;
@@ -120,12 +114,11 @@ IsBinaryTidClause(RestrictInfo *rinfo, RelOptInfo *rel)
 }
 
 /*
- * Check to see if a RestrictInfo is of the form
- *		CTID = pseudoconstant
- * or
- *		pseudoconstant = CTID
- * where the CTID Var belongs to relation "rel", and nothing on the
- * other side of the clause does.
+ * 检查 RestrictInfo 是否形如
+ * 		CTID = pseudoconstant
+ * 或
+ * 		pseudoconstant = CTID
+ * 其中 CTID Var 属于关系 "rel"，且子句另一侧没有任何内容属于 "rel"。
  */
 static bool
 IsTidEqualClause(RestrictInfo *rinfo, RelOptInfo *rel)
@@ -140,12 +133,12 @@ IsTidEqualClause(RestrictInfo *rinfo, RelOptInfo *rel)
 }
 
 /*
- * Check to see if a RestrictInfo is of the form
- *		CTID OP pseudoconstant
- * or
- *		pseudoconstant OP CTID
- * where OP is a range operator such as <, <=, >, or >=, the CTID Var belongs
- * to relation "rel", and nothing on the other side of the clause does.
+ * 检查 RestrictInfo 是否形如
+ * 		CTID OP pseudoconstant
+ * 或
+ * 		pseudoconstant OP CTID
+ * 其中 OP 是范围操作符（如 <、<=、> 或 >=），CTID Var 属于关系 "rel"，且子句
+ * 另一侧没有任何内容属于 "rel"。
  */
 static bool
 IsTidRangeClause(RestrictInfo *rinfo, RelOptInfo *rel)
@@ -164,10 +157,9 @@ IsTidRangeClause(RestrictInfo *rinfo, RelOptInfo *rel)
 }
 
 /*
- * Check to see if a RestrictInfo is of the form
- *		CTID = ANY (pseudoconstant_array)
- * where the CTID Var belongs to relation "rel", and nothing on the
- * other side of the clause does.
+ * 检查 RestrictInfo 是否形如
+ * 		CTID = ANY (pseudoconstant_array)
+ * 其中 CTID Var 属于关系 "rel"，且子句另一侧没有任何内容属于 "rel"。
  */
 static bool
 IsTidEqualAnyClause(PlannerInfo *root, RestrictInfo *rinfo, RelOptInfo *rel)
@@ -176,12 +168,12 @@ IsTidEqualAnyClause(PlannerInfo *root, RestrictInfo *rinfo, RelOptInfo *rel)
 	Node	   *arg1,
 			   *arg2;
 
-	/* Must be a ScalarArrayOpExpr */
+	/* 必须是 ScalarArrayOpExpr */
 	if (!(rinfo->clause && IsA(rinfo->clause, ScalarArrayOpExpr)))
 		return false;
 	node = (ScalarArrayOpExpr *) rinfo->clause;
 
-	/* Operator must be tideq */
+	/* 操作符必须是 tideq */
 	if (node->opno != TIDEqualOperator)
 		return false;
 	if (!node->useOr)
@@ -190,11 +182,11 @@ IsTidEqualAnyClause(PlannerInfo *root, RestrictInfo *rinfo, RelOptInfo *rel)
 	arg1 = linitial(node->args);
 	arg2 = lsecond(node->args);
 
-	/* CTID must be first argument */
+	/* CTID 必须是第一个参数 */
 	if (arg1 && IsA(arg1, Var) &&
 		IsCTIDVar((Var *) arg1, rel))
 	{
-		/* The other argument must be a pseudoconstant */
+		/* 另一个参数必须是伪常量 */
 		if (bms_is_member(rel->relid, pull_varnos(root, arg2)) ||
 			contain_volatile_functions(arg2))
 			return false;
@@ -206,19 +198,19 @@ IsTidEqualAnyClause(PlannerInfo *root, RestrictInfo *rinfo, RelOptInfo *rel)
 }
 
 /*
- * Check to see if a RestrictInfo is a CurrentOfExpr referencing "rel".
+ * 检查 RestrictInfo 是否为引用 "rel" 的 CurrentOfExpr。
  */
 static bool
 IsCurrentOfClause(RestrictInfo *rinfo, RelOptInfo *rel)
 {
 	CurrentOfExpr *node;
 
-	/* Must be a CurrentOfExpr */
+	/* 必须是 CurrentOfExpr */
 	if (!(rinfo->clause && IsA(rinfo->clause, CurrentOfExpr)))
 		return false;
 	node = (CurrentOfExpr *) rinfo->clause;
 
-	/* If it references this rel, we're good */
+	/* 如果它引用此关系，就可以使用 */
 	if (node->cvarno == rel->relid)
 		return true;
 
@@ -226,30 +218,27 @@ IsCurrentOfClause(RestrictInfo *rinfo, RelOptInfo *rel)
 }
 
 /*
- * Is the RestrictInfo usable as a CTID qual for the specified rel?
+ * 该 RestrictInfo 是否可用作指定关系的 CTID 过滤条件？
  *
- * This function considers only base cases; AND/OR combination is handled
- * below.
+ * 此函数仅考虑基本情况；AND/OR 组合在下文处理。
  */
 static bool
 RestrictInfoIsTidQual(PlannerInfo *root, RestrictInfo *rinfo, RelOptInfo *rel)
 {
 	/*
-	 * We may ignore pseudoconstant clauses (they can't contain Vars, so could
-	 * not match anyway).
+	 * 我们可以忽略伪常量子句（它们不能包含 Var，因此无论如何都无法匹配）。
 	 */
 	if (rinfo->pseudoconstant)
 		return false;
 
 	/*
-	 * If clause must wait till after some lower-security-level restriction
-	 * clause, reject it.
+	 * 如果子句必须等到某个较低安全级别的约束子句之后才能执行，则拒绝它。
 	 */
 	if (!restriction_is_securely_promotable(rinfo, rel))
 		return false;
 
 	/*
-	 * Check all base cases.
+	 * 检查所有基本情况。
 	 */
 	if (IsTidEqualClause(rinfo, rel) ||
 		IsTidEqualAnyClause(root, rinfo, rel) ||
@@ -260,29 +249,24 @@ RestrictInfoIsTidQual(PlannerInfo *root, RestrictInfo *rinfo, RelOptInfo *rel)
 }
 
 /*
- * Extract a set of CTID conditions from implicit-AND List of RestrictInfos
+ * 从隐式 AND 的 RestrictInfo 列表中提取一组 CTID 条件
  *
- * Returns a List of CTID qual RestrictInfos for the specified rel (with
- * implicit OR semantics across the list), or NIL if there are no usable
- * equality conditions.
+ * 返回指定关系的 CTID 过滤条件 RestrictInfo 列表（列表内为隐式 OR 语义）；如果
+ * 没有可用的等值条件，则返回 NIL。
  *
- * This function is mainly concerned with handling AND/OR recursion.
- * However, we do have a special rule to enforce: if there is a CurrentOfExpr
- * qual, we *must* return that and only that, else the executor may fail.
- * Ordinarily a CurrentOfExpr would be all alone anyway because of grammar
- * restrictions, but it is possible for RLS quals to appear AND'ed with it.
- * It's even possible (if fairly useless) for the RLS quals to be CTID quals.
- * So we must scan the whole rlist to see if there's a CurrentOfExpr.  Since
- * we have to do that, we also apply some very-trivial preference rules about
- * which of the other possibilities should be chosen, in the unlikely event
- * that there's more than one choice.
+ * 此函数主要负责处理 AND/OR 递归。不过，我们确实需要强制执行一条特殊规则：如果
+ * 存在 CurrentOfExpr 过滤条件，我们 *必须* 返回它且仅返回它，否则执行器可能会
+ * 失败。通常由于语法限制 CurrentOfExpr 本来就是单独存在的，但 RLS 过滤条件可能
+ * 与它进行 AND 组合。甚至 RLS 过滤条件本身也可能是 CTID 过滤条件（尽管相当没用）。
+ * 因此我们必须扫描整个 rlist 以查看是否存在 CurrentOfExpr。既然必须这样做，在存在
+ * 多个选择的不太可能的情况下，我们也应用一些非常简单的偏好规则来选择其他可能项。
  */
 static List *
 TidQualFromRestrictInfoList(PlannerInfo *root, List *rlist, RelOptInfo *rel,
 							bool *isCurrentOf)
 {
-	RestrictInfo *tidclause = NULL; /* best simple CTID qual so far */
-	List	   *orlist = NIL;	/* best OR'ed CTID qual so far */
+	RestrictInfo *tidclause = NULL; /* 迄今为止最好的简单 CTID 过滤条件 */
+	List	   *orlist = NIL;	/* 迄今为止最好的 OR 组合 CTID 过滤条件 */
 	ListCell   *l;
 
 	*isCurrentOf = false;
@@ -297,21 +281,20 @@ TidQualFromRestrictInfoList(PlannerInfo *root, List *rlist, RelOptInfo *rel,
 			ListCell   *j;
 
 			/*
-			 * We must be able to extract a CTID condition from every
-			 * sub-clause of an OR, or we can't use it.
+			 * 我们必须能够从 OR 的每个子句中都提取出 CTID 条件，否则就无法使用它。
 			 */
 			foreach(j, ((BoolExpr *) rinfo->orclause)->args)
 			{
 				Node	   *orarg = (Node *) lfirst(j);
 				List	   *sublist;
 
-				/* OR arguments should be ANDs or sub-RestrictInfos */
+				/* OR 参数应当是 AND 或子 RestrictInfo */
 				if (is_andclause(orarg))
 				{
 					List	   *andargs = ((BoolExpr *) orarg)->args;
 					bool		sublistIsCurrentOf;
 
-					/* Recurse in case there are sub-ORs */
+					/* 递归以防存在子 OR */
 					sublist = TidQualFromRestrictInfoList(root, andargs, rel,
 														  &sublistIsCurrentOf);
 					if (sublistIsCurrentOf)
@@ -329,17 +312,16 @@ TidQualFromRestrictInfoList(PlannerInfo *root, List *rlist, RelOptInfo *rel,
 				}
 
 				/*
-				 * If nothing found in this arm, we can't do anything with
-				 * this OR clause.
+				 * 如果此分支中未找到任何内容，我们就无法处理这个 OR 子句。
 				 */
 				if (sublist == NIL)
 				{
-					rlst = NIL; /* forget anything we had */
-					break;		/* out of loop over OR args */
+					rlst = NIL; /* 丢弃已收集的任何内容 */
+					break;		/* 跳出遍历 OR 参数的循环 */
 				}
 
 				/*
-				 * OK, continue constructing implicitly-OR'ed result list.
+				 * 好的，继续构造隐式 OR 的结果列表。
 				 */
 				rlst = list_concat(rlst, sublist);
 			}
@@ -347,8 +329,7 @@ TidQualFromRestrictInfoList(PlannerInfo *root, List *rlist, RelOptInfo *rel,
 			if (rlst)
 			{
 				/*
-				 * Accept the OR'ed list if it's the first one, or if it's
-				 * shorter than the previous one.
+				 * 如果这是第一个 OR 列表，或者它比前一个更短，则接受它。
 				 */
 				if (orlist == NIL || list_length(rlst) < list_length(orlist))
 					orlist = rlst;
@@ -356,10 +337,10 @@ TidQualFromRestrictInfoList(PlannerInfo *root, List *rlist, RelOptInfo *rel,
 		}
 		else
 		{
-			/* Not an OR clause, so handle base cases */
+			/* 不是 OR 子句，因此处理基本情况 */
 			if (RestrictInfoIsTidQual(root, rinfo, rel))
 			{
-				/* We can stop immediately if it's a CurrentOfExpr */
+				/* 如果是 CurrentOfExpr，可以立即停止 */
 				if (IsCurrentOfClause(rinfo, rel))
 				{
 					*isCurrentOf = true;
@@ -367,9 +348,8 @@ TidQualFromRestrictInfoList(PlannerInfo *root, List *rlist, RelOptInfo *rel,
 				}
 
 				/*
-				 * Otherwise, remember the first non-OR CTID qual.  We could
-				 * try to apply some preference order if there's more than
-				 * one, but such usage seems very unlikely, so don't bother.
+				 * 否则，记住第一个非 OR 的 CTID 过滤条件。如果存在多个，我们可以尝试应用某种
+				 * 优先级顺序，但这种用法似乎非常不可能，所以就不费事了。
 				 */
 				if (tidclause == NULL)
 					tidclause = rinfo;
@@ -378,8 +358,8 @@ TidQualFromRestrictInfoList(PlannerInfo *root, List *rlist, RelOptInfo *rel,
 	}
 
 	/*
-	 * Prefer any singleton CTID qual to an OR'ed list.  Again, it seems
-	 * unlikely to be worth thinking harder than that.
+	 * 相对于 OR 列表，优先选择任何单一 CTID 过滤条件。同样，似乎不太值得做更复杂的
+	 * 考虑。
 	 */
 	if (tidclause)
 		return list_make1(tidclause);
@@ -387,12 +367,10 @@ TidQualFromRestrictInfoList(PlannerInfo *root, List *rlist, RelOptInfo *rel,
 }
 
 /*
- * Extract a set of CTID range conditions from implicit-AND List of RestrictInfos
+ * 从隐式 AND 的 RestrictInfo 列表中提取一组 CTID 范围条件
  *
- * Returns a List of CTID range qual RestrictInfos for the specified rel
- * (with implicit AND semantics across the list), or NIL if there are no
- * usable range conditions or if the rel's table AM does not support TID range
- * scans.
+ * 返回指定关系的 CTID 范围过滤条件 RestrictInfo 列表（列表内为隐式 AND 语义）；
+ * 如果没有可用的范围条件，或该关系的表 AM 不支持 TID 范围扫描，则返回 NIL。
  */
 static List *
 TidRangeQualFromRestrictInfoList(List *rlist, RelOptInfo *rel)
@@ -415,12 +393,11 @@ TidRangeQualFromRestrictInfoList(List *rlist, RelOptInfo *rel)
 }
 
 /*
- * Given a list of join clauses involving our rel, create a parameterized
- * TidPath for each one that is a suitable TidEqual clause.
+ * 给定涉及当前关系的连接子句列表，为每个合适的 TidEqual 子句创建一条参数化
+ * TidPath。
  *
- * In principle we could combine clauses that reference the same outer rels,
- * but it doesn't seem like such cases would arise often enough to be worth
- * troubling over.
+ * 原则上我们可以合并引用相同外层关系的子句，但这种情况似乎不会经常出现，不值得
+ * 费心处理。
  */
 static void
 BuildParameterizedTidPaths(PlannerInfo *root, RelOptInfo *rel, List *clauses)
@@ -434,18 +411,14 @@ BuildParameterizedTidPaths(PlannerInfo *root, RelOptInfo *rel, List *clauses)
 		Relids		required_outer;
 
 		/*
-		 * Validate whether each clause is actually usable; we must check this
-		 * even when examining clauses generated from an EquivalenceClass,
-		 * since they might not satisfy the restriction on not having Vars of
-		 * our rel on the other side, or somebody might've built an operator
-		 * class that accepts type "tid" but has other operators in it.
+		 * 验证每个子句是否确实可用；即使在检查由 EquivalenceClass 生成的子句时也必须做
+		 * 此检查，因为它们可能不满足另一侧不含当前关系 Var 的限制，或者有人可能构建了
+		 * 接受 "tid" 类型但包含其他操作符的操作符类。
 		 *
-		 * We currently consider only TidEqual join clauses.  In principle we
-		 * might find a suitable ScalarArrayOpExpr in the rel's joininfo list,
-		 * but it seems unlikely to be worth expending the cycles to check.
-		 * And we definitely won't find a CurrentOfExpr here.  Hence, we don't
-		 * use RestrictInfoIsTidQual; but this must match that function
-		 * otherwise.
+		 * 我们目前仅考虑 TidEqual 连接子句。原则上我们可能在关系的 joininfo 列表中找到
+		 * 合适的 ScalarArrayOpExpr，但似乎不值得花费周期去检查。而且这里肯定不会出现
+		 * CurrentOfExpr。因此，我们不使用 RestrictInfoIsTidQual；不过其他方面此逻辑必须
+		 * 与该函数保持一致。
 		 */
 		if (rinfo->pseudoconstant ||
 			!restriction_is_securely_promotable(rinfo, rel) ||
@@ -453,17 +426,16 @@ BuildParameterizedTidPaths(PlannerInfo *root, RelOptInfo *rel, List *clauses)
 			continue;
 
 		/*
-		 * Check if clause can be moved to this rel; this is probably
-		 * redundant when considering EC-derived clauses, but we must check it
-		 * for "loose" join clauses.
+		 * 检查子句是否可以移动到此关系；在考虑 EC 派生的子句时这可能是冗余的，但对于
+		 * "loose" 连接子句我们必须检查它。
 		 */
 		if (!join_clause_is_movable_to(rinfo, rel))
 			continue;
 
-		/* OK, make list of clauses for this path */
+		/* 好的，为此路径构建子句列表 */
 		tidquals = list_make1(rinfo);
 
-		/* Compute required outer rels for this path */
+		/* 计算此路径所需的外部关系 */
 		required_outer = bms_union(rinfo->required_relids, rel->lateral_relids);
 		required_outer = bms_del_member(required_outer, rel->relid);
 
@@ -473,9 +445,9 @@ BuildParameterizedTidPaths(PlannerInfo *root, RelOptInfo *rel, List *clauses)
 }
 
 /*
- * Test whether an EquivalenceClass member matches our rel's CTID Var.
+ * 测试 EquivalenceClass 成员是否匹配当前关系的 CTID Var。
  *
- * This is a callback for use by generate_implied_equalities_for_column.
+ * 这是供 generate_implied_equalities_for_column 使用的回调。
  */
 static bool
 ec_member_matches_ctid(PlannerInfo *root, RelOptInfo *rel,
@@ -490,8 +462,8 @@ ec_member_matches_ctid(PlannerInfo *root, RelOptInfo *rel,
 
 /*
  * create_tidscan_paths
- *	  Create paths corresponding to direct TID scans of the given rel and add
- *	  them to the corresponding path list via add_path or add_partial_path.
+ * 	  创建对应于给定关系直接 TID 扫描的路径，并通过 add_path 或 add_partial_path
+ * 	  将它们添加到相应的路径列表中。
  */
 bool
 create_tidscan_paths(PlannerInfo *root, RelOptInfo *rel)
@@ -502,11 +474,11 @@ create_tidscan_paths(PlannerInfo *root, RelOptInfo *rel)
 	bool		enabled = (rel->pgs_mask & PGS_TIDSCAN) != 0;
 
 	/*
-	 * If any suitable quals exist in the rel's baserestrict list, generate a
-	 * plain (unparameterized) TidPath with them.
+	 * 如果关系的 baserestrict 列表中存在任何合适的过滤条件，则使用它们生成一条普通
+	 * （非参数化）TidPath。
 	 *
-	 * We skip this when TID scans are disabled, except when the qual is
-	 * CurrentOfExpr. In that case, a TID scan is the only correct path.
+	 * 当禁用 TID 扫描时我们跳过此步骤，但过滤条件为 CurrentOfExpr 时除外。在这种
+	 * 情况下，TID 扫描是唯一正确的路径。
 	 */
 	tidquals = TidQualFromRestrictInfoList(root, rel->baserestrictinfo, rel,
 										   &isCurrentOf);
@@ -514,8 +486,7 @@ create_tidscan_paths(PlannerInfo *root, RelOptInfo *rel)
 	if (tidquals != NIL && (enabled || isCurrentOf))
 	{
 		/*
-		 * This path uses no join clauses, but it could still have required
-		 * parameterization due to LATERAL refs in its tlist.
+		 * 此路径不使用连接子句，但由于其目标列表中的 LATERAL 引用，它仍可能需要参数化。
 		 */
 		Relids		required_outer = rel->lateral_relids;
 
@@ -523,22 +494,20 @@ create_tidscan_paths(PlannerInfo *root, RelOptInfo *rel)
 												   required_outer));
 
 		/*
-		 * When the qual is CurrentOfExpr, the path that we just added is the
-		 * only one the executor can handle, so we should return before adding
-		 * any others. Returning true lets the caller know not to add any
-		 * others, either.
+		 * 当过滤条件为 CurrentOfExpr 时，我们刚刚添加的路径是执行器能够处理的唯一路径，
+		 * 因此我们应在添加任何其他路径之前返回。返回 true 可让调用者知道也不要添加任何
+		 * 其他路径。
 		 */
 		if (isCurrentOf)
 			return true;
 	}
 
-	/* Skip the rest if TID scans are disabled. */
+	/* 如果禁用 TID 扫描，跳过其余部分。 */
 	if (!enabled)
 		return false;
 
 	/*
-	 * If there are range quals in the baserestrict list, generate a
-	 * TidRangePath.
+	 * 如果 baserestrict 列表中有范围过滤条件，则生成一条 TidRangePath。
 	 */
 	tidrangequals = TidRangeQualFromRestrictInfoList(rel->baserestrictinfo,
 													 rel);
@@ -546,8 +515,7 @@ create_tidscan_paths(PlannerInfo *root, RelOptInfo *rel)
 	if (tidrangequals != NIL)
 	{
 		/*
-		 * This path uses no join clauses, but it could still have required
-		 * parameterization due to LATERAL refs in its tlist.
+		 * 此路径不使用连接子句，但由于其目标列表中的 LATERAL 引用，它仍可能需要参数化。
 		 */
 		Relids		required_outer = rel->lateral_relids;
 
@@ -556,7 +524,7 @@ create_tidscan_paths(PlannerInfo *root, RelOptInfo *rel)
 														required_outer,
 														0));
 
-		/* If appropriate, consider parallel tid range scan. */
+		/* 如果合适，考虑并行 TID 范围扫描。 */
 		if (rel->consider_parallel && required_outer == NULL)
 		{
 			int			parallel_workers;
@@ -574,29 +542,27 @@ create_tidscan_paths(PlannerInfo *root, RelOptInfo *rel)
 	}
 
 	/*
-	 * Try to generate parameterized TidPaths using equality clauses extracted
-	 * from EquivalenceClasses.  (This is important since simple "t1.ctid =
-	 * t2.ctid" clauses will turn into ECs.)
+	 * 尝试使用从 EquivalenceClass 提取的等值子句生成参数化 TidPath。（这很重要，
+	 * 因为简单的 "t1.ctid = t2.ctid" 子句会转化为 EC。）
 	 */
 	if (rel->has_eclass_joins)
 	{
 		List	   *clauses;
 
-		/* Generate clauses, skipping any that join to lateral_referencers */
+		/* 生成子句，跳过任何连接到 lateral_referencers 的子句 */
 		clauses = generate_implied_equalities_for_column(root,
 														 rel,
 														 ec_member_matches_ctid,
 														 NULL,
 														 rel->lateral_referencers);
 
-		/* Generate a path for each usable join clause */
+		/* 为每个可用的连接子句生成一条路径 */
 		BuildParameterizedTidPaths(root, rel, clauses);
 	}
 
 	/*
-	 * Also consider parameterized TidPaths using "loose" join quals.  Quals
-	 * of the form "t1.ctid = t2.ctid" would turn into these if they are outer
-	 * join quals, for example.
+	 * 同时考虑使用 "loose" 连接过滤条件的参数化 TidPath。例如，如果形如
+	 * "t1.ctid = t2.ctid" 的过滤条件是外连接过滤条件，它们就会变成这种形式。
 	 */
 	BuildParameterizedTidPaths(root, rel, rel->joininfo);
 

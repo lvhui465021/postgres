@@ -1,16 +1,16 @@
 /*------------------------------------------------------------------------
-*
-* geqo_mutation.c
-*
-*	 TSP mutation routines
-*
-* src/backend/optimizer/geqo/geqo_mutation.c
-*
-*-------------------------------------------------------------------------
+ *
+ * geqo_mutation.c
+ *
+ * 	 TSP 变异例程
+ *
+ * src/backend/optimizer/geqo/geqo_mutation.c
+ *
+ * -------------------------------------------------------------------------
 */
 
 /*
- * contributed by:
+ * 贡献者：
  * =*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=
  * *  Martin Utesch				 * Institute of Automatic Control	   *
  * =							 = University of Mining and Technology =
@@ -18,24 +18,24 @@
  * =*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=
  */
 
-/* this is adopted from Genitor : */
+/* 本实现借鉴自 Genitor： */
 /*************************************************************/
 /*															 */
-/*	Copyright (c) 1990										 */
-/*	Darrell L. Whitley										 */
-/*	Computer Science Department								 */
-/*	Colorado State University								 */
+/* Copyright (c) 1990 */
+/* Darrell L. Whitley */
+/* Computer Science Department */
+/* Colorado State University */
 /*															 */
-/*	Permission is hereby granted to copy all or any part of  */
-/*	this program for free distribution.   The author's name  */
-/*	and this copyright notice must be included in any copy.  */
+/* 许可声明：Permission is hereby granted to copy all or any part of */
+/* 许可声明：this program for free distribution.   The author's name */
+/* 许可声明：and this copyright notice must be included in any copy. */
 /*															 */
 /*************************************************************/
 
 #include "postgres.h"
 #include "optimizer/geqo.h"
 
-#if defined(CX)					/* currently used only in CX mode */
+#if defined(CX)					/* 目前仅在 CX 模式下使用 */
 
 #include "optimizer/geqo_mutation.h"
 #include "optimizer/geqo_random.h"

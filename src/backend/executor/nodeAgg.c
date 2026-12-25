@@ -1,241 +1,182 @@
 /*-------------------------------------------------------------------------
  *
  * nodeAgg.c
- *	  Routines to handle aggregate nodes.
+ * 	  处理聚合节点的例程。
  *
- *	  ExecAgg normally evaluates each aggregate in the following steps:
+ * 	  ExecAgg 通常按以下步骤计算每个聚合函数：
  *
- *		 transvalue = initcond
- *		 foreach input_tuple do
- *			transvalue = transfunc(transvalue, input_value(s))
- *		 result = finalfunc(transvalue, direct_argument(s))
+ * 		 transvalue = initcond
+ * 		 foreach input_tuple do
+ * 			transvalue = transfunc(transvalue, input_value(s))
+ * 		 result = finalfunc(transvalue, direct_argument(s))
  *
- *	  If a finalfunc is not supplied then the result is just the ending
- *	  value of transvalue.
+ * 	  如果未提供 finalfunc，则结果就是 transvalue 的最终值。
  *
- *	  Other behaviors can be selected by the "aggsplit" mode, which exists
- *	  to support partial aggregation.  It is possible to:
- *	  * Skip running the finalfunc, so that the output is always the
- *	  final transvalue state.
- *	  * Substitute the combinefunc for the transfunc, so that transvalue
- *	  states (propagated up from a child partial-aggregation step) are merged
- *	  rather than processing raw input rows.  (The statements below about
- *	  the transfunc apply equally to the combinefunc, when it's selected.)
- *	  * Apply the serializefunc to the output values (this only makes sense
- *	  when skipping the finalfunc, since the serializefunc works on the
- *	  transvalue data type).
- *	  * Apply the deserializefunc to the input values (this only makes sense
- *	  when using the combinefunc, for similar reasons).
- *	  It is the planner's responsibility to connect up Agg nodes using these
- *	  alternate behaviors in a way that makes sense, with partial aggregation
- *	  results being fed to nodes that expect them.
+ * 	  也可以通过 "aggsplit" 模式选择其他行为，该模式用于支持部分聚合。
+ * 	  可以选择以下行为：
+ * 	  * 跳过执行 finalfunc，使得输出始终是最终的 transvalue 状态。
+ * 	  * 用 combinefunc 替代 transfunc，使得（从子部分聚合步骤向上传递
+ * 	  的）transvalue 状态被合并，而不是处理原始输入行。（下方关于
+ * 	  transfunc 的说明在选用 combinefunc 时同样适用于 combinefunc。）
+ * 	  * 对输出值应用 serializefunc（这仅在跳过 finalfunc 时有意义，因为
+ * 	  serializefunc 作用于 transvalue 数据类型）。
+ * 	  * 对输入值应用 deserializefunc（基于类似原因，这仅在使用 combinefunc
+ * 	  时有意义）。
+ * 	  规划器有责任以合理的方式将使用这些替代行为的 Agg 节点连接起来，
+ * 	  将部分聚合的结果传递给预期接收它们的节点。
  *
- *	  If a normal aggregate call specifies DISTINCT or ORDER BY, we sort the
- *	  input tuples and eliminate duplicates (if required) before performing
- *	  the above-depicted process.  (However, we don't do that for ordered-set
- *	  aggregates; their "ORDER BY" inputs are ordinary aggregate arguments
- *	  so far as this module is concerned.)	Note that partial aggregation
- *	  is not supported in these cases, since we couldn't ensure global
- *	  ordering or distinctness of the inputs.
+ * 	  如果常规聚合调用指定了 DISTINCT 或 ORDER BY，我们会在执行上述过程
+ * 	  之前对输入元组进行排序并去重（如果需要）。（不过，对于有序集聚合，
+ * 	  我们不这样做；就本模块而言，它们的 "ORDER BY" 输入只是普通的聚合参数。）
+ * 	  注意，这些情况下不支持部分聚合，因为我们无法保证输入的全局有序性
+ * 	  或唯一性。
  *
- *	  If transfunc is marked "strict" in pg_proc and initcond is NULL,
- *	  then the first non-NULL input_value is assigned directly to transvalue,
- *	  and transfunc isn't applied until the second non-NULL input_value.
- *	  The agg's first input type and transtype must be the same in this case!
+ * 	  如果 transfunc 在 pg_proc 中被标记为 "strict" 且 initcond 为 NULL，
+ * 	  则第一个非 NULL 的 input_value 会直接赋值给 transvalue，直到第二个
+ * 	  非 NULL 的 input_value 才会调用 transfunc。在这种情况下，聚合的第一个
+ * 	  输入类型和 transtype 必须相同！
  *
- *	  If transfunc is marked "strict" then NULL input_values are skipped,
- *	  keeping the previous transvalue.  If transfunc is not strict then it
- *	  is called for every input tuple and must deal with NULL initcond
- *	  or NULL input_values for itself.
+ * 	  如果 transfunc 被标记为 "strict"，则 NULL 的 input_value 会被跳过，
+ * 	  并保留先前的 transvalue。如果 transfunc 不是 strict 的，则会为每个
+ * 	  输入元组调用它，它必须自行处理 NULL initcond 或 NULL input_value。
  *
- *	  If finalfunc is marked "strict" then it is not called when the
- *	  ending transvalue is NULL, instead a NULL result is created
- *	  automatically (this is just the usual handling of strict functions,
- *	  of course).  A non-strict finalfunc can make its own choice of
- *	  what to return for a NULL ending transvalue.
+ * 	  如果 finalfunc 被标记为 "strict"，则在最终 transvalue 为 NULL 时不会
+ * 	  调用它，而是自动生成一个 NULL 结果（当然，这只是 strict 函数的常规
+ * 	  处理方式）。非 strict 的 finalfunc 可以自行决定在最终 transvalue 为
+ * 	  NULL 时返回什么。
  *
- *	  Ordered-set aggregates are treated specially in one other way: we
- *	  evaluate any "direct" arguments and pass them to the finalfunc along
- *	  with the transition value.
+ * 	  有序集聚合在另一个方面也受到特殊处理：我们会求值所有 "direct"（直接）
+ * 	  参数，并将其与状态转移值一起传递给 finalfunc。
  *
- *	  A finalfunc can have additional arguments beyond the transvalue and
- *	  any "direct" arguments, corresponding to the input arguments of the
- *	  aggregate.  These are always just passed as NULL.  Such arguments may be
- *	  needed to allow resolution of a polymorphic aggregate's result type.
+ * 	  除了 transvalue 和任何 "direct" 参数之外，finalfunc 还可以有额外的
+ * 	  参数，对应于聚合的输入参数。这些参数始终仅作为 NULL 传递。这些参数
+ * 	  可能是解析多态聚合结果类型所必需的。
  *
- *	  We compute aggregate input expressions and run the transition functions
- *	  in a temporary econtext (aggstate->tmpcontext).  This is reset at least
- *	  once per input tuple, so when the transvalue datatype is
- *	  pass-by-reference, we have to be careful to copy it into a longer-lived
- *	  memory context, and free the prior value to avoid memory leakage.  We
- *	  store transvalues in another set of econtexts, aggstate->aggcontexts
- *	  (one per grouping set, see below), which are also used for the hashtable
- *	  structures in AGG_HASHED mode.  These econtexts are rescanned, not just
- *	  reset, at group boundaries so that aggregate transition functions can
- *	  register shutdown callbacks via AggRegisterCallback.
+ * 	  我们在一个临时的 econtext（aggstate->tmpcontext）中计算聚合输入表达式
+ * 	  并运行状态转移函数。该上下文至少对每个输入元组重置一次，因此当
+ * 	  transvalue 数据类型是按引用传递时，我们必须小心地将其复制到生命周期
+ * 	  更长的内存上下文中，并释放先前的值以避免内存泄漏。我们将 transvalue
+ * 	  存储在另一组 econtext（aggstate->aggcontexts，每个分组集一个，见下文）
+ * 	  中；在 AGG_HASHED 模式下，这些上下文也用于哈希表结构。这些 econtext
+ * 	  在分组边界处会被重新扫描（rescan），而不仅仅是重置，以便聚合状态转移
+ * 	  函数能够通过 AggRegisterCallback 注册关闭回调。
  *
- *	  The node's regular econtext (aggstate->ss.ps.ps_ExprContext) is used to
- *	  run finalize functions and compute the output tuple; this context can be
- *	  reset once per output tuple.
+ * 	  节点的常规 econtext（aggstate->ss.ps.ps_ExprContext）用于运行最终函数
+ * 	  并计算输出元组；该上下文可以对每个输出元组重置一次。
  *
- *	  The executor's AggState node is passed as the fmgr "context" value in
- *	  all transfunc and finalfunc calls.  It is not recommended that the
- *	  transition functions look at the AggState node directly, but they can
- *	  use AggCheckCallContext() to verify that they are being called by
- *	  nodeAgg.c (and not as ordinary SQL functions).  The main reason a
- *	  transition function might want to know this is so that it can avoid
- *	  palloc'ing a fixed-size pass-by-ref transition value on every call:
- *	  it can instead just scribble on and return its left input.  Ordinarily
- *	  it is completely forbidden for functions to modify pass-by-ref inputs,
- *	  but in the aggregate case we know the left input is either the initial
- *	  transition value or a previous function result, and in either case its
- *	  value need not be preserved.  See int8inc() for an example.  Notice that
- *	  the EEOP_AGG_PLAIN_TRANS step is coded to avoid a data copy step when
- *	  the previous transition value pointer is returned.  It is also possible
- *	  to avoid repeated data copying when the transition value is an expanded
- *	  object: to do that, the transition function must take care to return
- *	  an expanded object that is in a child context of the memory context
- *	  returned by AggCheckCallContext().  Also, some transition functions want
- *	  to store working state in addition to the nominal transition value; they
- *	  can use the memory context returned by AggCheckCallContext() to do that.
+ * 	  执行器的 AggState 节点在所有 transfunc 和 finalfunc 调用中作为 fmgr
+ * 	  的 "context" 值传入。不建议状态转移函数直接查看 AggState 节点，但
+ * 	  它们可以使用 AggCheckCallContext() 来验证自己是由 nodeAgg.c 调用的
+ * 	  （而非作为普通 SQL 函数调用）。状态转移函数想了解这一点的主要原因是
+ * 	  可以避免在每次调用时为定长的按引用传递状态转移值执行 palloc：它反而
+ * 	  可以直接改写并返回其左输入。通常函数修改按引用传递的输入是完全禁止的，
+ * 	  但在聚合场景下，我们知道左输入要么是初始状态转移值，要么是前一次函数
+ * 	  调用的结果，无论哪种情况其值都无需保留。示例参见 int8inc()。注意，
+ * 	  EEOP_AGG_PLAIN_TRANS 步骤在编写时会在返回先前状态转移值指针时避免
+ * 	  数据拷贝步骤。当状态转移值是扩展对象（expanded object）时，也可以避免
+ * 	  重复的数据拷贝：为此，状态转移函数必须注意返回一个位于 AggCheckCallContext()
+ * 	  所返回内存上下文的子上下文中的扩展对象。此外，一些状态转移函数希望在
+ * 	  名义上的状态转移值之外存储工作状态；它们可以使用 AggCheckCallContext()
+ * 	  返回的内存上下文来做到这一点。
  *
- *	  Note: AggCheckCallContext() is available as of PostgreSQL 9.0.  The
- *	  AggState is available as context in earlier releases (back to 8.1),
- *	  but direct examination of the node is needed to use it before 9.0.
+ * 	  注意：AggCheckCallContext() 从 PostgreSQL 9.0 起可用。在更早的版本
+ * 	  （回溯到 8.1）中 AggState 也作为上下文可用，但在 9.0 之前需要直接检查
+ * 	  该节点才能使用它。
  *
- *	  As of 9.4, aggregate transition functions can also use AggGetAggref()
- *	  to get hold of the Aggref expression node for their aggregate call.
- *	  This is mainly intended for ordered-set aggregates, which are not
- *	  supported as window functions.  (A regular aggregate function would
- *	  need some fallback logic to use this, since there's no Aggref node
- *	  for a window function.)
+ * 	  从 9.4 起，聚合状态转移函数还可以使用 AggGetAggref() 来获取其聚合调用
+ * 	  对应的 Aggref 表达式节点。这主要用于有序集聚合，后者不支持作为窗口函数
+ * 	  使用。（常规聚合函数若要使用此功能则需要一些回退逻辑，因为窗口函数没有
+ * 	  Aggref 节点。）
  *
- *	  Grouping sets:
+ * 	  分组集（Grouping sets）：
  *
- *	  A list of grouping sets which is structurally equivalent to a ROLLUP
- *	  clause (e.g. (a,b,c), (a,b), (a)) can be processed in a single pass over
- *	  ordered data.  We do this by keeping a separate set of transition values
- *	  for each grouping set being concurrently processed; for each input tuple
- *	  we update them all, and on group boundaries we reset those states
- *	  (starting at the front of the list) whose grouping values have changed
- *	  (the list of grouping sets is ordered from most specific to least
- *	  specific).
+ * 	  在结构上等价于 ROLLUP 子句的分组集列表（例如 (a,b,c)、(a,b)、(a)）
+ * 	  可以在对有序数据的一次遍历中完成处理。做法是为每个正在并发处理的分组集
+ * 	  维护一组独立的状态转移值；对每个输入元组我们更新全部这些值，在分组边界处
+ * 	  重置那些分组值已发生变化的分组集的状态（从列表头部开始；分组集列表按
+ * 	  最细粒度到最粗粒度的顺序排列）。
  *
- *	  Where more complex grouping sets are used, we break them down into
- *	  "phases", where each phase has a different sort order (except phase 0
- *	  which is reserved for hashing).  During each phase but the last, the
- *	  input tuples are additionally stored in a tuplesort which is keyed to the
- *	  next phase's sort order; during each phase but the first, the input
- *	  tuples are drawn from the previously sorted data.  (The sorting of the
- *	  data for the first phase is handled by the planner, as it might be
- *	  satisfied by underlying nodes.)
+ * 	  当使用更复杂的分组集时，我们将其拆分为多个 "阶段"（phase），每个阶段
+ * 	  具有不同的排序顺序（阶段 0 除外，它保留给哈希使用）。在除最后一个阶段外
+ * 	  的每个阶段中，输入元组会额外存储到一个按下一阶段排序顺序建键的 tuplesort
+ * 	  中；在除第一个阶段外的每个阶段中，输入元组取自先前已排序的数据。（第一阶段
+ * 	  的数据排序由规划器处理，因为它可能由下层节点直接满足。）
  *
- *	  Hashing can be mixed with sorted grouping.  To do this, we have an
- *	  AGG_MIXED strategy that populates the hashtables during the first sorted
- *	  phase, and switches to reading them out after completing all sort phases.
- *	  We can also support AGG_HASHED with multiple hash tables and no sorting
- *	  at all.
+ * 	  哈希可以与排序分组混合使用。为此，我们提供了 AGG_MIXED 策略，它在第一个
+ * 	  排序阶段期间填充哈希表，并在完成所有排序阶段后切换为读取这些哈希表。
+ * 	  我们也可以支持带有多个哈希表且完全不涉及排序的 AGG_HASHED。
  *
- *	  From the perspective of aggregate transition and final functions, the
- *	  only issue regarding grouping sets is this: a single call site (flinfo)
- *	  of an aggregate function may be used for updating several different
- *	  transition values in turn. So the function must not cache in the flinfo
- *	  anything which logically belongs as part of the transition value (most
- *	  importantly, the memory context in which the transition value exists).
- *	  The support API functions (AggCheckCallContext, AggRegisterCallback) are
- *	  sensitive to the grouping set for which the aggregate function is
- *	  currently being called.
+ * 	  从聚合状态转移函数和最终函数的角度来看，关于分组集的唯一问题是：
+ * 	  聚合函数的单个调用点（flinfo）可能会被用于依次更新多个不同的状态转移值。
+ * 	  因此，函数不得在 flinfo 中缓存逻辑上属于状态转移值一部分的任何内容
+ * 	  （最重要的是状态转移值所在的内存上下文）。支持 API 函数
+ * 	  （AggCheckCallContext、AggRegisterCallback）会感知当前正在为哪个分组集
+ * 	  调用聚合函数。
  *
- *	  Plan structure:
+ * 	  计划结构：
  *
- *	  What we get from the planner is actually one "real" Agg node which is
- *	  part of the plan tree proper, but which optionally has an additional list
- *	  of Agg nodes hung off the side via the "chain" field.  This is because an
- *	  Agg node happens to be a convenient representation of all the data we
- *	  need for grouping sets.
+ * 	  我们从规划器拿到的是一个作为计划树正式组成部分的 "真正" Agg 节点，
+ * 	  但它可选地通过 "chain" 字段在一侧挂接了额外的 Agg 节点列表。这是因为
+ * 	  Agg 节点恰好是表达分组集所需全部数据的便捷表示形式。
  *
- *	  For many purposes, we treat the "real" node as if it were just the first
- *	  node in the chain.  The chain must be ordered such that hashed entries
- *	  come before sorted/plain entries; the real node is marked AGG_MIXED if
- *	  there are both types present (in which case the real node describes one
- *	  of the hashed groupings, other AGG_HASHED nodes may optionally follow in
- *	  the chain, followed in turn by AGG_SORTED or (one) AGG_PLAIN node).  If
- *	  the real node is marked AGG_HASHED or AGG_SORTED, then all the chained
- *	  nodes must be of the same type; if it is AGG_PLAIN, there can be no
- *	  chained nodes.
+ * 	  在许多用途中，我们将这个 "真正" 节点视作链中的第一个节点。该链必须
+ * 	  按哈希项位于排序/普通项之前的顺序排列；如果同时存在两种类型，真正节点
+ * 	  会被标记为 AGG_MIXED（此时真正节点描述其中一个哈希分组，链中后续可选地
+ * 	  跟随其他 AGG_HASHED 节点，再往后则是 AGG_SORTED 或（一个）AGG_PLAIN 节点）。
+ * 	  如果真正节点被标记为 AGG_HASHED 或 AGG_SORTED，则链中的所有节点必须属于
+ * 	  同一类型；如果是 AGG_PLAIN，则不能有链式挂接的节点。
  *
- *	  We collect all hashed nodes into a single "phase", numbered 0, and create
- *	  a sorted phase (numbered 1..n) for each AGG_SORTED or AGG_PLAIN node.
- *	  Phase 0 is allocated even if there are no hashes, but remains unused in
- *	  that case.
+ * 	  我们将所有哈希节点收集到编号为 0 的单个 "阶段" 中，并为每个 AGG_SORTED
+ * 	  或 AGG_PLAIN 节点创建一个排序阶段（编号为 1..n）。即使没有哈希节点，
+ * 	  也会分配阶段 0，但在该情况下它保持未使用状态。
  *
- *	  AGG_HASHED nodes actually refer to only a single grouping set each,
- *	  because for each hashed grouping we need a separate grpColIdx and
- *	  numGroups estimate.  AGG_SORTED nodes represent a "rollup", a list of
- *	  grouping sets that share a sort order.  Each AGG_SORTED node other than
- *	  the first one has an associated Sort node which describes the sort order
- *	  to be used; the first sorted node takes its input from the outer subtree,
- *	  which the planner has already arranged to provide ordered data.
+ * 	  每个 AGG_HASHED 节点实际上只引用单个分组集，因为对于每个哈希分组我们都
+ * 	  需要独立的 grpColIdx 和 numGroups 估算。AGG_SORTED 节点表示一个 "rollup"，
+ * 	  即共享同一排序顺序的一组分组集。除第一个之外的每个 AGG_SORTED 节点都有
+ * 	  一个关联的 Sort 节点，用于描述要使用的排序顺序；第一个排序节点从外层子树
+ * 	  获取输入，规划器已经安排其提供有序数据。
  *
- *	  Memory and ExprContext usage:
+ * 	  内存与 ExprContext 使用：
  *
- *	  Because we're accumulating aggregate values across input rows, we need to
- *	  use more memory contexts than just simple input/output tuple contexts.
- *	  In fact, for a rollup, we need a separate context for each grouping set
- *	  so that we can reset the inner (finer-grained) aggregates on their group
- *	  boundaries while continuing to accumulate values for outer
- *	  (coarser-grained) groupings.  On top of this, we might be simultaneously
- *	  populating hashtables; however, we only need one context for all the
- *	  hashtables.
+ * 	  因为我们在多个输入行之间累积聚合值，所以需要使用比简单输入/输出元组
+ * 	  上下文更多的内存上下文。事实上，对于 rollup，我们需要为每个分组集配备
+ * 	  一个独立的上下文，以便在分组边界处重置内层（更细粒度）的聚合，同时继续为
+ * 	  外层（更粗粒度）的分组累积值。除此之外，我们可能还要同时填充多个哈希表；
+ * 	  不过，所有哈希表只需要一个上下文。
  *
- *	  So we create an array, aggcontexts, with an ExprContext for each grouping
- *	  set in the largest rollup that we're going to process, and use the
- *	  per-tuple memory context of those ExprContexts to store the aggregate
- *	  transition values.  hashcontext is the single context created to support
- *	  all hash tables.
+ * 	  因此我们创建了一个数组 aggcontexts，为将要处理的最大 rollup 中的每个
+ * 	  分组集分配一个 ExprContext，并使用这些 ExprContext 的每元组内存上下文
+ * 	  来存储聚合状态转移值。hashcontext 是为支持所有哈希表而创建的单个上下文。
  *
- *	  Spilling To Disk
+ * 	  溢出到磁盘（Spilling To Disk）：
  *
- *	  When performing hash aggregation, if the hash table memory exceeds the
- *	  limit (see hash_agg_check_limits()), we enter "spill mode". In spill
- *	  mode, we advance the transition states only for groups already in the
- *	  hash table. For tuples that would need to create a new hash table
- *	  entries (and initialize new transition states), we instead spill them to
- *	  disk to be processed later. The tuples are spilled in a partitioned
- *	  manner, so that subsequent batches are smaller and less likely to exceed
- *	  hash_mem (if a batch does exceed hash_mem, it must be spilled
- *	  recursively).
+ * 	  执行哈希聚合时，如果哈希表内存超过限制（参见 hash_agg_check_limits()），
+ * 	  我们就进入 "溢出模式"（spill mode）。在溢出模式下，我们仅为已在哈希表中的
+ * 	  分组推进状态转移状态。对于需要创建新哈希表条目（并初始化新状态转移状态）的
+ * 	  元组，我们改为将其溢出到磁盘以供稍后处理。元组以分区方式溢出，以便后续批次
+ * 	  更小且更不容易超过 hash_mem（如果某个批次确实超过了 hash_mem，则必须递归
+ * 	  溢出）。
  *
- *	  Spilled data is written to logical tapes. These provide better control
- *	  over memory usage, disk space, and the number of files than if we were
- *	  to use a BufFile for each spill.  We don't know the number of tapes needed
- *	  at the start of the algorithm (because it can recurse), so a tape set is
- *	  allocated at the beginning, and individual tapes are created as needed.
- *	  As a particular tape is read, logtape.c recycles its disk space. When a
- *	  tape is read to completion, it is destroyed entirely.
+ * 	  溢出数据被写入逻辑磁带（logical tape）。与为每次溢出使用一个 BufFile 相比，
+ * 	  逻辑磁带能更好地控制内存使用、磁盘空间以及文件数量。在算法开始时我们不知道
+ * 	  需要多少条磁带（因为算法可能递归），因此在一开始分配一个磁带集，并按需创建
+ * 	  单条磁带。在读取某条磁带时，logtape.c 会回收其磁盘空间。当一条磁带读取完毕后，
+ * 	  它会被完全销毁。
  *
- *	  Tapes' buffers can take up substantial memory when many tapes are open at
- *	  once. We only need one tape open at a time in read mode (using a buffer
- *	  that's a multiple of BLCKSZ); but we need one tape open in write mode (each
- *	  requiring a buffer of size BLCKSZ) for each partition.
+ * 	  当同时打开许多磁带时，磁带的缓冲区可能会占用大量内存。我们在读模式下一次
+ * 	  只需要打开一条磁带（使用 BLCKSZ 整数倍大小的缓冲区）；但在写模式下，需要为
+ * 	  每个分区打开一条磁带（每条都需要大小为 BLCKSZ 的缓冲区）。
  *
- *	  Note that it's possible for transition states to start small but then
- *	  grow very large; for instance in the case of ARRAY_AGG. In such cases,
- *	  it's still possible to significantly exceed hash_mem. We try to avoid
- *	  this situation by estimating what will fit in the available memory, and
- *	  imposing a limit on the number of groups separately from the amount of
- *	  memory consumed.
+ * 	  注意，状态转移状态有可能一开始很小但随后变得非常大；例如在 ARRAY_AGG 的
+ * 	  情况下。在这些情况下，仍有可能显著超过 hash_mem。我们通过估算可用内存能够
+ * 	  容纳多少内容，并在消耗的内存量之外另行对分组数量施加限制，来尽量避免这种情况。
  *
- *    Transition / Combine function invocation:
+ *    状态转移/合并函数调用：
  *
- *    For performance reasons transition functions, including combine
- *    functions, aren't invoked one-by-one from nodeAgg.c after computing
- *    arguments using the expression evaluation engine. Instead
- *    ExecBuildAggTrans() builds one large expression that does both argument
- *    evaluation and transition function invocation. That avoids performance
- *    issues due to repeated uses of expression evaluation, complications due
- *    to filter expressions having to be evaluated early, and allows to JIT
- *    the entire expression into one native function.
+ *    出于性能原因，状态转移函数（包括合并函数）并非在使用表达式求值引擎计算完
+ *    参数后由 nodeAgg.c 逐个调用。相反，ExecBuildAggTrans() 会构建一个大的表达式，
+ *    同时完成参数求值和状态转移函数调用。这避免了重复使用表达式求值带来的性能问题、
+ *    过滤表达式必须提前求值带来的复杂性，并允许将整个表达式 JIT 编译为一个原生函数。
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -279,91 +220,77 @@
 #include "utils/tuplesort.h"
 
 /*
- * Control how many partitions are created when spilling HashAgg to
- * disk.
+ * 控制将 HashAgg 溢出到磁盘时创建多少个分区。
  *
- * HASHAGG_PARTITION_FACTOR is multiplied by the estimated number of
- * partitions needed such that each partition will fit in memory. The factor
- * is set higher than one because there's not a high cost to having a few too
- * many partitions, and it makes it less likely that a partition will need to
- * be spilled recursively. Another benefit of having more, smaller partitions
- * is that small hash tables may perform better than large ones due to memory
- * caching effects.
+ * HASHAGG_PARTITION_FACTOR 会乘以估算出的、使每个分区都能装入内存所需的
+ * 分区数。该系数设为大于 1，是因为多几个分区的代价不高，而且这样能降低
+ * 分区需要递归溢出的可能性。拥有更多更小分区的另一个好处是，由于内存缓存
+ * 效应，小哈希表的性能可能优于大哈希表。
  *
- * We also specify a min and max number of partitions per spill. Too few might
- * mean a lot of wasted I/O from repeated spilling of the same tuples. Too
- * many will result in lots of memory wasted buffering the spill files (which
- * could instead be spent on a larger hash table).
+ * 我们还指定了每次溢出的最小和最大分区数。分区过少可能意味着相同元组反复
+ * 溢出导致大量浪费的 I/O；分区过多则会导致大量内存浪费在缓冲溢出文件上
+ * （这些内存本可用于更大的哈希表）。
  */
 #define HASHAGG_PARTITION_FACTOR 1.50
 #define HASHAGG_MIN_PARTITIONS 4
 #define HASHAGG_MAX_PARTITIONS 1024
 
 /*
- * For reading from tapes, the buffer size must be a multiple of
- * BLCKSZ. Larger values help when reading from multiple tapes concurrently,
- * but that doesn't happen in HashAgg, so we simply use BLCKSZ. Writing to a
- * tape always uses a buffer of size BLCKSZ.
+ * 从磁带读取时，缓冲区大小必须是 BLCKSZ 的整数倍。更大的值在同时从多条
+ * 磁带读取时有帮助，但 HashAgg 中不会发生这种情况，因此我们简单使用 BLCKSZ。
+ * 写入磁带时始终使用大小为 BLCKSZ 的缓冲区。
  */
 #define HASHAGG_READ_BUFFER_SIZE BLCKSZ
 #define HASHAGG_WRITE_BUFFER_SIZE BLCKSZ
 
 /*
- * HyperLogLog is used for estimating the cardinality of the spilled tuples in
- * a given partition. 5 bits corresponds to a size of about 32 bytes and a
- * worst-case error of around 18%. That's effective enough to choose a
- * reasonable number of partitions when recursing.
+ * HyperLogLog 用于估算给定分区中溢出元组的基数。5 位对应约 32 字节的大小
+ * 和大约 18% 的最坏情况误差。这足以在递归时选择合理的分区数。
  */
 #define HASHAGG_HLL_BIT_WIDTH 5
 
 /*
- * Assume the palloc overhead always uses sizeof(MemoryChunk) bytes.
+ * 假设 palloc 开销始终使用 sizeof(MemoryChunk) 字节。
  */
 #define CHUNKHDRSZ sizeof(MemoryChunk)
 
 /*
- * Represents partitioned spill data for a single hashtable. Contains the
- * necessary information to route tuples to the correct partition, and to
- * transform the spilled data into new batches.
+ * 表示单个哈希表的分区溢出数据。包含将元组路由到正确分区以及将溢出数据
+ * 转换为新批次所需的信息。
  *
- * The high bits are used for partition selection (when recursing, we ignore
- * the bits that have already been used for partition selection at an earlier
- * level).
+ * 高位用于分区选择（递归时，我们忽略在更早层级已用于分区选择的位）。
  */
 typedef struct HashAggSpill
 {
-	int			npartitions;	/* number of partitions */
-	LogicalTape **partitions;	/* spill partition tapes */
-	int64	   *ntuples;		/* number of tuples in each partition */
-	uint32		mask;			/* mask to find partition from hash value */
-	int			shift;			/* after masking, shift by this amount */
-	hyperLogLogState *hll_card; /* cardinality estimate for contents */
+	int			npartitions;	/* 分区数量 */
+	LogicalTape **partitions;	/* 溢出分区磁带 */
+	int64	   *ntuples;		/* 每个分区中的元组数量 */
+	uint32		mask;			/* 从哈希值查找分区的掩码 */
+	int			shift;			/* 应用掩码后的右移位数 */
+	hyperLogLogState *hll_card; /* 内容的基数估算 */
 } HashAggSpill;
 
 /*
- * Represents work to be done for one pass of hash aggregation (with only one
- * grouping set).
+ * 表示单趟哈希聚合（仅针对单个分组集）要完成的工作。
  *
- * Also tracks the bits of the hash already used for partition selection by
- * earlier iterations, so that this batch can use new bits. If all bits have
- * already been used, no partitioning will be done (any spilled data will go
- * to a single output tape).
+ * 同时跟踪先前迭代已用于分区选择的哈希位，以便本批次可以使用新的位。
+ * 如果所有位都已用完，则不再进行分区（任何溢出数据都将写入单个输出磁带）。
  */
 typedef struct HashAggBatch
 {
-	int			setno;			/* grouping set */
-	int			used_bits;		/* number of bits of hash already used */
-	LogicalTape *input_tape;	/* input partition tape */
-	int64		input_tuples;	/* number of tuples in this batch */
-	double		input_card;		/* estimated group cardinality */
+	int			setno;			/* 分组集 */
+	int			used_bits;		/* 已使用的哈希位数 */
+	LogicalTape *input_tape;	/* 输入分区磁带 */
+	int64		input_tuples;	/* 本批次中的元组数量 */
+	double		input_card;		/* 估算的分组基数 */
 } HashAggBatch;
 
-/* used to find referenced colnos */
+/* 用于查找被引用的列号 */
 typedef struct FindColsContext
 {
-	bool		is_aggref;		/* is under an aggref */
-	Bitmapset  *aggregated;		/* column references under an aggref */
-	Bitmapset  *unaggregated;	/* other column references */
+	bool		is_aggref;		/* 是否位于 aggref 之下 */
+	Bitmapset  *aggregated;		/* aggref 下的列引用 */
+	Bitmapset  *unaggregated;	/* 其他列引用 */
 } FindColsContext;
 
 static void select_current_set(AggState *aggstate, int setno, bool is_hash);
@@ -451,15 +378,14 @@ static void build_pertrans_for_aggref(AggStatePerTrans pertrans,
 
 
 /*
- * Select the current grouping set; affects current_set and
- * curaggcontext.
+ * 选择当前分组集；会影响 current_set 和 curaggcontext。
  */
 static void
 select_current_set(AggState *aggstate, int setno, bool is_hash)
 {
 	/*
-	 * When changing this, also adapt ExecAggPlainTransByVal() and
-	 * ExecAggPlainTransByRef().
+	 * 修改此处时，也要同步调整 ExecAggPlainTransByVal() 和
+	 * ExecAggPlainTransByRef()。
 	 */
 	if (is_hash)
 		aggstate->curaggcontext = aggstate->hashcontext;
@@ -470,11 +396,11 @@ select_current_set(AggState *aggstate, int setno, bool is_hash)
 }
 
 /*
- * Switch to phase "newphase", which must either be 0 or 1 (to reset) or
- * current_phase + 1. Juggle the tuplesorts accordingly.
+ * 切换到阶段 "newphase"，其值必须为 0 或 1（用于重置）或 current_phase + 1。
+ * 相应地调换 tuplesort。
  *
- * Phase 0 is for hashing, which we currently handle last in the AGG_MIXED
- * case, so when entering phase 0, all we need to do is drop open sorts.
+ * 阶段 0 用于哈希，在 AGG_MIXED 情况下我们目前最后处理它，因此进入阶段 0 时，
+ * 我们只需丢弃已打开的排序。
  */
 static void
 initialize_phase(AggState *aggstate, int newphase)
@@ -482,8 +408,7 @@ initialize_phase(AggState *aggstate, int newphase)
 	Assert(newphase <= 1 || newphase == aggstate->current_phase + 1);
 
 	/*
-	 * Whatever the previous state, we're now done with whatever input
-	 * tuplesort was in use.
+	 * 无论先前的状态如何，我们现在都已经用完正在使用的任何输入 tuplesort。
 	 */
 	if (aggstate->sort_in)
 	{
@@ -494,7 +419,7 @@ initialize_phase(AggState *aggstate, int newphase)
 	if (newphase <= 1)
 	{
 		/*
-		 * Discard any existing output tuplesort.
+		 * 丢弃任何现有的输出 tuplesort。
 		 */
 		if (aggstate->sort_out)
 		{
@@ -505,8 +430,7 @@ initialize_phase(AggState *aggstate, int newphase)
 	else
 	{
 		/*
-		 * The old output tuplesort becomes the new input one, and this is the
-		 * right time to actually sort it.
+		 * 旧的输出 tuplesort 成为新的输入 tuplesort，现在正是实际执行排序的时机。
 		 */
 		aggstate->sort_in = aggstate->sort_out;
 		aggstate->sort_out = NULL;
@@ -515,8 +439,7 @@ initialize_phase(AggState *aggstate, int newphase)
 	}
 
 	/*
-	 * If this isn't the last phase, we need to sort appropriately for the
-	 * next phase in sequence.
+	 * 如果这不是最后一个阶段，我们需要为序列中的下一个阶段按合适顺序进行排序。
 	 */
 	if (newphase > 0 && newphase < aggstate->numphases - 1)
 	{
@@ -539,12 +462,10 @@ initialize_phase(AggState *aggstate, int newphase)
 }
 
 /*
- * Fetch a tuple from either the outer plan (for phase 1) or from the sorter
- * populated by the previous phase.  Copy it to the sorter for the next phase
- * if any.
+ * 从外层计划（用于阶段 1）或从上一阶段填充的排序器中获取一个元组。
+ * 如果存在下一阶段，则将其拷贝到下一阶段的排序器中。
  *
- * Callers cannot rely on memory for tuple in returned slot remaining valid
- * past any subsequently fetched tuple.
+ * 调用者不能依赖返回槽中元组的内存在随后获取任何元组后仍然有效。
  */
 static TupleTableSlot *
 fetch_input_tuple(AggState *aggstate)
@@ -553,7 +474,7 @@ fetch_input_tuple(AggState *aggstate)
 
 	if (aggstate->sort_in)
 	{
-		/* make sure we check for interrupts in either path through here */
+		/* 确保在此处的任一路径中都检查中断 */
 		CHECK_FOR_INTERRUPTS();
 		if (!tuplesort_gettupleslot(aggstate->sort_in, true, false,
 									aggstate->sort_slot, NULL))
@@ -570,34 +491,31 @@ fetch_input_tuple(AggState *aggstate)
 }
 
 /*
- * (Re)Initialize an individual aggregate.
+ * （重新）初始化单个聚合。
  *
- * This function handles only one grouping set, already set in
- * aggstate->current_set.
+ * 此函数只处理单个分组集，该分组集已设置在 aggstate->current_set 中。
  *
- * When called, CurrentMemoryContext should be the per-query context.
+ * 调用时，CurrentMemoryContext 应当是每查询上下文。
  */
 static void
 initialize_aggregate(AggState *aggstate, AggStatePerTrans pertrans,
 					 AggStatePerGroup pergroupstate)
 {
 	/*
-	 * Start a fresh sort operation for each DISTINCT/ORDER BY aggregate.
+	 * 为每个 DISTINCT/ORDER BY 聚合启动一次全新的排序操作。
 	 */
 	if (pertrans->aggsortrequired)
 	{
 		/*
-		 * In case of rescan, maybe there could be an uncompleted sort
-		 * operation?  Clean it up if so.
+		 * 在重新扫描的情况下，可能存在尚未完成的排序操作？如果是，则清理它。
 		 */
 		if (pertrans->sortstates[aggstate->current_set])
 			tuplesort_end(pertrans->sortstates[aggstate->current_set]);
 
 
 		/*
-		 * We use a plain Datum sorter when there's a single input column;
-		 * otherwise sort the full tuple.  (See comments for
-		 * process_ordered_aggregate_single.)
+		 * 当只有一个输入列时，我们使用普通 Datum 排序器；否则对完整元组排序。
+		 * （参见 process_ordered_aggregate_single 的注释。）
 		 */
 		if (pertrans->numInputs == 1)
 		{
@@ -622,10 +540,10 @@ initialize_aggregate(AggState *aggstate, AggStatePerTrans pertrans,
 	}
 
 	/*
-	 * (Re)set transValue to the initial value.
+	 * 将 transValue（重新）设置为初始值。
 	 *
-	 * Note that when the initial value is pass-by-ref, we must copy it (into
-	 * the aggcontext) since we will pfree the transValue later.
+	 * 注意，当初始值是按引用传递时，我们必须将其复制到 aggcontext 中，
+	 * 因为稍后我们会 pfree 该 transValue。
 	 */
 	if (pertrans->initValueIsNull)
 		pergroupstate->transValue = pertrans->initValue;
@@ -642,27 +560,23 @@ initialize_aggregate(AggState *aggstate, AggStatePerTrans pertrans,
 	pergroupstate->transValueIsNull = pertrans->initValueIsNull;
 
 	/*
-	 * If the initial value for the transition state doesn't exist in the
-	 * pg_aggregate table then we will let the first non-NULL value returned
-	 * from the outer procNode become the initial value. (This is useful for
-	 * aggregates like max() and min().) The noTransValue flag signals that we
-	 * still need to do this.
+	 * 如果 pg_aggregate 表中不存在状态转移状态的初始值，那么我们将让外层
+	 * procNode 返回的第一个非 NULL 值成为初始值。（这对于 max() 和 min()
+	 * 之类的聚合很有用。）noTransValue 标志表明我们仍需要这样做。
 	 */
 	pergroupstate->noTransValue = pertrans->initValueIsNull;
 }
 
 /*
- * Initialize all aggregate transition states for a new group of input values.
+ * 初始化一组新输入值的所有聚合状态转移状态。
  *
- * If there are multiple grouping sets, we initialize only the first numReset
- * of them (the grouping sets are ordered so that the most specific one, which
- * is reset most often, is first). As a convenience, if numReset is 0, we
- * reinitialize all sets.
+ * 如果有多个分组集，我们只初始化前 numReset 个分组集（分组集的排序方式
+ * 使最细粒度、最常重置的分组集排在最前面）。为了方便起见，如果 numReset
+ * 为 0，我们重新初始化所有分组集。
  *
- * NB: This cannot be used for hash aggregates, as for those the grouping set
- * number has to be specified from further up.
+ * 注意：这不能用于哈希聚合，因为对于哈希聚合，分组集编号必须从更上层指定。
  *
- * When called, CurrentMemoryContext should be the per-query context.
+ * 调用时，CurrentMemoryContext 应当是每查询上下文。
  */
 static void
 initialize_aggregates(AggState *aggstate,
@@ -695,15 +609,14 @@ initialize_aggregates(AggState *aggstate,
 }
 
 /*
- * Given new input value(s), advance the transition function of one aggregate
- * state within one grouping set only (already set in aggstate->current_set)
+ * 给定新的输入值，仅推进单个分组集（已设置在 aggstate->current_set 中）
+ * 内一个聚合状态的状态转移函数
  *
- * The new values (and null flags) have been preloaded into argument positions
- * 1 and up in pertrans->transfn_fcinfo, so that we needn't copy them again to
- * pass to the transition function.  We also expect that the static fields of
- * the fcinfo are already initialized; that was done by ExecInitAgg().
+ * 新值（及 null 标志）已预先加载到 pertrans->transfn_fcinfo 的参数位置 1
+ * 及之后，因此我们无需再次复制它们来传递给状态转移函数。我们还预期
+ * fcinfo 的静态字段已经初始化；这由 ExecInitAgg() 完成。
  *
- * It doesn't matter which memory context this is called in.
+ * 此函数在哪个内存上下文中调用无关紧要。
  */
 static void
 advance_transition_function(AggState *aggstate,
@@ -717,8 +630,8 @@ advance_transition_function(AggState *aggstate,
 	if (pertrans->transfn.fn_strict)
 	{
 		/*
-		 * For a strict transfn, nothing happens when there's a NULL input; we
-		 * just keep the prior transValue.
+		 * 对于 strict 的 transfn，当有 NULL 输入时什么也不发生；我们只是保留先前的
+		 * transValue。
 		 */
 		int			numTransInputs = pertrans->numTransInputs;
 		int			i;
@@ -731,13 +644,12 @@ advance_transition_function(AggState *aggstate,
 		if (pergroupstate->noTransValue)
 		{
 			/*
-			 * transValue has not been initialized. This is the first non-NULL
-			 * input value. We use it as the initial value for transValue. (We
-			 * already checked that the agg's input type is binary-compatible
-			 * with its transtype, so straight copy here is OK.)
+			 * transValue 尚未初始化。这是第一个非 NULL 输入值。我们将其用作 transValue
+			 * 的初始值。（我们已经检查过聚合的输入类型与其 transtype 二进制兼容，因此
+			 * 此处直接拷贝是没问题的。）
 			 *
-			 * We must copy the datum into aggcontext if it is pass-by-ref. We
-			 * do not need to pfree the old transValue, since it's NULL.
+			 * 如果是按引用传递，我们必须将该 datum 复制到 aggcontext 中。我们不需要 pfree
+			 * 旧的 transValue，因为它是 NULL。
 			 */
 			oldContext = MemoryContextSwitchTo(aggstate->curaggcontext->ecxt_per_tuple_memory);
 			pergroupstate->transValue = datumCopy(fcinfo->args[1].value,
@@ -751,45 +663,41 @@ advance_transition_function(AggState *aggstate,
 		if (pergroupstate->transValueIsNull)
 		{
 			/*
-			 * Don't call a strict function with NULL inputs.  Note it is
-			 * possible to get here despite the above tests, if the transfn is
-			 * strict *and* returned a NULL on a prior cycle. If that happens
-			 * we will propagate the NULL all the way to the end.
+			 * 不要用 NULL 输入调用 strict 函数。注意，尽管有上面的检查，仍有可能到达
+			 * 此处——如果 transfn 是 strict 且在上一轮返回了 NULL。如果发生这种情况，
+			 * 我们会将 NULL 一直传播到最后。
 			 */
 			return;
 		}
 	}
 
-	/* We run the transition functions in per-input-tuple memory context */
+	/* 我们在每输入元组内存上下文中运行状态转移函数 */
 	oldContext = MemoryContextSwitchTo(aggstate->tmpcontext->ecxt_per_tuple_memory);
 
-	/* set up aggstate->curpertrans for AggGetAggref() */
+	/* 设置 aggstate->curpertrans 以供 AggGetAggref() 使用 */
 	aggstate->curpertrans = pertrans;
 
 	/*
-	 * OK to call the transition function
+	 * 可以安全地调用状态转移函数了
 	 */
 	fcinfo->args[0].value = pergroupstate->transValue;
 	fcinfo->args[0].isnull = pergroupstate->transValueIsNull;
-	fcinfo->isnull = false;		/* just in case transfn doesn't set it */
+	fcinfo->isnull = false;		/* 以防 transfn 没有设置该字段 */
 
 	newVal = FunctionCallInvoke(fcinfo);
 
 	aggstate->curpertrans = NULL;
 
 	/*
-	 * If pass-by-ref datatype, must copy the new value into aggcontext and
-	 * free the prior transValue.  But if transfn returned a pointer to its
-	 * first input, we don't need to do anything.
+	 * 如果是按引用传递的数据类型，必须将新值复制到 aggcontext 中并释放先前的
+	 * transValue。但如果 transfn 返回的是指向其第一个输入的指针，则我们无需
+	 * 做任何操作。
 	 *
-	 * It's safe to compare newVal with pergroup->transValue without regard
-	 * for either being NULL, because ExecAggCopyTransValue takes care to set
-	 * transValue to 0 when NULL. Otherwise we could end up accidentally not
-	 * reparenting, when the transValue has the same numerical value as
-	 * newValue, despite being NULL.  This is a somewhat hot path, making it
-	 * undesirable to instead solve this with another branch for the common
-	 * case of the transition function returning its (modified) input
-	 * argument.
+	 * 不考虑任一方是否为 NULL 而直接比较 newVal 与 pergroup->transValue 是安全的，
+	 * 因为 ExecAggCopyTransValue 会小心确保在为 NULL 时将 transValue 设为 0。
+	 * 否则，尽管 transValue 为 NULL，但其数值与 newValue 相同时，我们可能会
+	 * 意外地没有重新指定其父上下文。这是一条略微热门的路径，因此不想改用另一个
+	 * 分支来处理状态转移函数返回其（已修改）输入参数的常见情况。
 	 */
 	if (!pertrans->transtypeByVal &&
 		DatumGetPointer(newVal) != DatumGetPointer(pergroupstate->transValue))
@@ -805,15 +713,13 @@ advance_transition_function(AggState *aggstate,
 }
 
 /*
- * Advance each aggregate transition state for one input tuple.  The input
- * tuple has been stored in tmpcontext->ecxt_outertuple, so that it is
- * accessible to ExecEvalExpr.
+ * 为一个输入元组推进每个聚合状态转移状态。输入元组已存储在
+ * tmpcontext->ecxt_outertuple 中，以便 ExecEvalExpr 可以访问它。
  *
- * We have two sets of transition states to handle: one for sorted aggregation
- * and one for hashed; we do them both here, to avoid multiple evaluation of
- * the inputs.
+ * 我们需要处理两组状态转移状态：一组用于排序聚合，一组用于哈希聚合；
+ * 我们在这里同时处理它们，以避免对输入进行多次求值。
  *
- * When called, CurrentMemoryContext should be the per-query context.
+ * 调用时，CurrentMemoryContext 应当是每查询上下文。
  */
 static void
 advance_aggregates(AggState *aggstate)
@@ -823,26 +729,20 @@ advance_aggregates(AggState *aggstate)
 }
 
 /*
- * Run the transition function for a DISTINCT or ORDER BY aggregate
- * with only one input.  This is called after we have completed
- * entering all the input values into the sort object.  We complete the
- * sort, read out the values in sorted order, and run the transition
- * function on each value (applying DISTINCT if appropriate).
+ * 对仅有一个输入的 DISTINCT 或 ORDER BY 聚合运行状态转移函数。
+ * 这在我们将所有输入值都放入排序对象之后调用。我们完成排序，按有序顺序
+ * 读取这些值，并对每个值运行状态转移函数（视情况应用 DISTINCT）。
  *
- * Note that the strictness of the transition function was checked when
- * entering the values into the sort, so we don't check it again here;
- * we just apply standard SQL DISTINCT logic.
+ * 注意，在将值放入排序对象时已经检查了状态转移函数的严格性（strictness），
+ * 因此这里不再检查；我们只应用标准的 SQL DISTINCT 逻辑。
  *
- * The one-input case is handled separately from the multi-input case
- * for performance reasons: for single by-value inputs, such as the
- * common case of count(distinct id), the tuplesort_getdatum code path
- * is around 300% faster.  (The speedup for by-reference types is less
- * but still noticeable.)
+ * 出于性能原因，单输入情况与多输入情况分开处理：对于单个按值传递的输入，
+ * 例如常见的 count(distinct id)，tuplesort_getdatum 代码路径要快约 300%。
+ * （对于按引用传递的类型，加速幅度较小但仍然显著。）
  *
- * This function handles only one grouping set (already set in
- * aggstate->current_set).
+ * 此函数只处理单个分组集（已设置在 aggstate->current_set 中）。
  *
- * When called, CurrentMemoryContext should be the per-query context.
+ * 调用时，CurrentMemoryContext 应当是每查询上下文。
  */
 static void
 process_ordered_aggregate_single(AggState *aggstate,
@@ -865,28 +765,26 @@ process_ordered_aggregate_single(AggState *aggstate,
 
 	tuplesort_performsort(pertrans->sortstates[aggstate->current_set]);
 
-	/* Load the column into argument 1 (arg 0 will be transition value) */
+	/* 将该列加载到参数 1 中（参数 0 将是状态转移值） */
 	newVal = &fcinfo->args[1].value;
 	isNull = &fcinfo->args[1].isnull;
 
 	/*
-	 * Note: if input type is pass-by-ref, the datums returned by the sort are
-	 * freshly palloc'd in the per-query context, so we must be careful to
-	 * pfree them when they are no longer needed.
+	 * 注意：如果输入类型是按引用传递的，排序返回的 datum 是在每查询上下文中
+	 * 新 palloc 的，因此我们必须在不再需要它们时小心 pfree。
 	 */
 
 	while (tuplesort_getdatum(pertrans->sortstates[aggstate->current_set],
 							  true, false, newVal, isNull, &newAbbrevVal))
 	{
 		/*
-		 * Clear and select the working context for evaluation of the equality
-		 * function and transition function.
+		 * 清空并选择用于求值等值函数和状态转移函数的工作上下文。
 		 */
 		MemoryContextReset(workcontext);
 		oldContext = MemoryContextSwitchTo(workcontext);
 
 		/*
-		 * If DISTINCT mode, and not distinct from prior, skip it.
+		 * 若处于 DISTINCT 模式，且与前一个值相同，则跳过该值。
 		 */
 		if (isDistinct &&
 			haveOldVal &&
@@ -907,8 +805,7 @@ process_ordered_aggregate_single(AggState *aggstate,
 			MemoryContextSwitchTo(oldContext);
 
 			/*
-			 * Forget the old value, if any, and remember the new one for
-			 * subsequent equality checks.
+			 * 丢弃旧值（如有），并记住新值以供后续等值检查使用。
 			 */
 			if (!pertrans->inputtypeByVal)
 			{
@@ -934,16 +831,14 @@ process_ordered_aggregate_single(AggState *aggstate,
 }
 
 /*
- * Run the transition function for a DISTINCT or ORDER BY aggregate
- * with more than one input.  This is called after we have completed
- * entering all the input values into the sort object.  We complete the
- * sort, read out the values in sorted order, and run the transition
- * function on each value (applying DISTINCT if appropriate).
+ * 针对具有多个输入的 DISTINCT 或 ORDER BY 聚合运行状态转移函数。
+ * 本函数在已将全部输入值写入排序对象后调用。我们完成排序，
+ * 按排序顺序读出各个值，并对每个值运行状态转移函数（如适用，
+ * 则应用 DISTINCT）。
  *
- * This function handles only one grouping set (already set in
- * aggstate->current_set).
+ * 本函数仅处理一个分组集（已在 aggstate->current_set 中设置）。
  *
- * When called, CurrentMemoryContext should be the per-query context.
+ * 调用时，CurrentMemoryContext 应当是 per-query 上下文。
  */
 static void
 process_ordered_aggregate_multi(AggState *aggstate,
@@ -982,13 +877,12 @@ process_ordered_aggregate_multi(AggState *aggstate,
 			!ExecQual(pertrans->equalfnMulti, tmpcontext))
 		{
 			/*
-			 * Extract the first numTransInputs columns as datums to pass to
-			 * the transfn.
+			 * 将前 numTransInputs 列提取为 Datum，以便传递给 transfn。
 			 */
 			slot_getsomeattrs(slot1, numTransInputs);
 
-			/* Load values into fcinfo */
-			/* Start from 1, since the 0th arg will be the transition value */
+			/* 将值装入 fcinfo */
+			/* 从 1 开始，因为第 0 个参数是状态转移值 */
 			for (i = 0; i < numTransInputs; i++)
 			{
 				fcinfo->args[i + 1].value = slot1->tts_values[i];
@@ -999,18 +893,18 @@ process_ordered_aggregate_multi(AggState *aggstate,
 
 			if (numDistinctCols > 0)
 			{
-				/* swap the slot pointers to retain the current tuple */
+				/* 交换槽指针以保留当前元组 */
 				TupleTableSlot *tmpslot = slot2;
 
 				slot2 = slot1;
 				slot1 = tmpslot;
-				/* avoid ExecQual() calls by reusing abbreviated keys */
+				/* 复用缩略键（abbreviated keys）以避免 ExecQual() 调用 */
 				oldAbbrevVal = newAbbrevVal;
 				haveOldValue = true;
 			}
 		}
 
-		/* Reset context each time */
+		/* 每次重置上下文 */
 		ResetExprContext(tmpcontext);
 
 		ExecClearTuple(slot1);
@@ -1022,25 +916,23 @@ process_ordered_aggregate_multi(AggState *aggstate,
 	tuplesort_end(pertrans->sortstates[aggstate->current_set]);
 	pertrans->sortstates[aggstate->current_set] = NULL;
 
-	/* restore previous slot, potentially in use for grouping sets */
+	/* 恢复前一个槽，分组集可能正在使用它 */
 	tmpcontext->ecxt_outertuple = save;
 }
 
 /*
- * Compute the final value of one aggregate.
+ * 计算单个聚合的最终值。
  *
- * This function handles only one grouping set (already set in
- * aggstate->current_set).
+ * 本函数仅处理一个分组集（已在 aggstate->current_set 中设置）。
  *
- * The finalfn will be run, and the result delivered, in the
- * output-tuple context; caller's CurrentMemoryContext does not matter.
- * (But note that in some cases, such as when there is no finalfn, the
- * result might be a pointer to or into the agg's transition value.)
+ * finalfn 将在输出元组上下文中运行并返回结果；调用方的
+ * CurrentMemoryContext 无关紧要。（但请注意，在某些情况下，
+ * 例如没有 finalfn 时，结果可能是指向聚合状态转移值或其内部的
+ * 指针。）
  *
- * The finalfn uses the state as set in the transno.  This also might be
- * being used by another aggregate function, so it's important that we do
- * nothing destructive here.  Moreover, the aggregate's final value might
- * get used in multiple places, so we mustn't return a R/W expanded datum.
+ * finalfn 使用 transno 中设置的状态。该状态也可能正在被另一个
+ * 聚合函数使用，因此这里绝不能执行破坏性操作。此外，聚合的最终值
+ * 可能会在多处使用，因此不得返回可读写（R/W）的展开 Datum。
  */
 static void
 finalize_aggregate(AggState *aggstate,
@@ -1058,10 +950,9 @@ finalize_aggregate(AggState *aggstate,
 	oldContext = MemoryContextSwitchTo(aggstate->ss.ps.ps_ExprContext->ecxt_per_tuple_memory);
 
 	/*
-	 * Evaluate any direct arguments.  We do this even if there's no finalfn
-	 * (which is unlikely anyway), so that side-effects happen as expected.
-	 * The direct arguments go into arg positions 1 and up, leaving position 0
-	 * for the transition state value.
+	 * 求值所有直接参数（direct arguments）。即使没有 finalfn（无论如何
+	 * 这种情况很少见），我们仍会这样做，以确保副作用按预期发生。
+	 * 直接参数放在参数位置 1 及之后，位置 0 留给状态转移值。
 	 */
 	i = 1;
 	foreach(lc, peragg->aggdirectargs)
@@ -1076,13 +967,13 @@ finalize_aggregate(AggState *aggstate,
 	}
 
 	/*
-	 * Apply the agg's finalfn if one is provided, else return transValue.
+	 * 如果提供了 finalfn，则应用聚合的 finalfn，否则返回 transValue。
 	 */
 	if (OidIsValid(peragg->finalfn_oid))
 	{
 		int			numFinalArgs = peragg->numFinalArgs;
 
-		/* set up aggstate->curperagg for AggGetAggref() */
+		/* 为 AggGetAggref() 设置 aggstate->curperagg */
 		aggstate->curperagg = peragg;
 
 		InitFunctionCallInfoData(*fcinfo, &peragg->finalfn,
@@ -1090,7 +981,7 @@ finalize_aggregate(AggState *aggstate,
 								 pertrans->aggCollation,
 								 (Node *) aggstate, NULL);
 
-		/* Fill in the transition state value */
+		/* 填入状态转移值 */
 		fcinfo->args[0].value =
 			MakeExpandedObjectReadOnly(pergroupstate->transValue,
 									   pergroupstate->transValueIsNull,
@@ -1098,7 +989,7 @@ finalize_aggregate(AggState *aggstate,
 		fcinfo->args[0].isnull = pergroupstate->transValueIsNull;
 		anynull |= pergroupstate->transValueIsNull;
 
-		/* Fill any remaining argument positions with nulls */
+		/* 将剩余的所有参数位置填充为空值 */
 		for (; i < numFinalArgs; i++)
 		{
 			fcinfo->args[i].value = (Datum) 0;
@@ -1108,7 +999,7 @@ finalize_aggregate(AggState *aggstate,
 
 		if (fcinfo->flinfo->fn_strict && anynull)
 		{
-			/* don't call a strict function with NULL inputs */
+			/* 不要用 NULL 输入调用 strict 函数 */
 			*resultVal = (Datum) 0;
 			*resultIsNull = true;
 		}
@@ -1137,10 +1028,10 @@ finalize_aggregate(AggState *aggstate,
 }
 
 /*
- * Compute the output value of one partial aggregate.
+ * 计算单个部分聚合的输出值。
  *
- * The serialization function will be run, and the result delivered, in the
- * output-tuple context; caller's CurrentMemoryContext does not matter.
+ * 序列化函数将在输出元组上下文中运行并返回结果；调用方的
+ * CurrentMemoryContext 无关紧要。
  */
 static void
 finalize_partialaggregate(AggState *aggstate,
@@ -1154,12 +1045,11 @@ finalize_partialaggregate(AggState *aggstate,
 	oldContext = MemoryContextSwitchTo(aggstate->ss.ps.ps_ExprContext->ecxt_per_tuple_memory);
 
 	/*
-	 * serialfn_oid will be set if we must serialize the transvalue before
-	 * returning it
+	 * 如果必须在返回 transvalue 前将其序列化，则会设置 serialfn_oid
 	 */
 	if (OidIsValid(pertrans->serialfn_oid))
 	{
-		/* Don't call a strict serialization function with NULL input. */
+		/* 不要用 NULL 输入调用 strict 序列化函数。 */
 		if (pertrans->serialfn.fn_strict && pergroupstate->transValueIsNull)
 		{
 			*resultVal = (Datum) 0;
@@ -1197,8 +1087,8 @@ finalize_partialaggregate(AggState *aggstate,
 }
 
 /*
- * Extract the attributes that make up the grouping key into the
- * hashslot. This is necessary to compute the hash or perform a lookup.
+ * 将构成分组键的属性提取到 hashslot 中。这是计算哈希值或执行查找
+ * 所必需的。
  */
 static inline void
 prepare_hash_slot(AggStatePerHash perhash,
@@ -1207,7 +1097,7 @@ prepare_hash_slot(AggStatePerHash perhash,
 {
 	int			i;
 
-	/* transfer just the needed columns into hashslot */
+	/* 仅将所需列传入 hashslot */
 	slot_getsomeattrs(inputslot, perhash->largestGrpColIdx);
 	ExecClearTuple(hashslot);
 
@@ -1222,28 +1112,22 @@ prepare_hash_slot(AggStatePerHash perhash,
 }
 
 /*
- * Prepare to finalize and project based on the specified representative tuple
- * slot and grouping set.
+ * 准备基于指定的代表元组槽和分组集执行最终化与投影。
  *
- * In the specified tuple slot, force to null all attributes that should be
- * read as null in the context of the current grouping set.  Also stash the
- * current group bitmap where GroupingExpr can get at it.
+ * 在指定的元组槽中，将当前分组集语境下应视为 NULL 的所有属性强制
+ * 置为 NULL。同时将当前分组位图暂存在 GroupingExpr 可访问的位置。
  *
- * This relies on three conditions:
+ * 这依赖三个条件：
  *
- * 1) Nothing is ever going to try and extract the whole tuple from this slot,
- * only reference it in evaluations, which will only access individual
- * attributes.
+ * 1) 不会有任何代码试图从该槽提取整个元组，只会在求值中引用它，
+ * 而求值只会访问各个单独的属性。
  *
- * 2) No system columns are going to need to be nulled. (If a system column is
- * referenced in a group clause, it is actually projected in the outer plan
- * tlist.)
+ * 2) 不需要将任何系统列置为 NULL。（如果分组子句引用了系统列，
+ * 它实际上会在外层计划的 tlist 中投影出来。）
  *
- * 3) Within a given phase, we never need to recover the value of an attribute
- * once it has been set to null.
+ * 3) 在给定阶段内，某个属性一旦置为 NULL，我们就再也不需要恢复它的值。
  *
- * Poking into the slot this way is a bit ugly, but the consensus is that the
- * alternative was worse.
+ * 以这种方式直接操作槽内部略显丑陋，但共识是替代方案更糟。
  */
 static void
 prepare_projection_slot(AggState *aggstate, TupleTableSlot *slot, int currentSet)
@@ -1257,9 +1141,8 @@ prepare_projection_slot(AggState *aggstate, TupleTableSlot *slot, int currentSet
 		if (TTS_EMPTY(slot))
 		{
 			/*
-			 * Force all values to be NULL if working on an empty input tuple
-			 * (i.e. an empty grouping set for which no input rows were
-			 * supplied).
+			 * 如果处理的是空输入元组（即未提供任何输入行的空分组集），
+			 * 则强制所有值为 NULL。
 			 */
 			ExecStoreAllNullTuple(slot);
 		}
@@ -1267,7 +1150,7 @@ prepare_projection_slot(AggState *aggstate, TupleTableSlot *slot, int currentSet
 		{
 			ListCell   *lc;
 
-			/* all_grouped_cols is arranged in desc order */
+			/* all_grouped_cols 按降序排列 */
 			slot_getsomeattrs(slot, linitial_int(aggstate->all_grouped_cols));
 
 			foreach(lc, aggstate->all_grouped_cols)
@@ -1282,13 +1165,12 @@ prepare_projection_slot(AggState *aggstate, TupleTableSlot *slot, int currentSet
 }
 
 /*
- * Compute the final value of all aggregates for one group.
+ * 计算单个分组中所有聚合的最终值。
  *
- * This function handles only one grouping set at a time, which the caller must
- * have selected.  It's also the caller's responsibility to adjust the supplied
- * pergroup parameter to point to the current set's transvalues.
+ * 本函数一次只处理一个分组集，且必须已由调用方选定。调用方还负责
+ * 调整传入的 pergroup 参数，使其指向当前分组集的 transvalues。
  *
- * Results are stored in the output econtext aggvalues/aggnulls.
+ * 结果存放在输出 econtext 的 aggvalues/aggnulls 中。
  */
 static void
 finalize_aggregates(AggState *aggstate,
@@ -1301,8 +1183,8 @@ finalize_aggregates(AggState *aggstate,
 	int			aggno;
 
 	/*
-	 * If there were any DISTINCT and/or ORDER BY aggregates, sort their
-	 * inputs and run the transition functions.
+	 * 如果存在 DISTINCT 和/或 ORDER BY 聚合，则对其输入排序并运行状态
+	 * 转移函数。
 	 */
 	for (int transno = 0; transno < aggstate->numtrans; transno++)
 	{
@@ -1343,7 +1225,7 @@ finalize_aggregates(AggState *aggstate,
 	}
 
 	/*
-	 * Run the final functions.
+	 * 运行最终函数。
 	 */
 	for (aggno = 0; aggno < aggstate->numaggs; aggno++)
 	{
@@ -1363,9 +1245,8 @@ finalize_aggregates(AggState *aggstate,
 }
 
 /*
- * Project the result of a group (whose aggs have already been calculated by
- * finalize_aggregates). Returns the result slot, or NULL if no row is
- * projected (suppressed by qual).
+ * 投影单个分组的结果（其聚合已由 finalize_aggregates 计算完毕）。
+ * 返回结果槽；如果没有可投影的行（被 qual 过滤掉），则返回 NULL。
  */
 static TupleTableSlot *
 project_aggregates(AggState *aggstate)
@@ -1373,13 +1254,12 @@ project_aggregates(AggState *aggstate)
 	ExprContext *econtext = aggstate->ss.ps.ps_ExprContext;
 
 	/*
-	 * Check the qual (HAVING clause); if the group does not match, ignore it.
+	 * 检查 qual（HAVING 子句）；如果该分组不匹配，则忽略它。
 	 */
 	if (ExecQual(aggstate->ss.ps.qual, econtext))
 	{
 		/*
-		 * Form and return projection tuple using the aggregate results and
-		 * the representative input tuple.
+		 * 使用聚合结果和代表输入元组构造并返回投影元组。
 		 */
 		return ExecProject(aggstate->ss.ps.ps_ProjInfo);
 	}
@@ -1390,8 +1270,7 @@ project_aggregates(AggState *aggstate)
 }
 
 /*
- * Find input-tuple columns that are needed, dividing them into
- * aggregated and unaggregated sets.
+ * 找出所需的输入元组列，并将其划分为聚合列集合与非聚合列集合。
  */
 static void
 find_cols(AggState *aggstate, Bitmapset **aggregated, Bitmapset **unaggregated)
@@ -1403,11 +1282,11 @@ find_cols(AggState *aggstate, Bitmapset **aggregated, Bitmapset **unaggregated)
 	context.aggregated = NULL;
 	context.unaggregated = NULL;
 
-	/* Examine tlist and quals */
+	/* 检查 tlist 和 quals */
 	(void) find_cols_walker((Node *) agg->plan.targetlist, &context);
 	(void) find_cols_walker((Node *) agg->plan.qual, &context);
 
-	/* In some cases, grouping columns will not appear in the tlist */
+	/* 在某些情况下，分组列不会出现在 tlist 中 */
 	for (int i = 0; i < agg->numCols; i++)
 		context.unaggregated = bms_add_member(context.unaggregated,
 											  agg->grpColIdx[i]);
@@ -1425,7 +1304,7 @@ find_cols_walker(Node *node, FindColsContext *context)
 	{
 		Var		   *var = (Var *) node;
 
-		/* setrefs.c should have set the varno to OUTER_VAR */
+		/* setrefs.c 应当已将 varno 设为 OUTER_VAR */
 		Assert(var->varno == OUTER_VAR);
 		Assert(var->varlevelsup == 0);
 		if (context->is_aggref)
@@ -1448,20 +1327,18 @@ find_cols_walker(Node *node, FindColsContext *context)
 }
 
 /*
- * (Re-)initialize the hash table(s) to empty.
+ * 将哈希表（重新）初始化为空。
  *
- * To implement hashed aggregation, we need a hashtable that stores a
- * representative tuple and an array of AggStatePerGroup structs for each
- * distinct set of GROUP BY column values.  We compute the hash key from the
- * GROUP BY columns.  The per-group data is allocated in initialize_hash_entry(),
- * for each entry.
+ * 要实现哈希聚合，我们需要一个哈希表，为每组不同的 GROUP BY 列值
+ * 存储一个代表元组和一个 AggStatePerGroup 结构体数组。我们根据
+ * GROUP BY 列计算哈希键。每个条目的每组数据在 initialize_hash_entry()
+ * 中分配。
  *
- * We have a separate hashtable and associated perhash data structure for each
- * grouping set for which we're doing hashing.
+ * 对于我们要执行哈希的每个分组集，都有一个独立的哈希表及关联的
+ * perhash 数据结构。
  *
- * The contents of the hash tables live in the aggstate's hash_tuplescxt
- * memory context (there is only one of these for all tables together, since
- * they are all reset at the same time).
+ * 哈希表的内容位于 aggstate 的 hash_tuplescxt 内存上下文中（所有
+ * 哈希表共用这一个上下文，因为它们总是在同一时刻重置）。
  */
 static void
 build_hash_tables(AggState *aggstate)
@@ -1482,7 +1359,7 @@ build_hash_tables(AggState *aggstate)
 
 		memory = aggstate->hash_mem_limit / aggstate->num_hashes;
 
-		/* choose reasonable number of buckets per hashtable */
+		/* 为每个哈希表选择合理的桶数量 */
 		nbuckets = hash_choose_num_buckets(aggstate->hashentrysize,
 										   perhash->aggnode->numGroups,
 										   memory);
@@ -1502,7 +1379,7 @@ build_hash_tables(AggState *aggstate)
 }
 
 /*
- * Build a single hashtable for this grouping set.
+ * 为当前分组集构建单个哈希表。
  */
 static void
 build_hash_table(AggState *aggstate, int setno, double nbuckets)
@@ -1517,10 +1394,8 @@ build_hash_table(AggState *aggstate, int setno, double nbuckets)
 		   aggstate->aggstrategy == AGG_MIXED);
 
 	/*
-	 * Used to make sure initial hash table allocation does not exceed
-	 * hash_mem. Note that the estimate does not include space for
-	 * pass-by-reference transition data values, nor for the representative
-	 * tuple of each group.
+	 * 用于确保哈希表初始分配不超过 hash_mem。注意，该估算不包含按引用
+	 * 传递的状态转移值所占空间，也不包含每个分组的代表元组。
 	 */
 	additionalsize = aggstate->numtrans * sizeof(AggStatePerGroupData);
 
@@ -1541,29 +1416,23 @@ build_hash_table(AggState *aggstate, int setno, double nbuckets)
 }
 
 /*
- * Compute columns that actually need to be stored in hashtable entries.  The
- * incoming tuples from the child plan node will contain grouping columns,
- * other columns referenced in our targetlist and qual, columns used to
- * compute the aggregate functions, and perhaps just junk columns we don't use
- * at all.  Only columns of the first two types need to be stored in the
- * hashtable, and getting rid of the others can make the table entries
- * significantly smaller.  The hashtable only contains the relevant columns,
- * and is packed/unpacked in lookup_hash_entries() / agg_retrieve_hash_table()
- * into the format of the normal input descriptor.
+ * 计算实际需要存入哈希表条目的列。来自子计划节点的输入元组将包含
+ * 分组列、目标列表与 qual 中引用的其他列、用于计算聚合函数的列，
+ * 以及可能完全不会用到的垃圾列（junk columns）。哈希表中只需存储
+ * 前两类列，去掉其余列能使表条目显著变小。哈希表只包含相关列，
+ * 并在 lookup_hash_entries() / agg_retrieve_hash_table() 中与常规
+ * 输入描述符的格式相互打包/解包。
  *
- * Additional columns, in addition to the columns grouped by, come from two
- * sources: Firstly functionally dependent columns that we don't need to group
- * by themselves, and secondly ctids for row-marks.
+ * 除分组列外，额外列来自两处：首先是不必单独参与分组的函数依赖列，
+ * 其次是用于行标记（row-marks）的 ctid。
  *
- * To eliminate duplicates, we build a bitmapset of the needed columns, and
- * then build an array of the columns included in the hashtable. We might
- * still have duplicates if the passed-in grpColIdx has them, which can happen
- * in edge cases from semijoins/distinct; these can't always be removed,
- * because it's not certain that the duplicate cols will be using the same
- * hash function.
+ * 为消除重复，我们构建所需列的 bitmapset，再构建包含在哈希表中的
+ * 列数组。如果传入的 grpColIdx 含重复项（这在半连接/DISTINCT 产生的
+ * 边界情况下可能发生），则仍可能存在重复列；这些重复列并非总能移除，
+ * 因为无法确定它们是否会使用相同的哈希函数。
  *
- * Note that the array is preserved over ExecReScanAgg, so we allocate it in
- * the per-query context (unlike the hash table itself).
+ * 注意，该数组会在 ExecReScanAgg 期间保留，因此我们在 per-query
+ * 上下文中分配它（与哈希表本身不同）。
  */
 static void
 find_hash_columns(AggState *aggstate)
@@ -1576,7 +1445,7 @@ find_hash_columns(AggState *aggstate)
 	EState	   *estate = aggstate->ss.ps.state;
 	int			j;
 
-	/* Find Vars that will be needed in tlist and qual */
+	/* 找出 tlist 和 qual 中所需的 Var */
 	find_cols(aggstate, &aggregated_colnos, &base_colnos);
 	aggstate->colnos_needed = bms_union(base_colnos, aggregated_colnos);
 	aggstate->max_colno_needed = 0;
@@ -1605,11 +1474,10 @@ find_hash_columns(AggState *aggstate)
 		perhash->largestGrpColIdx = 0;
 
 		/*
-		 * If we're doing grouping sets, then some Vars might be referenced in
-		 * tlist/qual for the benefit of other grouping sets, but not needed
-		 * when hashing; i.e. prepare_projection_slot will null them out, so
-		 * there'd be no point storing them.  Use prepare_projection_slot's
-		 * logic to determine which.
+		 * 如果正在处理分组集，那么某些 Var 可能只是为了其他分组集而在
+		 * tlist/qual 中被引用，但在做哈希时并不需要；也就是说，
+		 * prepare_projection_slot 会将它们置为 NULL，因此没有必要存储它们。
+		 * 使用 prepare_projection_slot 的逻辑来确定哪些列需要存储。
 		 */
 		if (aggstate->phases[0].grouped_cols)
 		{
@@ -1626,10 +1494,9 @@ find_hash_columns(AggState *aggstate)
 		}
 
 		/*
-		 * Compute maximum number of input columns accounting for possible
-		 * duplications in the grpColIdx array, which can happen in some edge
-		 * cases where HashAggregate was generated as part of a semijoin or a
-		 * DISTINCT.
+		 * 计算最大输入列数，并考虑 grpColIdx 数组中可能存在的重复项；
+		 * 在 HashAggregate 作为半连接或 DISTINCT 一部分生成的某些边界情况下，
+		 * 可能出现重复列。
 		 */
 		maxCols = bms_num_members(colnos) + perhash->numCols;
 
@@ -1638,27 +1505,25 @@ find_hash_columns(AggState *aggstate)
 		perhash->hashGrpColIdxHash =
 			palloc(perhash->numCols * sizeof(AttrNumber));
 
-		/* Add all the grouping columns to colnos */
+		/* 将所有分组列加入 colnos */
 		for (i = 0; i < perhash->numCols; i++)
 			colnos = bms_add_member(colnos, grpColIdx[i]);
 
 		/*
-		 * First build mapping for columns directly hashed. These are the
-		 * first, because they'll be accessed when computing hash values and
-		 * comparing tuples for exact matches. We also build simple mapping
-		 * for execGrouping, so it knows where to find the to-be-hashed /
-		 * compared columns in the input.
+		 * 首先为直接参与哈希的列构建映射。它们排在最前面，因为在计算哈希值
+		 * 以及精确比较元组时会访问它们。我们也为 execGrouping 构建简单映射，
+		 * 使其知道在输入中何处找到待哈希/待比较的列。
 		 */
 		for (i = 0; i < perhash->numCols; i++)
 		{
 			perhash->hashGrpColIdxInput[i] = grpColIdx[i];
 			perhash->hashGrpColIdxHash[i] = i + 1;
 			perhash->numhashGrpCols++;
-			/* delete already mapped columns */
+			/* 删除已映射的列 */
 			colnos = bms_del_member(colnos, grpColIdx[i]);
 		}
 
-		/* and add the remaining columns */
+		/* 并添加其余列 */
 		i = -1;
 		while ((i = bms_next_member(colnos, i)) >= 0)
 		{
@@ -1666,7 +1531,7 @@ find_hash_columns(AggState *aggstate)
 			perhash->numhashGrpCols++;
 		}
 
-		/* and build a tuple descriptor for the hashtable */
+		/* 并为哈希表构建元组描述符 */
 		for (i = 0; i < perhash->numhashGrpCols; i++)
 		{
 			int			varNumber = perhash->hashGrpColIdxInput[i] - 1;
@@ -1694,7 +1559,7 @@ find_hash_columns(AggState *aggstate)
 }
 
 /*
- * Estimate per-hash-table-entry overhead.
+ * 估算每个哈希表条目的开销。
  */
 Size
 hash_agg_entry_size(int numTrans, Size tupleWidth, Size transitionSpace)
@@ -1707,15 +1572,14 @@ hash_agg_entry_size(int numTrans, Size tupleWidth, Size transitionSpace)
 	Size		pergroupSize = numTrans * sizeof(AggStatePerGroupData);
 
 	/*
-	 * Entries use the Bump allocator, so the chunk sizes are the same as the
-	 * requested sizes.
+	 * 条目使用 Bump 分配器，因此块（chunk）大小与请求大小相同。
 	 */
 	tupleChunkSize = MAXALIGN(tupleSize);
 	pergroupChunkSize = pergroupSize;
 
 	/*
-	 * Transition values use AllocSet, which has a chunk header and also uses
-	 * power-of-two allocations.
+	 * 状态转移值使用 AllocSet，它带有块头（chunk header），并且也采用
+	 * 2 的幂次大小分配。
 	 */
 	if (transitionSpace > 0)
 		transitionChunkSize = CHUNKHDRSZ + pg_nextpower2_size_t(transitionSpace);
@@ -1732,20 +1596,18 @@ hash_agg_entry_size(int numTrans, Size tupleWidth, Size transitionSpace)
 /*
  * hashagg_recompile_expressions()
  *
- * Identifies the right phase, compiles the right expression given the
- * arguments, and then sets phase->evalfunc to that expression.
+ * 识别正确的阶段，根据参数编译对应的表达式，然后将 phase->evalfunc
+ * 设为该表达式。
  *
- * Different versions of the compiled expression are needed depending on
- * whether hash aggregation has spilled or not, and whether it's reading from
- * the outer plan or a tape. Before spilling to disk, the expression reads
- * from the outer plan and does not need to perform a NULL check. After
- * HashAgg begins to spill, new groups will not be created in the hash table,
- * and the AggStatePerGroup array may be NULL; therefore we need to add a null
- * pointer check to the expression. Then, when reading spilled data from a
- * tape, we change the outer slot type to be a fixed minimal tuple slot.
+ * 根据哈希聚合是否已落盘、以及是从外层计划还是从磁带读取，需要不同
+ * 版本的编译表达式。在落盘前，表达式从外层计划读取，不需要执行 NULL
+ * 检查。HashAgg 开始落盘后，不再在哈希表中创建新分组，且
+ * AggStatePerGroup 数组可能为 NULL；因此我们需要在表达式中加入空指针
+ * 检查。随后，从磁带读取落盘数据时，我们将外层槽类型更改为固定的
+ * 最小元组槽。
  *
- * It would be wasteful to recompile every time, so cache the compiled
- * expressions in the AggStatePerPhase, and reuse when appropriate.
+ * 每次都重新编译会造成浪费，因此将编译后的表达式缓存在
+ * AggStatePerPhase 中，并在适当时复用。
  */
 static void
 hashagg_recompile_expressions(AggState *aggstate, bool minslot, bool nullcheck)
@@ -1770,14 +1632,13 @@ hashagg_recompile_expressions(AggState *aggstate, bool minslot, bool nullcheck)
 		bool		dosort = false;
 
 		/*
-		 * If minslot is true, that means we are processing a spilled batch
-		 * (inside agg_refill_hash_table()), and we must not advance the
-		 * sorted grouping sets.
+		 * 如果 minslot 为 true，表示正在处理落盘批次（在
+		 * agg_refill_hash_table() 内），且不得推进已排序分组集。
 		 */
 		if (aggstate->aggstrategy == AGG_MIXED && !minslot)
 			dosort = true;
 
-		/* temporarily change the outerops while compiling the expression */
+		/* 编译表达式时临时更改 outerops */
 		if (minslot)
 		{
 			aggstate->ss.ps.outerops = &TTSOpsMinimalTuple;
@@ -1788,7 +1649,7 @@ hashagg_recompile_expressions(AggState *aggstate, bool minslot, bool nullcheck)
 														 dosort, dohash,
 														 nullcheck);
 
-		/* change back */
+		/* 恢复原值 */
 		aggstate->ss.ps.outerops = outerops;
 		aggstate->ss.ps.outeropsfixed = outerfixed;
 	}
@@ -1797,12 +1658,11 @@ hashagg_recompile_expressions(AggState *aggstate, bool minslot, bool nullcheck)
 }
 
 /*
- * Set limits that trigger spilling to avoid exceeding hash_mem. Consider the
- * number of partitions we expect to create (if we do spill).
+ * 设置触发落盘的限制，以避免超过 hash_mem。考虑预期要创建的分区数
+ * （如果确实落盘）。
  *
- * There are two limits: a memory limit, and also an ngroups limit. The
- * ngroups limit becomes important when we expect transition values to grow
- * substantially larger than the initial value.
+ * 存在两个限制：内存限制以及 ngroups 限制。当我们预期状态转移值会
+ * 显著大于初始值时，ngroups 限制变得很重要。
  */
 void
 hash_agg_set_limits(double hashentrysize, double input_groups, int used_bits,
@@ -1813,7 +1673,7 @@ hash_agg_set_limits(double hashentrysize, double input_groups, int used_bits,
 	Size		partition_mem;
 	Size		hash_mem_limit = get_hash_memory_limit();
 
-	/* if not expected to spill, use all of hash_mem */
+	/* 若预期不会落盘，则使用全部 hash_mem */
 	if (input_groups * hashentrysize <= hash_mem_limit)
 	{
 		if (num_partitions != NULL)
@@ -1824,9 +1684,8 @@ hash_agg_set_limits(double hashentrysize, double input_groups, int used_bits,
 	}
 
 	/*
-	 * Calculate expected memory requirements for spilling, which is the size
-	 * of the buffers needed for all the tapes that need to be open at once.
-	 * Then, subtract that from the memory available for holding hash tables.
+	 * 计算落盘的预期内存需求，即需要同时打开的所有磁带所需的缓冲区大小。
+	 * 然后从可用于存放哈希表的内存中减去该值。
 	 */
 	npartitions = hash_choose_num_partitions(input_groups,
 											 hashentrysize,
@@ -1840,9 +1699,8 @@ hash_agg_set_limits(double hashentrysize, double input_groups, int used_bits,
 		HASHAGG_WRITE_BUFFER_SIZE * npartitions;
 
 	/*
-	 * Don't set the limit below 3/4 of hash_mem. In that case, we are at the
-	 * minimum number of partitions, so we aren't going to dramatically exceed
-	 * work mem anyway.
+	 * 不要将限制设在 hash_mem 的 3/4 以下。在那种情况下，分区数已处于
+	 * 最小值，因此无论如何都不会大幅超出 work_mem。
 	 */
 	if (hash_mem_limit > 4 * partition_mem)
 		*mem_limit = hash_mem_limit - partition_mem;
@@ -1858,9 +1716,9 @@ hash_agg_set_limits(double hashentrysize, double input_groups, int used_bits,
 /*
  * hash_agg_check_limits
  *
- * After adding a new group to the hash table, check whether we need to enter
- * spill mode. Allocations may happen without adding new groups (for instance,
- * if the transition state size grows), so this check is imperfect.
+ * 向哈希表添加新分组后，检查是否需要进入落盘模式（spill mode）。
+ * 内存分配可能在未添加新分组时发生（例如状态转移状态大小增长），
+ * 因此该检查并不完美。
  */
 static void
 hash_agg_check_limits(AggState *aggstate)
@@ -1887,8 +1745,8 @@ hash_agg_check_limits(AggState *aggstate)
 #endif
 
 	/*
-	 * Don't spill unless there's at least one group in the hash table so we
-	 * can be sure to make progress even in edge cases.
+	 * 除非哈希表中至少有一个分组，否则不要落盘，以确保即便在边界情况下
+	 * 也能取得进展。
 	 */
 	if (aggstate->hash_ngroups_current > 0 &&
 		(total_mem > aggstate->hash_mem_limit ||
@@ -1902,9 +1760,8 @@ hash_agg_check_limits(AggState *aggstate)
 }
 
 /*
- * Enter "spill mode", meaning that no new groups are added to any of the hash
- * tables. Tuples that would create a new group are instead spilled, and
- * processed later.
+ * 进入 "spill mode"（落盘模式），即不再向任何哈希表添加新分组。
+ * 本应创建新分组的元组改为落盘保存，稍后再行处理。
  */
 static void
 hash_agg_enter_spill_mode(AggState *aggstate)
@@ -1937,10 +1794,10 @@ hash_agg_enter_spill_mode(AggState *aggstate)
 }
 
 /*
- * Update metrics after filling the hash table.
+ * 填充哈希表后更新度量指标。
  *
- * If reading from the outer plan, from_tape should be false; if reading from
- * another tape, from_tape should be true.
+ * 如果从外层计划读取，from_tape 应为 false；如果从另一条磁带读取，
+ * from_tape 应为 true。
  */
 static void
 hash_agg_update_metrics(AggState *aggstate, bool from_tape, int npartitions)
@@ -1955,26 +1812,26 @@ hash_agg_update_metrics(AggState *aggstate, bool from_tape, int npartitions)
 		aggstate->aggstrategy != AGG_HASHED)
 		return;
 
-	/* memory for the hash table itself */
+	/* 哈希表本身的内存 */
 	meta_mem = MemoryContextMemAllocated(aggstate->hash_metacxt, true);
 
-	/* memory for hash entries */
+	/* 哈希条目的内存 */
 	entry_mem = MemoryContextMemAllocated(aggstate->hash_tuplescxt, true);
 
-	/* memory for byref transition states */
+	/* 按引用传递（byref）状态转移状态的内存 */
 	hashkey_mem = MemoryContextMemAllocated(aggstate->hashcontext->ecxt_per_tuple_memory, true);
 
-	/* memory for read/write tape buffers, if spilled */
+	/* 读/写磁带缓冲区的内存（如已落盘） */
 	buffer_mem = npartitions * HASHAGG_WRITE_BUFFER_SIZE;
 	if (from_tape)
 		buffer_mem += HASHAGG_READ_BUFFER_SIZE;
 
-	/* update peak mem */
+	/* 更新峰值内存 */
 	total_mem = meta_mem + entry_mem + hashkey_mem + buffer_mem;
 	if (total_mem > aggstate->hash_mem_peak)
 		aggstate->hash_mem_peak = total_mem;
 
-	/* update disk usage */
+	/* 更新磁盘使用量 */
 	if (aggstate->hash_tapeset != NULL)
 	{
 		uint64		disk_used = LogicalTapeSetBlocks(aggstate->hash_tapeset) * (BLCKSZ / 1024);
@@ -1983,7 +1840,7 @@ hash_agg_update_metrics(AggState *aggstate, bool from_tape, int npartitions)
 			aggstate->hash_disk_used = disk_used;
 	}
 
-	/* update hashentrysize estimate based on contents */
+	/* 根据实际内容更新 hashentrysize 估算值 */
 	if (aggstate->hash_ngroups_current > 0)
 	{
 		aggstate->hashentrysize =
@@ -1993,7 +1850,7 @@ hash_agg_update_metrics(AggState *aggstate, bool from_tape, int npartitions)
 }
 
 /*
- * Create memory contexts used for hash aggregation.
+ * 创建用于哈希聚合的内存上下文。
  */
 static void
 hash_create_memory(AggState *aggstate)
@@ -2001,45 +1858,41 @@ hash_create_memory(AggState *aggstate)
 	Size		maxBlockSize = ALLOCSET_DEFAULT_MAXSIZE;
 
 	/*
-	 * The hashcontext's per-tuple memory will be used for byref transition
-	 * values and returned by AggCheckCallContext().
+	 * hashcontext 的每元组内存将用于按引用传递的状态转移值，并由
+	 * AggCheckCallContext() 返回。
 	 */
 	aggstate->hashcontext = CreateWorkExprContext(aggstate->ss.ps.state);
 
 	/*
-	 * The meta context will be used for the bucket array of
-	 * TupleHashEntryData (or arrays, in the case of grouping sets). As the
-	 * hash table grows, the bucket array will double in size and the old one
-	 * will be freed, so an AllocSet is appropriate. For large bucket arrays,
-	 * the large allocation path will be used, so it's not worth worrying
-	 * about wasting space due to power-of-two allocations.
+	 * meta 上下文将用于 TupleHashEntryData 的桶数组（在分组集情况下为
+	 * 多个数组）。随着哈希表增长，桶数组会翻倍并释放旧数组，因此适合使用
+	 * AllocSet。对于大型桶数组，会走大块分配路径，因此不必担心因 2 的
+	 * 幂次大小分配而浪费空间。
 	 */
 	aggstate->hash_metacxt = AllocSetContextCreate(aggstate->ss.ps.state->es_query_cxt,
 												   "HashAgg meta context",
 												   ALLOCSET_DEFAULT_SIZES);
 
 	/*
-	 * The hash entries themselves, which include the grouping key
-	 * (firstTuple) and pergroup data, are stored in the table context. The
-	 * bump allocator can be used because the entries are not freed until the
-	 * entire hash table is reset. The bump allocator is faster for
-	 * allocations and avoids wasting space on the chunk header or
-	 * power-of-two allocations.
+	 * 哈希条目本身（包含分组键 firstTuple 以及 pergroup 数据）存储在
+	 * table 上下文中。由于直到整个哈希表重置时才会释放条目，因此可以
+	 * 使用 bump 分配器。bump 分配器分配更快，还能避免在块头或 2 的幂次
+	 * 大小分配上浪费空间。
 	 *
-	 * Like CreateWorkExprContext(), use smaller sizings for smaller work_mem,
-	 * to avoid large jumps in memory usage.
+	 * 与 CreateWorkExprContext() 类似，对于较小的 work_mem 使用较小的
+	 * 尺寸配置，以避免内存使用量大幅跃升。
 	 */
 
 	/*
-	 * Like CreateWorkExprContext(), use smaller sizings for smaller work_mem,
-	 * to avoid large jumps in memory usage.
+	 * 与 CreateWorkExprContext() 类似，对于较小的 work_mem 使用较小的
+	 * 尺寸配置，以避免内存使用量大幅跃升。
 	 */
 	maxBlockSize = pg_prevpower2_size_t(work_mem * (Size) 1024 / 16);
 
-	/* But no bigger than ALLOCSET_DEFAULT_MAXSIZE */
+	/* 但不大于 ALLOCSET_DEFAULT_MAXSIZE */
 	maxBlockSize = Min(maxBlockSize, ALLOCSET_DEFAULT_MAXSIZE);
 
-	/* and no smaller than ALLOCSET_DEFAULT_INITSIZE */
+	/* 且不小于 ALLOCSET_DEFAULT_INITSIZE */
 	maxBlockSize = Max(maxBlockSize, ALLOCSET_DEFAULT_INITSIZE);
 
 	aggstate->hash_tuplescxt = BumpContextCreate(aggstate->ss.ps.state->es_query_cxt,
@@ -2051,7 +1904,7 @@ hash_create_memory(AggState *aggstate)
 }
 
 /*
- * Choose a reasonable number of buckets for the initial hash table size.
+ * 为初始哈希表大小选择合理的桶数量。
  */
 static double
 hash_choose_num_buckets(double hashentrysize, double ngroups, Size memory)
@@ -2062,8 +1915,7 @@ hash_choose_num_buckets(double hashentrysize, double ngroups, Size memory)
 	max_nbuckets = memory / hashentrysize;
 
 	/*
-	 * Underestimating is better than overestimating. Too many buckets crowd
-	 * out space for group keys and transition state values.
+	 * 低估优于高估。过多的桶会挤占分组键和状态转移值所需的空间。
 	 */
 	max_nbuckets /= 2;
 
@@ -2071,16 +1923,16 @@ hash_choose_num_buckets(double hashentrysize, double ngroups, Size memory)
 		nbuckets = max_nbuckets;
 
 	/*
-	 * BuildTupleHashTable will clamp any obviously-insane result, so we don't
-	 * need to be too careful here.
+	 * BuildTupleHashTable 会钳制任何明显荒谬的结果，因此这里不必过于
+	 * 谨慎。
 	 */
 	return nbuckets;
 }
 
 /*
- * Determine the number of partitions to create when spilling, which will
- * always be a power of two. If log2_npartitions is non-NULL, set
- * *log2_npartitions to the log2() of the number of partitions.
+ * 确定落盘时要创建的分区数，该值始终是 2 的幂。如果
+ * log2_npartitions 非 NULL，则将 *log2_npartitions 设为分区数的
+ * log2()。
  */
 static int
 hash_choose_num_partitions(double input_groups, double hashentrysize,
@@ -2094,8 +1946,7 @@ hash_choose_num_partitions(double input_groups, double hashentrysize,
 	int			partition_bits;
 
 	/*
-	 * Avoid creating so many partitions that the memory requirements of the
-	 * open partition files are greater than 1/4 of hash_mem.
+	 * 避免创建过多分区，以免打开的分区文件所需内存超过 hash_mem 的 1/4。
 	 */
 	partition_limit =
 		(hash_mem_limit * 0.25 - HASHAGG_READ_BUFFER_SIZE) /
@@ -2103,7 +1954,7 @@ hash_choose_num_partitions(double input_groups, double hashentrysize,
 
 	mem_wanted = HASHAGG_PARTITION_FACTOR * input_groups * hashentrysize;
 
-	/* make enough partitions so that each one is likely to fit in memory */
+	/* 创建足够多的分区，使每个分区很可能能放入内存 */
 	dpartitions = 1 + (mem_wanted / hash_mem_limit);
 
 	if (dpartitions > partition_limit)
@@ -2114,27 +1965,27 @@ hash_choose_num_partitions(double input_groups, double hashentrysize,
 	if (dpartitions > HASHAGG_MAX_PARTITIONS)
 		dpartitions = HASHAGG_MAX_PARTITIONS;
 
-	/* HASHAGG_MAX_PARTITIONS limit makes this safe */
+	/* HASHAGG_MAX_PARTITIONS 上限保证了该转换安全 */
 	npartitions = (int) dpartitions;
 
-	/* ceil(log2(npartitions)) */
+	/* 计算 ceil(log2(npartitions)) */
 	partition_bits = pg_ceil_log2_32(npartitions);
 
-	/* make sure that we don't exhaust the hash bits */
+	/* 确保不会耗尽哈希位 */
 	if (partition_bits + used_bits >= 32)
 		partition_bits = 32 - used_bits;
 
 	if (log2_npartitions != NULL)
 		*log2_npartitions = partition_bits;
 
-	/* number of partitions will be a power of two */
+	/* 分区数将是 2 的幂 */
 	npartitions = 1 << partition_bits;
 
 	return npartitions;
 }
 
 /*
- * Initialize a freshly-created TupleHashEntry.
+ * 初始化新创建的 TupleHashEntry。
  */
 static void
 initialize_hash_entry(AggState *aggstate, TupleHashTable hashtable,
@@ -2146,15 +1997,14 @@ initialize_hash_entry(AggState *aggstate, TupleHashTable hashtable,
 	aggstate->hash_ngroups_current++;
 	hash_agg_check_limits(aggstate);
 
-	/* no need to allocate or initialize per-group state */
+	/* 无需分配或初始化每组状态 */
 	if (aggstate->numtrans == 0)
 		return;
 
 	pergroup = (AggStatePerGroup) TupleHashEntryGetAdditional(hashtable, entry);
 
 	/*
-	 * Initialize aggregates for new tuple group, lookup_hash_entries()
-	 * already has selected the relevant grouping set.
+	 * 为新的元组分组初始化聚合；lookup_hash_entries() 已选定对应的分组集。
 	 */
 	for (transno = 0; transno < aggstate->numtrans; transno++)
 	{
@@ -2166,19 +2016,17 @@ initialize_hash_entry(AggState *aggstate, TupleHashTable hashtable,
 }
 
 /*
- * Look up hash entries for the current tuple in all hashed grouping sets.
+ * 在所有哈希分组集中查找当前元组的哈希条目。
  *
- * Some entries may be left NULL if we are in "spill mode". The same tuple
- * will belong to different groups for each grouping set, so may match a group
- * already in memory for one set and match a group not in memory for another
- * set. When in "spill mode", the tuple will be spilled for each grouping set
- * where it doesn't match a group in memory.
+ * 如果处于 "spill mode"（落盘模式），某些条目可能会留为 NULL。同一
+ * 元组在每个分组集中属于不同的分组，因此可能在某个分组集中匹配已在
+ * 内存中的分组，而在另一个分组集中匹配不在内存中的分组。处于
+ * "spill mode" 时，对于未命中内存中分组的每个分组集，该元组都会
+ * 落盘保存。
  *
- * NB: It's possible to spill the same tuple for several different grouping
- * sets. This may seem wasteful, but it's actually a trade-off: if we spill
- * the tuple multiple times for multiple grouping sets, it can be partitioned
- * for each grouping set, making the refilling of the hash table very
- * efficient.
+ * 注意：同一元组可能为多个不同分组集重复落盘。这看似浪费，实则是
+ * 一种权衡：如果为多个分组集多次落盘该元组，就可以按每个分组集分别
+ * 分区，从而让重新填充哈希表变得非常高效。
  */
 static void
 lookup_hash_entries(AggState *aggstate)
@@ -2197,7 +2045,7 @@ lookup_hash_entries(AggState *aggstate)
 		bool		isnew = false;
 		bool	   *p_isnew;
 
-		/* if hash table already spilled, don't create new entries */
+		/* 如果哈希表已落盘，则不要创建新条目 */
 		p_isnew = aggstate->hash_spill_mode ? NULL : &isnew;
 
 		select_current_set(aggstate, setno, true);
@@ -2233,15 +2081,12 @@ lookup_hash_entries(AggState *aggstate)
 /*
  * ExecAgg -
  *
- *	  ExecAgg receives tuples from its outer subplan and aggregates over
- *	  the appropriate attribute for each aggregate function use (Aggref
- *	  node) appearing in the targetlist or qual of the node.  The number
- *	  of tuples to aggregate over depends on whether grouped or plain
- *	  aggregation is selected.  In grouped aggregation, we produce a result
- *	  row for each group; in plain aggregation there's a single result row
- *	  for the whole query.  In either case, the value of each aggregate is
- *	  stored in the expression context to be used when ExecProject evaluates
- *	  the result tuple.
+ * 	  ExecAgg 从外层子计划接收元组，并对目标列表或 qual 中出现的
+ * 	  每个聚合函数调用（Aggref 节点）聚合其对应属性。参与聚合的元组
+ * 	  数量取决于所选的是分组聚合还是普通聚合。在分组聚合中，我们为
+ * 	  每个分组生成一行结果；在普通聚合中，整个查询只生成一行结果。
+ * 	  无论哪种情况，每个聚合的值都存放在表达式上下文中，供
+ * 	  ExecProject 求值结果元组时使用。
  */
 static TupleTableSlot *
 ExecAgg(PlanState *pstate)
@@ -2253,7 +2098,7 @@ ExecAgg(PlanState *pstate)
 
 	if (!node->agg_done)
 	{
-		/* Dispatch based on strategy */
+		/* 根据策略分派 */
 		switch (node->phase->aggstrategy)
 		{
 			case AGG_HASHED:
@@ -2277,7 +2122,7 @@ ExecAgg(PlanState *pstate)
 }
 
 /*
- * ExecAgg for non-hashed case
+ * 非哈希情况下的 ExecAgg
  */
 static TupleTableSlot *
 agg_retrieve_direct(AggState *aggstate)
@@ -2298,11 +2143,11 @@ agg_retrieve_direct(AggState *aggstate)
 	int			i;
 
 	/*
-	 * get state info from node
+	 * 从节点获取状态信息
 	 *
-	 * econtext is the per-output-tuple expression context
+	 * econtext 是每输出元组表达式上下文
 	 *
-	 * tmpcontext is the per-input-tuple expression context
+	 * tmpcontext 是每输入元组表达式上下文
 	 */
 	econtext = aggstate->ss.ps.ps_ExprContext;
 	tmpcontext = aggstate->tmpcontext;
@@ -2312,32 +2157,27 @@ agg_retrieve_direct(AggState *aggstate)
 	firstSlot = aggstate->ss.ss_ScanTupleSlot;
 
 	/*
-	 * We loop retrieving groups until we find one matching
-	 * aggstate->ss.ps.qual
+	 * 我们循环获取分组，直到找到满足 aggstate->ss.ps.qual 的分组
 	 *
-	 * For grouping sets, we have the invariant that aggstate->projected_set
-	 * is either -1 (initial call) or the index (starting from 0) in
-	 * gset_lengths for the group we just completed (either by projecting a
-	 * row or by discarding it in the qual).
+	 * 对于分组集，我们维持一个不变量：aggstate->projected_set 要么是
+	 * -1（初始调用），要么是我们刚完成处理的分组（已投影出一行或在 qual
+	 * 中丢弃）在 gset_lengths 中的下标（从 0 开始）。
 	 */
 	while (!aggstate->agg_done)
 	{
 		/*
-		 * Clear the per-output-tuple context for each group, as well as
-		 * aggcontext (which contains any pass-by-ref transvalues of the old
-		 * group).  Some aggregate functions store working state in child
-		 * contexts; those now get reset automatically without us needing to
-		 * do anything special.
+		 * 为每个分组清理每输出元组上下文，以及 aggcontext（其中包含旧分组
+		 * 的任何按引用传递的 transvalues）。某些聚合函数在子上下文中保存
+		 * 工作状态；这些子上下文现在会自动重置，无需我们做任何特殊处理。
 		 *
-		 * We use ReScanExprContext not just ResetExprContext because we want
-		 * any registered shutdown callbacks to be called.  That allows
-		 * aggregate functions to ensure they've cleaned up any non-memory
-		 * resources.
+		 * 我们使用 ReScanExprContext 而不只是 ResetExprContext，是因为我们
+		 * 希望调用所有已注册的关闭回调。这样聚合函数就能确保已清理所有
+		 * 非内存资源。
 		 */
 		ReScanExprContext(econtext);
 
 		/*
-		 * Determine how many grouping sets need to be reset at this boundary.
+		 * 确定在此边界处需要重置多少个分组集。
 		 */
 		if (aggstate->projected_set >= 0 &&
 			aggstate->projected_set < numGroupingSets)
@@ -2346,10 +2186,9 @@ agg_retrieve_direct(AggState *aggstate)
 			numReset = numGroupingSets;
 
 		/*
-		 * numReset can change on a phase boundary, but that's OK; we want to
-		 * reset the contexts used in _this_ phase, and later, after possibly
-		 * changing phase, initialize the right number of aggregates for the
-		 * _new_ phase.
+		 * numReset 在阶段边界处可能变化，但这没关系；我们希望重置当前阶段
+		 * 使用的上下文，并在稍后（可能切换阶段后）为新阶段初始化正确数量的
+		 * 聚合。
 		 */
 
 		for (i = 0; i < numReset; i++)
@@ -2358,8 +2197,8 @@ agg_retrieve_direct(AggState *aggstate)
 		}
 
 		/*
-		 * Check if input is complete and there are no more groups to project
-		 * in this phase; move to next phase or mark as done.
+		 * 检查输入是否已结束且当前阶段没有更多分组需要投影；若是，则进入
+		 * 下一阶段或标记为已完成。
 		 */
 		if (aggstate->input_done == true &&
 			aggstate->projected_set >= (numGroupingSets - 1))
@@ -2376,8 +2215,8 @@ agg_retrieve_direct(AggState *aggstate)
 			else if (aggstate->aggstrategy == AGG_MIXED)
 			{
 				/*
-				 * Mixed mode; we've output all the grouped stuff and have
-				 * full hashtables, so switch to outputting those.
+				 * 混合模式：我们已输出所有分组排序部分，且哈希表已填充完毕，因此
+				 * 切换为输出哈希表中的内容。
 				 */
 				initialize_phase(aggstate, 0);
 				aggstate->table_filled = true;
@@ -2394,9 +2233,8 @@ agg_retrieve_direct(AggState *aggstate)
 		}
 
 		/*
-		 * Get the number of columns in the next grouping set after the last
-		 * projected one (if any). This is the number of columns to compare to
-		 * see if we reached the boundary of that set too.
+		 * 获取上一个已投影分组集之后的下一个分组集（如有）的列数。这就是
+		 * 用于判断是否也已到达该分组集边界时所要比较的列数。
 		 */
 		if (aggstate->projected_set >= 0 &&
 			aggstate->projected_set < (numGroupingSets - 1))
@@ -2405,21 +2243,18 @@ agg_retrieve_direct(AggState *aggstate)
 			nextSetSize = 0;
 
 		/*----------
-		 * If a subgroup for the current grouping set is present, project it.
+		 * 如果当前分组集存在子分组，则将其投影出来。
 		 *
-		 * We have a new group if:
-		 *	- we're out of input but haven't projected all grouping sets
-		 *	  (checked above)
-		 * OR
-		 *	  - we already projected a row that wasn't from the last grouping
-		 *		set
-		 *	  AND
-		 *	  - the next grouping set has at least one grouping column (since
-		 *		empty grouping sets project only once input is exhausted)
-		 *	  AND
-		 *	  - the previous and pending rows differ on the grouping columns
-		 *		of the next grouping set
-		 *----------
+		 * 满足以下条件时，表示遇到了新分组：
+		 * 	- 输入已耗尽，但尚未投影完所有分组集（已在上方检查）
+		 * 或者
+		 * 	  - 我们已投影出一行，且该行不属于最后一个分组集
+		 * 	  并且
+		 * 	  - 下一个分组集至少包含一个分组列（因为空分组集仅在输入耗尽后
+		 * 	    才投影）
+		 * 	  并且
+		 * 	  - 上一行与待处理行在下一个分组集的分组列上不同
+		 * ----------
 		 */
 		tmpcontext->ecxt_innertuple = econtext->ecxt_outertuple;
 		if (aggstate->input_done ||
@@ -2438,15 +2273,13 @@ agg_retrieve_direct(AggState *aggstate)
 		else
 		{
 			/*
-			 * We no longer care what group we just projected, the next
-			 * projection will always be the first (or only) grouping set
-			 * (unless the input proves to be empty).
+			 * 我们不再关心刚才投影的是哪个分组，下一次投影总是第一个（或唯一的）
+			 * 分组集（除非证实输入为空）。
 			 */
 			aggstate->projected_set = 0;
 
 			/*
-			 * If we don't already have the first tuple of the new group,
-			 * fetch it from the outer plan.
+			 * 如果我们还没有新分组的第一个元组，则从外层计划获取它。
 			 */
 			if (aggstate->grp_firstTuple == NULL)
 			{
@@ -2454,25 +2287,21 @@ agg_retrieve_direct(AggState *aggstate)
 				if (!TupIsNull(outerslot))
 				{
 					/*
-					 * Make a copy of the first input tuple; we will use this
-					 * for comparisons (in group mode) and for projection.
+					 * 复制第一个输入元组；我们将在分组模式下用它进行比较和投影。
 					 */
 					aggstate->grp_firstTuple = ExecCopySlotHeapTuple(outerslot);
 				}
 				else
 				{
-					/* outer plan produced no tuples at all */
+					/* 外层计划根本没有产生任何元组 */
 					if (hasGroupingSets)
 					{
 						/*
-						 * If there was no input at all, we need to project
-						 * rows only if there are grouping sets of size 0.
-						 * Note that this implies that there can't be any
-						 * references to ungrouped Vars, which would otherwise
-						 * cause issues with the empty output slot.
+						 * 如果根本没有任何输入，则只有在存在大小为 0 的分组集时才需要投影行。
+						 * 注意，这意味着不可能存在对未分组 Var 的引用，否则空输出槽会产生
+						 * 问题。
 						 *
-						 * XXX: This is no longer true, we currently deal with
-						 * this in finalize_aggregates().
+						 * XXX：这已不再成立，我们目前在 finalize_aggregates() 中处理此情况。
 						 */
 						aggstate->input_done = true;
 
@@ -2482,10 +2311,8 @@ agg_retrieve_direct(AggState *aggstate)
 							if (aggstate->projected_set >= numGroupingSets)
 							{
 								/*
-								 * We can't set agg_done here because we might
-								 * have more phases to do, even though the
-								 * input is empty. So we need to restart the
-								 * whole outer loop.
+								 * 这里不能设置 agg_done，因为即便输入为空，我们仍可能有更多阶段需要
+								 * 执行。因此必须重启整个外层循环。
 								 */
 								break;
 							}
@@ -2497,7 +2324,7 @@ agg_retrieve_direct(AggState *aggstate)
 					else
 					{
 						aggstate->agg_done = true;
-						/* If we are grouping, we should produce no tuples too */
+						/* 如果是分组聚合，我们也不应产生任何元组 */
 						if (node->aggstrategy != AGG_PLAIN)
 							return NULL;
 					}
@@ -2505,33 +2332,32 @@ agg_retrieve_direct(AggState *aggstate)
 			}
 
 			/*
-			 * Initialize working state for a new input tuple group.
+			 * 为新的输入元组分组初始化工作状态。
 			 */
 			initialize_aggregates(aggstate, pergroups, numReset);
 
 			if (aggstate->grp_firstTuple != NULL)
 			{
 				/*
-				 * Store the copied first input tuple in the tuple table slot
-				 * reserved for it.  The tuple will be deleted when it is
-				 * cleared from the slot.
+				 * 将复制的第一个输入元组存入为其预留的元组表槽中。该元组将在从槽中
+				 * 清除时被删除。
 				 */
 				ExecForceStoreHeapTuple(aggstate->grp_firstTuple,
 										firstSlot, true);
-				aggstate->grp_firstTuple = NULL;	/* don't keep two pointers */
+				aggstate->grp_firstTuple = NULL;	/* 不要保留两个指针 */
 
-				/* set up for first advance_aggregates call */
+				/* 为首次调用 advance_aggregates 做好准备 */
 				tmpcontext->ecxt_outertuple = firstSlot;
 
 				/*
-				 * Process each outer-plan tuple, and then fetch the next one,
-				 * until we exhaust the outer plan or cross a group boundary.
+				 * 处理每个外层计划元组，然后获取下一个，直到耗尽外层计划或跨越分组
+				 * 边界。
 				 */
 				for (;;)
 				{
 					/*
-					 * During phase 1 only of a mixed agg, we need to update
-					 * hashtables as well in advance_aggregates.
+					 * 仅在混合聚合的第 1 阶段，我们还需要同时在 advance_aggregates 中
+					 * 更新哈希表。
 					 */
 					if (aggstate->aggstrategy == AGG_MIXED &&
 						aggstate->current_phase == 1)
@@ -2539,18 +2365,18 @@ agg_retrieve_direct(AggState *aggstate)
 						lookup_hash_entries(aggstate);
 					}
 
-					/* Advance the aggregates (or combine functions) */
+					/* 推进聚合（或合并函数） */
 					advance_aggregates(aggstate);
 
-					/* Reset per-input-tuple context after each tuple */
+					/* 处理每个元组后重置每输入元组上下文 */
 					ResetExprContext(tmpcontext);
 
 					outerslot = fetch_input_tuple(aggstate);
 					if (TupIsNull(outerslot))
 					{
-						/* no more outer-plan tuples available */
+						/* 没有更多可用的外层计划元组 */
 
-						/* if we built hash tables, finalize any spills */
+						/* 如果构建了哈希表，则收尾所有落盘操作 */
 						if (aggstate->aggstrategy == AGG_MIXED &&
 							aggstate->current_phase == 1)
 							hashagg_finish_initial_spills(aggstate);
@@ -2566,12 +2392,11 @@ agg_retrieve_direct(AggState *aggstate)
 							break;
 						}
 					}
-					/* set up for next advance_aggregates call */
+					/* 为下一次调用 advance_aggregates 做好准备 */
 					tmpcontext->ecxt_outertuple = outerslot;
 
 					/*
-					 * If we are grouping, check whether we've crossed a group
-					 * boundary.
+					 * 如果正在执行分组，则检查是否已跨越分组边界。
 					 */
 					if (node->aggstrategy != AGG_PLAIN && node->numCols > 0)
 					{
@@ -2587,12 +2412,10 @@ agg_retrieve_direct(AggState *aggstate)
 			}
 
 			/*
-			 * Use the representative input tuple for any references to
-			 * non-aggregated input columns in aggregate direct args, the node
-			 * qual, and the tlist.  (If we are not grouping, and there are no
-			 * input rows at all, we will come here with an empty firstSlot
-			 * ... but if not grouping, there can't be any references to
-			 * non-aggregated input columns, so no problem.)
+			 * 对于聚合直接参数、节点 qual 和 tlist 中任何对非聚合输入列的引用，
+			 * 均使用代表输入元组。（如果未进行分组，且根本没有任何输入行，我们
+			 * 会带着空的 firstSlot 来到这里……但既然未分组，就不可能存在对非聚合
+			 * 输入列的引用，所以没有问题。）
 			 */
 			econtext->ecxt_outertuple = firstSlot;
 		}
@@ -2610,20 +2433,20 @@ agg_retrieve_direct(AggState *aggstate)
 							pergroups[currentSet]);
 
 		/*
-		 * If there's no row to project right now, we must continue rather
-		 * than returning a null since there might be more groups.
+		 * 如果当前没有可投影的行，我们必须继续循环而不能返回 NULL，因为可能
+		 * 还有更多分组。
 		 */
 		result = project_aggregates(aggstate);
 		if (result)
 			return result;
 	}
 
-	/* No more groups */
+	/* 没有更多分组 */
 	return NULL;
 }
 
 /*
- * ExecAgg for hashed case: read input and build hash table
+ * 哈希情况下的 ExecAgg：读取输入并构建哈希表
  */
 static void
 agg_fill_hash_table(AggState *aggstate)
@@ -2632,8 +2455,7 @@ agg_fill_hash_table(AggState *aggstate)
 	ExprContext *tmpcontext = aggstate->tmpcontext;
 
 	/*
-	 * Process each outer-plan tuple, and then fetch the next one, until we
-	 * exhaust the outer plan.
+	 * 处理每个外层计划元组，然后获取下一个，直到耗尽外层计划。
 	 */
 	for (;;)
 	{
@@ -2641,43 +2463,39 @@ agg_fill_hash_table(AggState *aggstate)
 		if (TupIsNull(outerslot))
 			break;
 
-		/* set up for lookup_hash_entries and advance_aggregates */
+		/* 为 lookup_hash_entries 和 advance_aggregates 做好准备 */
 		tmpcontext->ecxt_outertuple = outerslot;
 
-		/* Find or build hashtable entries */
+		/* 查找或构建哈希表条目 */
 		lookup_hash_entries(aggstate);
 
-		/* Advance the aggregates (or combine functions) */
+		/* 推进聚合（或合并函数） */
 		advance_aggregates(aggstate);
 
 		/*
-		 * Reset per-input-tuple context after each tuple, but note that the
-		 * hash lookups do this too
+		 * 处理每个元组后重置每输入元组上下文，但注意哈希查找也会执行此操作
 		 */
 		ResetExprContext(aggstate->tmpcontext);
 	}
 
-	/* finalize spills, if any */
+	/* 收尾落盘操作（如有） */
 	hashagg_finish_initial_spills(aggstate);
 
 	aggstate->table_filled = true;
-	/* Initialize to walk the first hash table */
+	/* 初始化以遍历第一个哈希表 */
 	select_current_set(aggstate, 0, true);
 	ResetTupleHashIterator(aggstate->perhash[0].hashtable,
 						   &aggstate->perhash[0].hashiter);
 }
 
 /*
- * If any data was spilled during hash aggregation, reset the hash table and
- * reprocess one batch of spilled data. After reprocessing a batch, the hash
- * table will again contain data, ready to be consumed by
- * agg_retrieve_hash_table_in_memory().
+ * 如果在哈希聚合期间有任何数据落盘，则重置哈希表并重新处理一批落盘
+ * 数据。重新处理一批后，哈希表将再次包含数据，可供
+ * agg_retrieve_hash_table_in_memory() 消费。
  *
- * Should only be called after all in memory hash table entries have been
- * finalized and emitted.
+ * 仅应在所有内存中的哈希表条目均已最终化并发出后调用。
  *
- * Return false when input is exhausted and there's no more work to be done;
- * otherwise return true.
+ * 当输入已耗尽且没有更多工作要做时返回 false；否则返回 true。
  */
 static bool
 agg_refill_hash_table(AggState *aggstate)
@@ -2691,7 +2509,7 @@ agg_refill_hash_table(AggState *aggstate)
 	if (aggstate->hash_batches == NIL)
 		return false;
 
-	/* hash_batches is a stack, with the top item at the end of the list */
+	/* hash_batches 是一个栈，栈顶项位于链表末尾 */
 	batch = llast(aggstate->hash_batches);
 	aggstate->hash_batches = list_delete_last(aggstate->hash_batches);
 
@@ -2700,16 +2518,15 @@ agg_refill_hash_table(AggState *aggstate)
 						&aggstate->hash_ngroups_limit, NULL);
 
 	/*
-	 * Each batch only processes one grouping set; set the rest to NULL so
-	 * that advance_aggregates() knows to ignore them. We don't touch
-	 * pergroups for sorted grouping sets here, because they will be needed if
-	 * we rescan later. The expressions for sorted grouping sets will not be
-	 * evaluated after we recompile anyway.
+	 * 每个批次仅处理一个分组集；将其余项设为 NULL，以便
+	 * advance_aggregates() 知道忽略它们。这里不改动已排序分组集的
+	 * pergroups，因为稍后重新扫描时会用到它们。无论如何，重新编译后
+	 * 也不会再求值已排序分组集的表达式。
 	 */
 	MemSet(aggstate->hash_pergroup, 0,
 		   sizeof(AggStatePerGroup) * aggstate->num_hashes);
 
-	/* free memory and reset hash tables */
+	/* 释放内存并重置哈希表 */
 	ReScanExprContext(aggstate->hashcontext);
 	for (int setno = 0; setno < aggstate->num_hashes; setno++)
 		ResetTupleHashTable(aggstate->perhash[setno].hashtable);
@@ -2717,9 +2534,8 @@ agg_refill_hash_table(AggState *aggstate)
 	aggstate->hash_ngroups_current = 0;
 
 	/*
-	 * In AGG_MIXED mode, hash aggregation happens in phase 1 and the output
-	 * happens in phase 0. So, we switch to phase 1 when processing a batch,
-	 * and back to phase 0 after the batch is done.
+	 * 在 AGG_MIXED 模式下，哈希聚合发生在第 1 阶段，输出发生在第 0 阶段。
+	 * 因此，在处理批次时切换到第 1 阶段，批次完成后切回第 0 阶段。
 	 */
 	Assert(aggstate->current_phase == 0);
 	if (aggstate->phase->aggstrategy == AGG_MIXED)
@@ -2733,11 +2549,10 @@ agg_refill_hash_table(AggState *aggstate)
 	perhash = &aggstate->perhash[aggstate->current_set];
 
 	/*
-	 * Spilled tuples are always read back as MinimalTuples, which may be
-	 * different from the outer plan, so recompile the aggregate expressions.
+	 * 落盘元组总是作为 MinimalTuple 读回，可能与外层计划不同，因此重新
+	 * 编译聚合表达式。
 	 *
-	 * We still need the NULL check, because we are only processing one
-	 * grouping set at a time and the rest will be NULL.
+	 * 我们仍需要 NULL 检查，因为一次只处理一个分组集，其余分组集为 NULL。
 	 */
 	hashagg_recompile_expressions(aggstate, true, true);
 
@@ -2780,29 +2595,27 @@ agg_refill_hash_table(AggState *aggstate)
 			if (!spill_initialized)
 			{
 				/*
-				 * Avoid initializing the spill until we actually need it so
-				 * that we don't assign tapes that will never be used.
+				 * 推迟落盘初始化直到确实需要时再执行，以免分配永远不会用到的磁带。
 				 */
 				spill_initialized = true;
 				hashagg_spill_init(&spill, tapeset, batch->used_bits,
 								   batch->input_card, aggstate->hashentrysize);
 			}
-			/* no memory for a new group, spill */
+			/* 没有内存容纳新分组，执行落盘 */
 			hashagg_spill_tuple(aggstate, &spill, spillslot, hash);
 
 			aggstate->hash_pergroup[batch->setno] = NULL;
 		}
 
 		/*
-		 * Reset per-input-tuple context after each tuple, but note that the
-		 * hash lookups do this too
+		 * 处理每个元组后重置每输入元组上下文，但注意哈希查找也会执行此操作
 		 */
 		ResetExprContext(aggstate->tmpcontext);
 	}
 
 	LogicalTapeClose(batch->input_tape);
 
-	/* change back to phase 0 */
+	/* 切回第 0 阶段 */
 	aggstate->current_phase = 0;
 	aggstate->phase = &aggstate->phases[aggstate->current_phase];
 
@@ -2816,7 +2629,7 @@ agg_refill_hash_table(AggState *aggstate)
 
 	aggstate->hash_spill_mode = false;
 
-	/* prepare to walk the first hash table */
+	/* 准备遍历第一个哈希表 */
 	select_current_set(aggstate, batch->setno, true);
 	ResetTupleHashIterator(aggstate->perhash[batch->setno].hashtable,
 						   &aggstate->perhash[batch->setno].hashiter);
@@ -2827,11 +2640,10 @@ agg_refill_hash_table(AggState *aggstate)
 }
 
 /*
- * ExecAgg for hashed case: retrieving groups from hash table
+ * 哈希情况下的 ExecAgg：从哈希表获取分组
  *
- * After exhausting in-memory tuples, also try refilling the hash table using
- * previously-spilled tuples. Only returns NULL after all in-memory and
- * spilled tuples are exhausted.
+ * 耗尽内存中的元组后，还尝试用先前落盘的元组重新填充哈希表。只有当
+ * 内存中和落盘的所有元组都耗尽后才返回 NULL。
  */
 static TupleTableSlot *
 agg_retrieve_hash_table(AggState *aggstate)
@@ -2855,8 +2667,7 @@ agg_retrieve_hash_table(AggState *aggstate)
 }
 
 /*
- * Retrieve the groups from the in-memory hash tables without considering any
- * spilled tuples.
+ * 在不考虑任何落盘元组的情况下，从内存哈希表中获取分组。
  */
 static TupleTableSlot *
 agg_retrieve_hash_table_in_memory(AggState *aggstate)
@@ -2870,23 +2681,22 @@ agg_retrieve_hash_table_in_memory(AggState *aggstate)
 	AggStatePerHash perhash;
 
 	/*
-	 * get state info from node.
+	 * 从节点获取状态信息。
 	 *
-	 * econtext is the per-output-tuple expression context.
+	 * econtext 是每输出元组表达式上下文。
 	 */
 	econtext = aggstate->ss.ps.ps_ExprContext;
 	peragg = aggstate->peragg;
 	firstSlot = aggstate->ss.ss_ScanTupleSlot;
 
 	/*
-	 * Note that perhash (and therefore anything accessed through it) can
-	 * change inside the loop, as we change between grouping sets.
+	 * 注意，当我们在循环中切换分组集时，perhash（以及通过它访问的任何
+	 * 内容）都可能发生变化。
 	 */
 	perhash = &aggstate->perhash[aggstate->current_set];
 
 	/*
-	 * We loop retrieving groups until we find one satisfying
-	 * aggstate->ss.ps.qual
+	 * 我们循环获取分组，直到找到满足 aggstate->ss.ps.qual 的分组
 	 */
 	for (;;)
 	{
@@ -2897,7 +2707,7 @@ agg_retrieve_hash_table_in_memory(AggState *aggstate)
 		CHECK_FOR_INTERRUPTS();
 
 		/*
-		 * Find the next entry in the hash table
+		 * 在哈希表中查找下一个条目
 		 */
 		entry = ScanTupleHashTable(hashtable, &perhash->hashiter);
 		if (entry == NULL)
@@ -2907,8 +2717,7 @@ agg_retrieve_hash_table_in_memory(AggState *aggstate)
 			if (nextset < aggstate->num_hashes)
 			{
 				/*
-				 * Switch to next grouping set, reinitialize, and restart the
-				 * loop.
+				 * 切换到下一个分组集，重新初始化，然后重新开始循环。
 				 */
 				select_current_set(aggstate, nextset, true);
 
@@ -2925,17 +2734,15 @@ agg_retrieve_hash_table_in_memory(AggState *aggstate)
 		}
 
 		/*
-		 * Clear the per-output-tuple context for each group
+		 * 为每个分组清理每输出元组上下文
 		 *
-		 * We intentionally don't use ReScanExprContext here; if any aggs have
-		 * registered shutdown callbacks, they mustn't be called yet, since we
-		 * might not be done with that agg.
+		 * 这里刻意不使用 ReScanExprContext；如果任何聚合已注册关闭回调，
+		 * 此时不得调用它们，因为我们可能尚未完成该聚合的处理。
 		 */
 		ResetExprContext(econtext);
 
 		/*
-		 * Transform representative tuple back into one with the right
-		 * columns.
+		 * 将代表元组转换回具有正确列的元组。
 		 */
 		ExecStoreMinimalTuple(TupleHashEntryGetTuple(entry), hashslot, false);
 		slot_getallattrs(hashslot);
@@ -2956,8 +2763,7 @@ agg_retrieve_hash_table_in_memory(AggState *aggstate)
 		pergroup = (AggStatePerGroup) TupleHashEntryGetAdditional(hashtable, entry);
 
 		/*
-		 * Use the representative input tuple for any references to
-		 * non-aggregated input columns in the qual and tlist.
+		 * 对于 qual 和 tlist 中任何对非聚合输入列的引用，均使用代表输入元组。
 		 */
 		econtext->ecxt_outertuple = firstSlot;
 
@@ -2972,15 +2778,14 @@ agg_retrieve_hash_table_in_memory(AggState *aggstate)
 			return result;
 	}
 
-	/* No more groups */
+	/* 没有更多分组 */
 	return NULL;
 }
 
 /*
  * hashagg_spill_init
  *
- * Called after we determined that spilling is necessary. Chooses the number
- * of partitions to create, and initializes them.
+ * 在确定需要落盘后调用。选择要创建的分区数，并初始化这些分区。
  */
 static void
 hashagg_spill_init(HashAggSpill *spill, LogicalTapeSet *tapeset, int used_bits,
@@ -3022,8 +2827,7 @@ hashagg_spill_init(HashAggSpill *spill, LogicalTapeSet *tapeset, int used_bits,
 /*
  * hashagg_spill_tuple
  *
- * No room for new groups in the hash table. Save for later in the appropriate
- * partition.
+ * 哈希表中已无空间容纳新分组。将其保存到合适的分区以备后用。
  */
 static Size
 hashagg_spill_tuple(AggState *aggstate, HashAggSpill *spill,
@@ -3038,7 +2842,7 @@ hashagg_spill_tuple(AggState *aggstate, HashAggSpill *spill,
 
 	Assert(spill->partitions != NULL);
 
-	/* spill only attributes that we actually need */
+	/* 仅落盘我们实际需要的属性 */
 	if (!aggstate->all_cols_needed)
 	{
 		spillslot = aggstate->hash_spill_wslot;
@@ -3069,9 +2873,8 @@ hashagg_spill_tuple(AggState *aggstate, HashAggSpill *spill,
 	spill->ntuples[partition]++;
 
 	/*
-	 * All hash values destined for a given partition have some bits in
-	 * common, which causes bad HLL cardinality estimates. Hash the hash to
-	 * get a more uniform distribution.
+	 * 发往给定分区的所有哈希值都有若干公共位，这会导致 HLL 基数估算
+	 * 不准。对哈希值再次哈希以获得更均匀的分布。
 	 */
 	addHyperLogLog(&spill->hll_card[partition], hash_bytes_uint32(hash));
 
@@ -3092,8 +2895,7 @@ hashagg_spill_tuple(AggState *aggstate, HashAggSpill *spill,
 /*
  * hashagg_batch_new
  *
- * Construct a HashAggBatch item, which represents one iteration of HashAgg to
- * be done.
+ * 构造一个 HashAggBatch 项，表示待执行的一轮 HashAgg 迭代。
  */
 static HashAggBatch *
 hashagg_batch_new(LogicalTape *input_tape, int setno,
@@ -3112,7 +2914,7 @@ hashagg_batch_new(LogicalTape *input_tape, int setno,
 
 /*
  * hashagg_batch_read
- * 		read the next tuple from a batch's tape.  Return NULL if no more.
+ * 		从批次的磁带读取下一个元组。若没有更多元组则返回 NULL。
  */
 static MinimalTuple
 hashagg_batch_read(HashAggBatch *batch, uint32 *hashp)
@@ -3159,9 +2961,8 @@ hashagg_batch_read(HashAggBatch *batch, uint32 *hashp)
 /*
  * hashagg_finish_initial_spills
  *
- * After a HashAggBatch has been processed, it may have spilled tuples to
- * disk. If so, turn the spilled partitions into new batches that must later
- * be executed.
+ * 处理完一个 HashAggBatch 后，它可能已将元组落盘到磁盘。如果确实
+ * 落盘，则将落盘分区转换为稍后必须执行的新批次。
  */
 static void
 hashagg_finish_initial_spills(AggState *aggstate)
@@ -3180,9 +2981,8 @@ hashagg_finish_initial_spills(AggState *aggstate)
 		}
 
 		/*
-		 * We're not processing tuples from outer plan any more; only
-		 * processing batches of spilled tuples. The initial spill structures
-		 * are no longer needed.
+		 * 我们不再处理来自外层计划的元组，而只处理落盘元组的批次。不再需要
+		 * 初始落盘结构体。
 		 */
 		pfree(aggstate->hash_spills);
 		aggstate->hash_spills = NULL;
@@ -3195,7 +2995,7 @@ hashagg_finish_initial_spills(AggState *aggstate)
 /*
  * hashagg_spill_finish
  *
- * Transform spill partitions into new batches.
+ * 将落盘分区转换为新批次。
  */
 static void
 hashagg_spill_finish(AggState *aggstate, HashAggSpill *spill, int setno)
@@ -3204,7 +3004,7 @@ hashagg_spill_finish(AggState *aggstate, HashAggSpill *spill, int setno)
 	int			used_bits = 32 - spill->shift;
 
 	if (spill->npartitions == 0)
-		return;					/* didn't spill */
+		return;					/* 未落盘 */
 
 	for (i = 0; i < spill->npartitions; i++)
 	{
@@ -3212,14 +3012,14 @@ hashagg_spill_finish(AggState *aggstate, HashAggSpill *spill, int setno)
 		HashAggBatch *new_batch;
 		double		cardinality;
 
-		/* if the partition is empty, don't create a new batch of work */
+		/* 如果分区为空，则不创建新的工作批次 */
 		if (spill->ntuples[i] == 0)
 			continue;
 
 		cardinality = estimateHyperLogLog(&spill->hll_card[i]);
 		freeHyperLogLog(&spill->hll_card[i]);
 
-		/* rewinding frees the buffer while not in use */
+		/* 重绕可在不使用时释放缓冲区 */
 		LogicalTapeRewindForRead(tape, HASHAGG_READ_BUFFER_SIZE);
 
 		new_batch = hashagg_batch_new(tape, setno,
@@ -3235,12 +3035,12 @@ hashagg_spill_finish(AggState *aggstate, HashAggSpill *spill, int setno)
 }
 
 /*
- * Free resources related to a spilled HashAgg.
+ * 释放与已落盘 HashAgg 相关的资源。
  */
 static void
 hashagg_reset_spill_state(AggState *aggstate)
 {
-	/* free spills from initial pass */
+	/* 释放初始趟的落盘结构 */
 	if (aggstate->hash_spills != NULL)
 	{
 		int			setno;
@@ -3256,11 +3056,11 @@ hashagg_reset_spill_state(AggState *aggstate)
 		aggstate->hash_spills = NULL;
 	}
 
-	/* free batches */
+	/* 释放批次 */
 	list_free_deep(aggstate->hash_batches);
 	aggstate->hash_batches = NIL;
 
-	/* close tape set */
+	/* 关闭磁带集 */
 	if (aggstate->hash_tapeset != NULL)
 	{
 		LogicalTapeSetClose(aggstate->hash_tapeset);
@@ -3272,8 +3072,7 @@ hashagg_reset_spill_state(AggState *aggstate)
 /* -----------------
  * ExecInitAgg
  *
- *	Creates the run-time information for the agg node produced by the
- *	planner and initializes its outer subtree.
+ * 	为规划器生成的 agg 节点创建运行时信息，并初始化其外层子树。
  *
  * -----------------
  */
@@ -3304,11 +3103,11 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 	bool		use_hashing = (node->aggstrategy == AGG_HASHED ||
 							   node->aggstrategy == AGG_MIXED);
 
-	/* check for unsupported flags */
+	/* 检查不支持的标志 */
 	Assert(!(eflags & (EXEC_FLAG_BACKWARD | EXEC_FLAG_MARK)));
 
 	/*
-	 * create state structure
+	 * 创建状态结构体
 	 */
 	aggstate = makeNode(AggState);
 	aggstate->ss.ps.plan = (Plan *) node;
@@ -3335,15 +3134,14 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 	aggstate->sort_out = NULL;
 
 	/*
-	 * phases[0] always exists, but is dummy in sorted/plain mode
+	 * phases[0] 始终存在，但在排序/普通模式下是占位哑元
 	 */
 	numPhases = (use_hashing ? 1 : 2);
 	numHashes = (use_hashing ? 1 : 0);
 
 	/*
-	 * Calculate the maximum number of grouping sets in any phase; this
-	 * determines the size of some allocations.  Also calculate the number of
-	 * phases, since all hashed/mixed nodes contribute to only a single phase.
+	 * 计算任意阶段中的最大分组集数；这决定部分分配的大小。同时计算
+	 * 阶段数，因为所有哈希/混合节点都只贡献单个阶段。
 	 */
 	if (node->groupingSets)
 	{
@@ -3357,8 +3155,8 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 								  list_length(agg->groupingSets));
 
 			/*
-			 * additional AGG_HASHED aggs become part of phase 0, but all
-			 * others add an extra phase.
+			 * 额外的 AGG_HASHED 聚合节点归入第 0 阶段，而其他所有聚合节点都会
+			 * 额外增加一个阶段。
 			 */
 			if (agg->aggstrategy != AGG_HASHED)
 				++numPhases;
@@ -3373,18 +3171,15 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 	aggstate->aggcontexts = palloc0_array(ExprContext *, numGroupingSets);
 
 	/*
-	 * Create expression contexts.  We need three or more, one for
-	 * per-input-tuple processing, one for per-output-tuple processing, one
-	 * for all the hashtables, and one for each grouping set.  The per-tuple
-	 * memory context of the per-grouping-set ExprContexts (aggcontexts)
-	 * replaces the standalone memory context formerly used to hold transition
-	 * values.  We cheat a little by using ExecAssignExprContext() to build
-	 * all of them.
+	 * 创建表达式上下文。我们需要三个或更多个：一个用于每输入元组处理，
+	 * 一个用于每输出元组处理，一个用于所有哈希表，另外每个分组集各有
+	 * 一个。各分组集的 ExprContext（aggcontexts）的每元组内存上下文
+	 * 替代了此前专门用于存放状态转移值的独立内存上下文。我们这里取了点
+	 * 巧，使用 ExecAssignExprContext() 来构建所有这些上下文。
 	 *
-	 * NOTE: the details of what is stored in aggcontexts and what is stored
-	 * in the regular per-query memory context are driven by a simple
-	 * decision: we want to reset the aggcontext at group boundaries (if not
-	 * hashing) and in ExecReScanAgg to recover no-longer-wanted space.
+	 * 注意：哪些内容存放在 aggcontexts 中、哪些存放在常规 per-query
+	 * 内存上下文中，由一个简单的原则决定：我们希望在分组边界（非哈希时）
+	 * 以及 ExecReScanAgg 中重置 aggcontext，以回收不再需要的空间。
 	 */
 	ExecAssignExprContext(estate, &aggstate->ss.ps);
 	aggstate->tmpcontext = aggstate->ss.ps.ps_ExprContext;
@@ -3401,10 +3196,10 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 	ExecAssignExprContext(estate, &aggstate->ss.ps);
 
 	/*
-	 * Initialize child nodes.
+	 * 初始化子节点。
 	 *
-	 * If we are doing a hashed aggregation then the child plan does not need
-	 * to handle REWIND efficiently; see ExecReScanAgg.
+	 * 如果执行哈希聚合，则子计划无需高效处理 REWIND；参见
+	 * ExecReScanAgg。
 	 */
 	if (node->aggstrategy == AGG_HASHED)
 		eflags &= ~EXEC_FLAG_REWIND;
@@ -3412,7 +3207,7 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 	outerPlanState(aggstate) = ExecInitNode(outerPlan, estate, eflags);
 
 	/*
-	 * initialize source tuple type.
+	 * 初始化源元组类型。
 	 */
 	aggstate->ss.ps.outerops =
 		ExecGetResultSlotOps(outerPlanState(&aggstate->ss),
@@ -3424,8 +3219,8 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 	scanDesc = aggstate->ss.ss_ScanTupleSlot->tts_tupleDescriptor;
 
 	/*
-	 * If there are more than two phases (including a potential dummy phase
-	 * 0), input will be resorted using tuplesort. Need a slot for that.
+	 * 如果阶段数超过两个（含可能存在的哑元阶段 0），则输入将使用
+	 * tuplesort 重新排序。为此需要一个槽。
 	 */
 	if (numPhases > 2)
 	{
@@ -3433,18 +3228,14 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 													 &TTSOpsMinimalTuple);
 
 		/*
-		 * The output of the tuplesort, and the output from the outer child
-		 * might not use the same type of slot. In most cases the child will
-		 * be a Sort, and thus return a TTSOpsMinimalTuple type slot - but the
-		 * input can also be presorted due an index, in which case it could be
-		 * a different type of slot.
+		 * tuplesort 的输出和外层子节点的输出可能使用不同类型的槽。多数情况
+		 * 下，子节点是 Sort，因而返回 TTSOpsMinimalTuple 类型的槽——但输入也
+		 * 可能因索引而预排序，此时可能返回其他类型的槽。
 		 *
-		 * XXX: For efficiency it would be good to instead/additionally
-		 * generate expressions with corresponding settings of outerops* for
-		 * the individual phases - deforming is often a bottleneck for
-		 * aggregations with lots of rows per group. If there's multiple
-		 * sorts, we know that all but the first use TTSOpsMinimalTuple (via
-		 * the nodeAgg.c internal tuplesort).
+		 * XXX：为提升效率，最好改为/额外针对各阶段生成具有相应 outerops*
+		 * 设置的表达式——对于每组行数很多的聚合，解包（deforming）往往是
+		 * 瓶颈。如果存在多个排序阶段，我们知道除第一个之外的所有阶段都使用
+		 * TTSOpsMinimalTuple（经由 nodeAgg.c 内部 tuplesort）。
 		 */
 		if (aggstate->ss.ps.outeropsfixed &&
 			aggstate->ss.ps.outerops != &TTSOpsMinimalTuple)
@@ -3452,29 +3243,27 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 	}
 
 	/*
-	 * Initialize result type, slot and projection.
+	 * 初始化结果类型、槽和投影。
 	 */
 	ExecInitResultTupleSlotTL(&aggstate->ss.ps, &TTSOpsVirtual);
 	ExecAssignProjectionInfo(&aggstate->ss.ps, NULL);
 
 	/*
-	 * initialize child expressions
+	 * 初始化子表达式
 	 *
-	 * We expect the parser to have checked that no aggs contain other agg
-	 * calls in their arguments (and just to be sure, we verify it again while
-	 * initializing the plan node).  This would make no sense under SQL
-	 * semantics, and it's forbidden by the spec.  Because it is true, we
-	 * don't need to worry about evaluating the aggs in any particular order.
+	 * 我们预期解析器已检查过没有任何聚合在其参数中包含其他聚合调用（且为
+	 * 保险起见，我们在初始化计划节点时再次验证）。这在 SQL 语义下毫无
+	 * 意义，且规范明令禁止。正因如此，我们无需担心以何种顺序求值各聚合。
 	 *
-	 * Note: execExpr.c finds Aggrefs for us, and adds them to aggstate->aggs.
-	 * Aggrefs in the qual are found here; Aggrefs in the targetlist are found
-	 * during ExecAssignProjectionInfo, above.
+	 * 注意：execExpr.c 会替我们查找 Aggref 并将其添加到 aggstate->aggs。
+	 * qual 中的 Aggref 在此处找到；目标列表中的 Aggref 在上方
+	 * ExecAssignProjectionInfo 期间找到。
 	 */
 	aggstate->ss.ps.qual =
 		ExecInitQual(node->plan.qual, (PlanState *) aggstate);
 
 	/*
-	 * We should now have found all Aggrefs in the targetlist and quals.
+	 * 现在我们应该已找出目标列表和 quals 中的所有 Aggref。
 	 */
 	numaggrefs = list_length(aggstate->aggs);
 	max_aggno = -1;
@@ -3490,8 +3279,8 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 	aggstate->numtrans = numtrans = max_transno + 1;
 
 	/*
-	 * For each phase, prepare grouping set data and fmgr lookup data for
-	 * compare functions.  Accumulate all_grouped_cols in passing.
+	 * 为每个阶段准备分组集数据以及比较函数的 fmgr 查找数据。顺带累积
+	 * all_grouped_cols。
 	 */
 	aggstate->phases = palloc0_array(AggStatePerPhaseData, numPhases);
 
@@ -3534,11 +3323,11 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 			i = phasedata->numsets++;
 			perhash = &aggstate->perhash[i];
 
-			/* phase 0 always points to the "real" Agg in the hash case */
+			/* 在哈希情况下，第 0 阶段总是指向 "真实" 的 Agg 节点 */
 			phasedata->aggnode = node;
 			phasedata->aggstrategy = node->aggstrategy;
 
-			/* but the actual Agg node representing this hash is saved here */
+			/* 但表示此哈希的实际 Agg 节点保存在这里 */
 			perhash->aggnode = aggnode;
 
 			phasedata->gset_lengths[i] = perhash->numCols = aggnode->numCols;
@@ -3569,7 +3358,7 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 					int			current_length = list_length(lfirst(l));
 					Bitmapset  *cols = NULL;
 
-					/* planner forces this to be correct */
+					/* 规划器强制保证此处正确 */
 					for (j = 0; j < current_length; ++j)
 						cols = bms_add_member(cols, aggnode->grpColIdx[j]);
 
@@ -3591,26 +3380,25 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 			}
 
 			/*
-			 * If we are grouping, precompute fmgr lookup data for inner loop.
+			 * 如果正在分组，则为内层循环预先计算 fmgr 查找数据。
 			 */
 			if (aggnode->aggstrategy == AGG_SORTED)
 			{
 				/*
-				 * Build a separate function for each subset of columns that
-				 * need to be compared.
+				 * 为每组需要比较的列子集构建独立的函数。
 				 */
 				phasedata->eqfunctions = palloc0_array(ExprState *, aggnode->numCols);
 
-				/* for each grouping set */
+				/* 遍历每个分组集 */
 				for (int k = 0; k < phasedata->numsets; k++)
 				{
 					int			length = phasedata->gset_lengths[k];
 
-					/* nothing to do for empty grouping set */
+					/* 空分组集无需处理 */
 					if (length == 0)
 						continue;
 
-					/* if we already had one of this length, it'll do */
+					/* 如果已有此长度的函数，直接复用即可 */
 					if (phasedata->eqfunctions[length - 1] != NULL)
 						continue;
 
@@ -3623,7 +3411,7 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 											   (PlanState *) aggstate);
 				}
 
-				/* and for all grouped columns, unless already computed */
+				/* 以及所有分组列（除非已计算） */
 				if (aggnode->numCols > 0 &&
 					phasedata->eqfunctions[aggnode->numCols - 1] == NULL)
 				{
@@ -3644,15 +3432,15 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 	}
 
 	/*
-	 * Convert all_grouped_cols to a descending-order list.
+	 * 将 all_grouped_cols 转换为降序列表。
 	 */
 	i = -1;
 	while ((i = bms_next_member(all_grouped_cols, i)) >= 0)
 		aggstate->all_grouped_cols = lcons_int(i, aggstate->all_grouped_cols);
 
 	/*
-	 * Set up aggregate-result storage in the output expr context, and also
-	 * allocate my private per-agg working storage
+	 * 在输出表达式上下文中设置聚合结果存储，并分配我私有的每聚合工作
+	 * 存储空间
 	 */
 	econtext = aggstate->ss.ps.ps_ExprContext;
 	econtext->ecxt_aggvalues = palloc0_array(Datum, numaggs);
@@ -3680,7 +3468,7 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 	}
 
 	/*
-	 * Hashing can only appear in the initial phase.
+	 * 哈希只能出现在初始阶段。
 	 */
 	if (use_hashing)
 	{
@@ -3692,7 +3480,7 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 		aggstate->hash_spill_wslot = ExecInitExtraTupleSlot(estate, scanDesc,
 															&TTSOpsVirtual);
 
-		/* this is an array of pointers, not structures */
+		/* 这是指针数组，而非结构体数组 */
 		aggstate->hash_pergroup = pergroups;
 
 		aggstate->hashentrysize = hash_agg_entry_size(aggstate->numtrans,
@@ -3700,10 +3488,8 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 													  node->transitionSpace);
 
 		/*
-		 * Consider all of the grouping sets together when setting the limits
-		 * and estimating the number of partitions. This can be inaccurate
-		 * when there is more than one grouping set, but should still be
-		 * reasonable.
+		 * 在设置限制和估算分区数时，将所有分组集一并考虑。存在多个分组集时
+		 * 这可能不太准确，但应当仍较合理。
 		 */
 		for (int k = 0; k < aggstate->num_hashes; k++)
 			totalGroups += aggstate->perhash[k].aggnode->numGroups;
@@ -3714,21 +3500,20 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 							&aggstate->hash_planned_partitions);
 		find_hash_columns(aggstate);
 
-		/* Skip massive memory allocation if we are just doing EXPLAIN */
+		/* 如果只是执行 EXPLAIN，则跳过大规模内存分配 */
 		if (!(eflags & EXEC_FLAG_EXPLAIN_ONLY))
 			build_hash_tables(aggstate);
 
 		aggstate->table_filled = false;
 
-		/* Initialize this to 1, meaning nothing spilled, yet */
+		/* 初始化为 1，表示尚未落盘 */
 		aggstate->hash_batches_used = 1;
 	}
 
 	/*
-	 * Initialize current phase-dependent values to initial phase. The initial
-	 * phase is 1 (first sort pass) for all strategies that use sorting (if
-	 * hashing is being done too, then phase 0 is processed last); but if only
-	 * hashing is being done, then phase 0 is all there is.
+	 * 将当前与阶段相关的值初始化为初始阶段。对于所有使用排序的策略，
+	 * 初始阶段为 1（第一趟排序；如果同时执行哈希，则第 0 阶段最后处理）；
+	 * 但如果只执行哈希，那么就只有第 0 阶段。
 	 */
 	if (node->aggstrategy == AGG_HASHED)
 	{
@@ -3744,8 +3529,7 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 	}
 
 	/*
-	 * Perform lookups of aggregate function info, and initialize the
-	 * unchanging fields of the per-agg and per-trans data.
+	 * 查找聚合函数信息，并初始化每聚合和每状态转移数据中不变的字段。
 	 */
 	foreach(l, aggstate->aggs)
 	{
@@ -3765,21 +3549,21 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 		Expr	   *finalfnexpr;
 		Oid			aggtranstype;
 
-		/* Planner should have assigned aggregate to correct level */
+		/* 规划器应当已将聚合分配到正确的层级 */
 		Assert(aggref->agglevelsup == 0);
-		/* ... and the split mode should match */
+		/* ... 且拆分模式应当匹配 */
 		Assert(aggref->aggsplit == aggstate->aggsplit);
 
 		peragg = &peraggs[aggref->aggno];
 
-		/* Check if we initialized the state for this aggregate already. */
+		/* 检查是否已为该聚合初始化状态。 */
 		if (peragg->aggref != NULL)
 			continue;
 
 		peragg->aggref = aggref;
 		peragg->transno = aggref->aggtransno;
 
-		/* Fetch the pg_aggregate row */
+		/* 获取 pg_aggregate 行 */
 		aggTuple = SearchSysCache1(AGGFNOID,
 								   ObjectIdGetDatum(aggref->aggfnoid));
 		if (!HeapTupleIsValid(aggTuple))
@@ -3787,7 +3571,7 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 				 aggref->aggfnoid);
 		aggform = (Form_pg_aggregate) GETSTRUCT(aggTuple);
 
-		/* Check permission to call aggregate function */
+		/* 检查调用聚合函数的权限 */
 		aclresult = object_aclcheck(ProcedureRelationId, aggref->aggfnoid, GetUserId(),
 									ACL_EXECUTE);
 		if (aclresult != ACLCHECK_OK)
@@ -3795,11 +3579,11 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 						   get_func_name(aggref->aggfnoid));
 		InvokeFunctionExecuteHook(aggref->aggfnoid);
 
-		/* planner recorded transition state type in the Aggref itself */
+		/* 规划器已在 Aggref 本身中记录状态转移类型 */
 		aggtranstype = aggref->aggtranstype;
 		Assert(OidIsValid(aggtranstype));
 
-		/* Final function only required if we're finalizing the aggregates */
+		/* 只有对聚合执行最终化时才需要最终函数 */
 		if (DO_AGGSPLIT_SKIPFINAL(aggstate->aggsplit))
 			peragg->finalfn_oid = finalfn_oid = InvalidOid;
 		else
@@ -3809,19 +3593,18 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 		deserialfn_oid = InvalidOid;
 
 		/*
-		 * Check if serialization/deserialization is required.  We only do it
-		 * for aggregates that have transtype INTERNAL.
+		 * 检查是否需要序列化/反序列化。我们仅对状态转移类型为 INTERNAL 的
+		 * 聚合执行此操作。
 		 */
 		if (aggtranstype == INTERNALOID)
 		{
 			/*
-			 * The planner should only have generated a serialize agg node if
-			 * every aggregate with an INTERNAL state has a serialization
-			 * function.  Verify that.
+			 * 规划器只应在每个具有 INTERNAL 状态的聚合都有序列化函数时才生成
+			 * 序列化聚合节点。在此进行验证。
 			 */
 			if (DO_AGGSPLIT_SERIALIZE(aggstate->aggsplit))
 			{
-				/* serialization only valid when not running finalfn */
+				/* 序列化仅在不运行 finalfn 时有效 */
 				Assert(DO_AGGSPLIT_SKIPFINAL(aggstate->aggsplit));
 
 				if (!OidIsValid(aggform->aggserialfn))
@@ -3829,10 +3612,10 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 				serialfn_oid = aggform->aggserialfn;
 			}
 
-			/* Likewise for deserialization functions */
+			/* 反序列化函数同理 */
 			if (DO_AGGSPLIT_DESERIALIZE(aggstate->aggsplit))
 			{
-				/* deserialization only valid when combining states */
+				/* 反序列化仅在合并状态时有效 */
 				Assert(DO_AGGSPLIT_COMBINE(aggstate->aggsplit));
 
 				if (!OidIsValid(aggform->aggdeserialfn))
@@ -3841,7 +3624,7 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 			}
 		}
 
-		/* Check that aggregate owner has permission to call component fns */
+		/* 检查聚合所有者是否有权调用各组件函数 */
 		{
 			HeapTuple	procTuple;
 
@@ -3883,29 +3666,27 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 		}
 
 		/*
-		 * Get actual datatypes of the (nominal) aggregate inputs.  These
-		 * could be different from the agg's declared input types, when the
-		 * agg accepts ANY or a polymorphic type.
+		 * 获取聚合（名义）输入的实际数据类型。当聚合接受 ANY 或多态类型时，
+		 * 这些类型可能与聚合声明的输入类型不同。
 		 */
 		numAggTransFnArgs = get_aggregate_argtypes(aggref,
 												   aggTransFnInputTypes);
 
-		/* Count the "direct" arguments, if any */
+		/* 统计 "直接" 参数个数（如有） */
 		numDirectArgs = list_length(aggref->aggdirectargs);
 
-		/* Detect how many arguments to pass to the finalfn */
+		/* 确定要传递给 finalfn 的参数个数 */
 		if (aggform->aggfinalextra)
 			peragg->numFinalArgs = numAggTransFnArgs + 1;
 		else
 			peragg->numFinalArgs = numDirectArgs + 1;
 
-		/* Initialize any direct-argument expressions */
+		/* 初始化所有直接参数表达式 */
 		peragg->aggdirectargs = ExecInitExprList(aggref->aggdirectargs,
 												 (PlanState *) aggstate);
 
 		/*
-		 * build expression trees using actual argument & result types for the
-		 * finalfn, if it exists and is required.
+		 * 如果 finalfn 存在且需要，则使用实际参数和结果类型构建其表达式树。
 		 */
 		if (OidIsValid(finalfn_oid))
 		{
@@ -3920,14 +3701,13 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 			fmgr_info_set_expr((Node *) finalfnexpr, &peragg->finalfn);
 		}
 
-		/* get info about the output value's datatype */
+		/* 获取输出值数据类型的信息 */
 		get_typlenbyval(aggref->aggtype,
 						&peragg->resulttypeLen,
 						&peragg->resulttypeByVal);
 
 		/*
-		 * Build working state for invoking the transition function, if we
-		 * haven't done it already.
+		 * 如果尚未构建，则构建用于调用状态转移函数的工作状态。
 		 */
 		pertrans = &pertransstates[aggref->aggtransno];
 		if (pertrans->aggref == NULL)
@@ -3938,15 +3718,13 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 			Oid			transfn_oid;
 
 			/*
-			 * If this aggregation is performing state combines, then instead
-			 * of using the transition function, we'll use the combine
-			 * function.
+			 * 如果此聚合正在执行状态合并，则使用合并函数而非状态转移函数。
 			 */
 			if (DO_AGGSPLIT_COMBINE(aggstate->aggsplit))
 			{
 				transfn_oid = aggform->aggcombinefn;
 
-				/* If not set then the planner messed up */
+				/* 如果未设置，说明规划器出错 */
 				if (!OidIsValid(transfn_oid))
 					elog(ERROR, "combinefn not set for aggregate function");
 			}
@@ -3960,8 +3738,8 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 			InvokeFunctionExecuteHook(transfn_oid);
 
 			/*
-			 * initval is potentially null, so don't try to access it as a
-			 * struct field. Must do it the hard way with SysCacheGetAttr.
+			 * initval 可能为空值，因此不要尝试把它作为结构体字段访问。必须使用
+			 * SysCacheGetAttr 稳妥地获取。
 			 */
 			textInitVal = SysCacheGetAttr(AGGFNOID, aggTuple,
 										  Anum_pg_aggregate_agginitval,
@@ -3977,13 +3755,12 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 				aggtranstype};
 
 				/*
-				 * When combining there's only one input, the to-be-combined
-				 * transition value.  The transition value is not counted
-				 * here.
+				 * 合并时只有一个输入，即待合并的状态转移值。当前状态转移值不计入
+				 * 此处。
 				 */
 				pertrans->numTransInputs = 1;
 
-				/* aggcombinefn always has two arguments of aggtranstype */
+				/* aggcombinefn 始终有两个类型为 aggtranstype 的参数 */
 				build_pertrans_for_aggref(pertrans, aggstate, estate,
 										  aggref, transfn_oid, aggtranstype,
 										  serialfn_oid, deserialfn_oid,
@@ -3991,10 +3768,8 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 										  combineFnInputTypes, 2);
 
 				/*
-				 * Ensure that a combine function to combine INTERNAL states
-				 * is not strict. This should have been checked during CREATE
-				 * AGGREGATE, but the strict property could have been changed
-				 * since then.
+				 * 确保用于合并 INTERNAL 状态的合并函数不是 strict 的。这应当已在
+				 * CREATE AGGREGATE 期间检查过，但此后 strict 属性可能已更改。
 				 */
 				if (pertrans->transfn.fn_strict && aggtranstype == INTERNALOID)
 					ereport(ERROR,
@@ -4004,7 +3779,7 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 			}
 			else
 			{
-				/* Detect how many arguments to pass to the transfn */
+				/* 确定要传递给 transfn 的参数个数 */
 				if (AGGKIND_IS_ORDERED_SET(aggref->aggkind))
 					pertrans->numTransInputs = list_length(aggref->args);
 				else
@@ -4018,13 +3793,10 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 										  numAggTransFnArgs);
 
 				/*
-				 * If the transfn is strict and the initval is NULL, make sure
-				 * input type and transtype are the same (or at least
-				 * binary-compatible), so that it's OK to use the first
-				 * aggregated input value as the initial transValue.  This
-				 * should have been checked at agg definition time, but we
-				 * must check again in case the transfn's strictness property
-				 * has been changed.
+				 * 如果 transfn 是 strict 且 initval 为 NULL，则需确保输入类型与
+				 * transtype 相同（或至少二进制兼容），以便安全地将第一个聚合输入值
+				 * 用作初始 transValue。这应当已在定义聚合时检查过，但必须再次检查，
+				 * 以防 transfn 的 strictness 属性已被更改。
 				 */
 				if (pertrans->transfn.fn_strict && pertrans->initValueIsNull)
 				{
@@ -4044,14 +3816,11 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 	}
 
 	/*
-	 * Last, check whether any more aggregates got added onto the node while
-	 * we processed the expressions for the aggregate arguments (including not
-	 * only the regular arguments and FILTER expressions handled immediately
-	 * above, but any direct arguments we might've handled earlier).  If so,
-	 * we have nested aggregate functions, which is semantically nonsensical,
-	 * so complain.  (This should have been caught by the parser, so we don't
-	 * need to work hard on a helpful error message; but we defend against it
-	 * here anyway, just to be sure.)
+	 * 最后，检查我们在处理聚合参数表达式（不仅包括上面紧邻处理的常规
+	 * 参数和 FILTER 表达式，还包括更早处理的任何直接参数）期间，是否
+	 * 有更多聚合被添加到该节点上。如果是，说明存在嵌套聚合函数，这在
+	 * 语义上毫无意义，因此报错。（解析器应当已捕获此问题，所以我们无需
+	 * 费力给出详尽的错误消息；但无论如何这里还是做好防御。）
 	 */
 	if (numaggrefs != list_length(aggstate->aggs))
 		ereport(ERROR,
@@ -4059,11 +3828,9 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 				 errmsg("aggregate function calls cannot be nested")));
 
 	/*
-	 * Build expressions doing all the transition work at once. We build a
-	 * different one for each phase, as the number of transition function
-	 * invocation can differ between phases. Note this'll work both for
-	 * transition and combination functions (although there'll only be one
-	 * phase in the latter case).
+	 * 构建一次性完成全部状态转移工作的表达式。我们为每个阶段分别构建，
+	 * 因为不同阶段调用状态转移函数的次数可能不同。注意这同时适用于状态
+	 * 转移函数与合并函数（尽管后者只会有一个阶段）。
 	 */
 	for (phaseidx = 0; phaseidx < aggstate->numphases; phaseidx++)
 	{
@@ -4071,15 +3838,14 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 		bool		dohash = false;
 		bool		dosort = false;
 
-		/* phase 0 doesn't necessarily exist */
+		/* 第 0 阶段不一定存在 */
 		if (!phase->aggnode)
 			continue;
 
 		if (aggstate->aggstrategy == AGG_MIXED && phaseidx == 1)
 		{
 			/*
-			 * Phase one, and only phase one, in a mixed agg performs both
-			 * sorting and aggregation.
+			 * 在混合聚合中，有且仅有第 1 阶段同时执行排序和聚合。
 			 */
 			dohash = true;
 			dosort = true;
@@ -4087,9 +3853,8 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 		else if (aggstate->aggstrategy == AGG_MIXED && phaseidx == 0)
 		{
 			/*
-			 * No need to compute a transition function for an AGG_MIXED phase
-			 * 0 - the contents of the hashtables will have been computed
-			 * during phase 1.
+			 * 无需为 AGG_MIXED 的第 0 阶段计算状态转移函数——哈希表的内容已在
+			 * 第 1 阶段计算完毕。
 			 */
 			continue;
 		}
@@ -4110,7 +3875,7 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 		phase->evaltrans = ExecBuildAggTrans(aggstate, phase, dosort, dohash,
 											 false);
 
-		/* cache compiled expression for outer slot without NULL check */
+		/* 缓存不含 NULL 检查的外层槽编译表达式 */
 		phase->evaltrans_cache[0][0] = phase->evaltrans;
 	}
 
@@ -4118,14 +3883,13 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 }
 
 /*
- * Build the state needed to calculate a state value for an aggregate.
+ * 构建计算聚合状态值所需的状态。
  *
- * This initializes all the fields in 'pertrans'. 'aggref' is the aggregate
- * to initialize the state for. 'transfn_oid', 'aggtranstype', and the rest
- * of the arguments could be calculated from 'aggref', but the caller has
- * calculated them already, so might as well pass them.
+ * 本函数初始化 pertrans 中的所有字段。aggref 是要为其初始化状态的
+ * 聚合。transfn_oid、aggtranstype 及其他参数虽然可以从 aggref 计算
+ * 得到，但调用方已经算过了，因此不妨直接传入。
  *
- * 'transfn_oid' may be either the Oid of the aggtransfn or the aggcombinefn.
+ * transfn_oid 可以是 aggtransfn 或 aggcombinefn 的 Oid。
  */
 static void
 build_pertrans_for_aggref(AggStatePerTrans pertrans,
@@ -4149,7 +3913,7 @@ build_pertrans_for_aggref(AggStatePerTrans pertrans,
 	int			numDistinctCols;
 	int			i;
 
-	/* Begin filling in the pertrans data */
+	/* 开始填入 pertrans 数据 */
 	pertrans->aggref = aggref;
 	pertrans->aggshared = false;
 	pertrans->aggCollation = aggref->inputcollid;
@@ -4159,20 +3923,19 @@ build_pertrans_for_aggref(AggStatePerTrans pertrans,
 	pertrans->initValue = initValue;
 	pertrans->initValueIsNull = initValueIsNull;
 
-	/* Count the "direct" arguments, if any */
+	/* 统计 "直接" 参数个数（如有） */
 	numDirectArgs = list_length(aggref->aggdirectargs);
 
-	/* Count the number of aggregated input columns */
+	/* 统计聚合输入列数 */
 	pertrans->numInputs = numInputs = list_length(aggref->args);
 
 	pertrans->aggtranstype = aggtranstype;
 
-	/* account for the current transition state */
+	/* 计入当前状态转移状态 */
 	numTransArgs = pertrans->numTransInputs + 1;
 
 	/*
-	 * Set up infrastructure for calling the transfn.  Note that invtransfn is
-	 * not needed here.
+	 * 建立调用 transfn 所需的基础设施。注意此处不需要 invtransfn。
 	 */
 	build_aggregate_transfn_expr(inputTypes,
 								 numArguments,
@@ -4196,7 +3959,7 @@ build_pertrans_for_aggref(AggStatePerTrans pertrans,
 							 pertrans->aggCollation,
 							 (Node *) aggstate, NULL);
 
-	/* get info about the state value's datatype */
+	/* 获取状态值数据类型的信息 */
 	get_typlenbyval(aggtranstype,
 					&pertrans->transtypeLen,
 					&pertrans->transtypeByVal);
@@ -4234,19 +3997,17 @@ build_pertrans_for_aggref(AggStatePerTrans pertrans,
 	}
 
 	/*
-	 * If we're doing either DISTINCT or ORDER BY for a plain agg, then we
-	 * have a list of SortGroupClause nodes; fish out the data in them and
-	 * stick them into arrays.  We ignore ORDER BY for an ordered-set agg,
-	 * however; the agg's transfn and finalfn are responsible for that.
+	 * 如果对普通聚合执行 DISTINCT 或 ORDER BY，那么我们有一个
+	 * SortGroupClause 节点列表；从中取出数据并存入数组。不过，对于有序
+	 * 集聚合（ordered-set agg），我们忽略 ORDER BY，由该聚合的 transfn
+	 * 和 finalfn 负责处理。
 	 *
-	 * When the planner has set the aggpresorted flag, the input to the
-	 * aggregate is already correctly sorted.  For ORDER BY aggregates we can
-	 * simply treat these as normal aggregates.  For presorted DISTINCT
-	 * aggregates an extra step must be added to remove duplicate consecutive
-	 * inputs.
+	 * 当规划器设置了 aggpresorted 标志时，聚合的输入已正确排序。对于
+	 * ORDER BY 聚合，我们可以直接把它们当作普通聚合处理。对于预排序的
+	 * DISTINCT 聚合，则必须增加一个额外步骤来移除连续重复输入。
 	 *
-	 * Note that by construction, if there is a DISTINCT clause then the ORDER
-	 * BY clause is a prefix of it (see transformDistinctClause).
+	 * 注意，按构造方式，如果存在 DISTINCT 子句，则 ORDER BY 子句是它的
+	 * 前缀（参见 transformDistinctClause）。
 	 */
 	if (AGGKIND_IS_ORDERED_SET(aggref->aggkind))
 	{
@@ -4279,9 +4040,8 @@ build_pertrans_for_aggref(AggStatePerTrans pertrans,
 	pertrans->numDistinctCols = numDistinctCols;
 
 	/*
-	 * If we have either sorting or filtering to do, create a tupledesc and
-	 * slot corresponding to the aggregated inputs (including sort
-	 * expressions) of the agg.
+	 * 如果需要排序或过滤，则创建一个与聚合的聚合输入（包含排序表达式）
+	 * 相对应的元组描述符和槽。
 	 */
 	if (numSortCols > 0 || aggref->aggfilter)
 	{
@@ -4294,15 +4054,15 @@ build_pertrans_for_aggref(AggStatePerTrans pertrans,
 	if (numSortCols > 0)
 	{
 		/*
-		 * We don't implement DISTINCT or ORDER BY aggs in the HASHED case
-		 * (yet)
+		 * 我们（尚）未在哈希聚合（HASHED）情况下实现 DISTINCT 或 ORDER BY
+		 * 聚合
 		 */
 		Assert(aggstate->aggstrategy != AGG_HASHED && aggstate->aggstrategy != AGG_MIXED);
 
-		/* ORDER BY aggregates are not supported with partial aggregation */
+		/* 部分聚合不支持 ORDER BY 聚合 */
 		Assert(!DO_AGGSPLIT_COMBINE(aggstate->aggsplit));
 
-		/* If we have only one input, we need its len/byval info. */
+		/* 如果只有一个输入，我们需要它的 len/byval 信息。 */
 		if (numInputs == 1)
 		{
 			get_typlenbyval(inputTypes[numDirectArgs],
@@ -4311,13 +4071,13 @@ build_pertrans_for_aggref(AggStatePerTrans pertrans,
 		}
 		else if (numDistinctCols > 0)
 		{
-			/* we will need an extra slot to store prior values */
+			/* 我们需要一个额外的槽来保存先前的值 */
 			pertrans->uniqslot =
 				ExecInitExtraTupleSlot(estate, pertrans->sortdesc,
 									   &TTSOpsMinimalTuple);
 		}
 
-		/* Extract the sort information for use later */
+		/* 提取排序信息以供后用 */
 		pertrans->sortColIdx =
 			(AttrNumber *) palloc(numSortCols * sizeof(AttrNumber));
 		pertrans->sortOperators =
@@ -4333,7 +4093,7 @@ build_pertrans_for_aggref(AggStatePerTrans pertrans,
 			SortGroupClause *sortcl = (SortGroupClause *) lfirst(lc);
 			TargetEntry *tle = get_sortgroupclause_tle(sortcl, aggref->args);
 
-			/* the parser should have made sure of this */
+			/* 解析器应当已确保此条件 */
 			Assert(OidIsValid(sortcl->sortop));
 
 			pertrans->sortColIdx[i] = tle->resno;
@@ -4358,7 +4118,7 @@ build_pertrans_for_aggref(AggStatePerTrans pertrans,
 		foreach(lc, aggref->aggdistinct)
 			ops[i++] = ((SortGroupClause *) lfirst(lc))->eqop;
 
-		/* lookup / build the necessary comparators */
+		/* 查找/构建必要的比较器 */
 		if (numDistinctCols == 1)
 			fmgr_info(get_opcode(ops[0]), &pertrans->equalfnOne);
 		else
@@ -4401,9 +4161,8 @@ ExecEndAgg(AggState *node)
 	int			setno;
 
 	/*
-	 * When ending a parallel worker, copy the statistics gathered by the
-	 * worker back into shared memory so that it can be picked up by the main
-	 * process to report in EXPLAIN ANALYZE.
+	 * 并行工作进程结束时，将其收集的统计信息复制回共享内存，以便主进程
+	 * 读取并在 EXPLAIN ANALYZE 中报告。
 	 */
 	if (node->shared_info && IsParallelWorker())
 	{
@@ -4416,7 +4175,7 @@ ExecEndAgg(AggState *node)
 		si->hash_mem_peak = node->hash_mem_peak;
 	}
 
-	/* Make sure we have closed any open tuplesorts */
+	/* 确保已关闭所有打开的 tuplesort */
 
 	if (node->sort_in)
 		tuplesort_end(node->sort_in);
@@ -4425,7 +4184,7 @@ ExecEndAgg(AggState *node)
 
 	hashagg_reset_spill_state(node);
 
-	/* Release hash tables too */
+	/* 同时释放哈希表 */
 	if (node->hash_metacxt != NULL)
 	{
 		MemoryContextDelete(node->hash_metacxt);
@@ -4448,7 +4207,7 @@ ExecEndAgg(AggState *node)
 		}
 	}
 
-	/* And ensure any agg shutdown callbacks have been called */
+	/* 并确保已调用所有聚合关闭回调 */
 	for (setno = 0; setno < numGroupingSets; setno++)
 		ReScanExprContext(node->aggcontexts[setno]);
 	if (node->hashcontext)
@@ -4473,20 +4232,17 @@ ExecReScanAgg(AggState *node)
 	if (node->aggstrategy == AGG_HASHED)
 	{
 		/*
-		 * In the hashed case, if we haven't yet built the hash table then we
-		 * can just return; nothing done yet, so nothing to undo. If subnode's
-		 * chgParam is not NULL then it will be re-scanned by ExecProcNode,
-		 * else no reason to re-scan it at all.
+		 * 在哈希情况下，如果尚未构建哈希表，直接返回即可；尚无操作完成，故
+		 * 无需撤销。如果子节点的 chgParam 非 NULL，则 ExecProcNode 会重新
+		 * 扫描它，否则完全没有理由重新扫描。
 		 */
 		if (!node->table_filled)
 			return;
 
 		/*
-		 * If we do have the hash table, and it never spilled, and the subplan
-		 * does not have any parameter changes, and none of our own parameter
-		 * changes affect input expressions of the aggregated functions, then
-		 * we can just rescan the existing hash table; no need to build it
-		 * again.
+		 * 如果我们确实已有哈希表，且从未落盘，同时子计划没有任何参数变更，
+		 * 且我们自身的参数变更均不影响聚合函数的输入表达式，那么只需重新
+		 * 扫描现有哈希表，无需重新构建。
 		 */
 		if (outerPlan->chgParam == NULL && !node->hash_ever_spilled &&
 			!bms_overlap(node->ss.ps.chgParam, aggnode->aggParams))
@@ -4498,7 +4254,7 @@ ExecReScanAgg(AggState *node)
 		}
 	}
 
-	/* Make sure we have closed any open tuplesorts */
+	/* 确保已关闭所有打开的 tuplesort */
 	for (transno = 0; transno < node->numtrans; transno++)
 	{
 		for (setno = 0; setno < numGroupingSets; setno++)
@@ -4514,11 +4270,10 @@ ExecReScanAgg(AggState *node)
 	}
 
 	/*
-	 * We don't need to ReScanExprContext the output tuple context here;
-	 * ExecReScan already did it. But we do need to reset our per-grouping-set
-	 * contexts, which may have transvalues stored in them. (We use rescan
-	 * rather than just reset because transfns may have registered callbacks
-	 * that need to be run now.) For the AGG_HASHED case, see below.
+	 * 这里无需对输出元组上下文执行 ReScanExprContext，ExecReScan 已经
+	 * 执行过了。但我们确实需要重置各分组集的上下文，因为其中可能存放着
+	 * transvalues。（使用 rescan 而非仅 reset，是因为 transfn 可能已注册
+	 * 需要立即运行的回调。）AGG_HASHED 情况见下文。
 	 */
 
 	for (setno = 0; setno < numGroupingSets; setno++)
@@ -4526,7 +4281,7 @@ ExecReScanAgg(AggState *node)
 		ReScanExprContext(node->aggcontexts[setno]);
 	}
 
-	/* Release first tuple of group, if we have made a copy */
+	/* 如果我们制作了分组首个元组的副本，则释放它 */
 	if (node->grp_firstTuple != NULL)
 	{
 		heap_freetuple(node->grp_firstTuple);
@@ -4534,14 +4289,13 @@ ExecReScanAgg(AggState *node)
 	}
 	ExecClearTuple(node->ss.ss_ScanTupleSlot);
 
-	/* Forget current agg values */
+	/* 丢弃当前聚合值 */
 	MemSet(econtext->ecxt_aggvalues, 0, sizeof(Datum) * node->numaggs);
 	MemSet(econtext->ecxt_aggnulls, 0, sizeof(bool) * node->numaggs);
 
 	/*
-	 * With AGG_HASHED/MIXED, the hash table is allocated in a sub-context of
-	 * the hashcontext. This used to be an issue, but now, resetting a context
-	 * automatically deletes sub-contexts too.
+	 * 在 AGG_HASHED/MIXED 下，哈希表分配在 hashcontext 的子上下文中。
+	 * 这过去是个问题，但现在重置上下文会自动一并删除其子上下文。
 	 */
 	if (node->aggstrategy == AGG_HASHED || node->aggstrategy == AGG_MIXED)
 	{
@@ -4552,10 +4306,10 @@ ExecReScanAgg(AggState *node)
 		node->hash_ngroups_current = 0;
 
 		ReScanExprContext(node->hashcontext);
-		/* Rebuild empty hash table(s) */
+		/* 重建空哈希表 */
 		build_hash_tables(node);
 		node->table_filled = false;
-		/* iterator will be reset when the table is filled */
+		/* 填充哈希表时会重置迭代器 */
 
 		hashagg_recompile_expressions(node, false, false);
 	}
@@ -4563,7 +4317,7 @@ ExecReScanAgg(AggState *node)
 	if (node->aggstrategy != AGG_HASHED)
 	{
 		/*
-		 * Reset the per-group state (in particular, mark transvalues null)
+		 * 重置每组状态（特别是将 transvalues 标记为 NULL）
 		 */
 		for (setno = 0; setno < numGroupingSets; setno++)
 		{
@@ -4571,7 +4325,7 @@ ExecReScanAgg(AggState *node)
 				   sizeof(AggStatePerGroupData) * node->numaggs);
 		}
 
-		/* reset to phase 1 */
+		/* 重置为第 1 阶段 */
 		initialize_phase(node, 1);
 
 		node->input_done = false;
@@ -4584,26 +4338,24 @@ ExecReScanAgg(AggState *node)
 
 
 /***********************************************************************
- * API exposed to aggregate functions
+ * 暴露给聚合函数的 API
  ***********************************************************************/
 
 
 /*
- * AggCheckCallContext - test if a SQL function is being called as an aggregate
+ * AggCheckCallContext - 测试 SQL 函数是否正在作为聚合被调用
  *
- * The transition and/or final functions of an aggregate may want to verify
- * that they are being called as aggregates, rather than as plain SQL
- * functions.  They should use this function to do so.  The return value
- * is nonzero if being called as an aggregate, or zero if not.  (Specific
- * nonzero values are AGG_CONTEXT_AGGREGATE or AGG_CONTEXT_WINDOW, but more
- * values could conceivably appear in future.)
+ * 聚合的状态转移函数和/或最终函数可能希望验证自己是否正在作为聚合
+ * 而被调用，而非作为普通 SQL 函数。它们应使用此函数完成检查。若正在
+ * 作为聚合被调用，返回值非零；否则返回零。（具体的非零值为
+ * AGG_CONTEXT_AGGREGATE 或 AGG_CONTEXT_WINDOW，未来可想见还可能出现
+ * 更多值。）
  *
- * If aggcontext isn't NULL, the function also stores at *aggcontext the
- * identity of the memory context that aggregate transition values are being
- * stored in.  Note that the same aggregate call site (flinfo) may be called
- * interleaved on different transition values in different contexts, so it's
- * not kosher to cache aggcontext under fn_extra.  It is, however, kosher to
- * cache it in the transvalue itself (for internal-type transvalues).
+ * 如果 aggcontext 非 NULL，该函数还会在 *aggcontext 中存储聚合状态
+ * 转移值所在的内存上下文标识。注意，同一聚合调用点（flinfo）可能会在
+ * 不同上下文中的不同状态转移值之间交错调用，因此在 fn_extra 下缓存
+ * aggcontext 是不妥当的。不过，将其缓存在 transvalue 本身中（针对
+ * INTERNAL 类型的 transvalue）是妥当的。
  */
 int
 AggCheckCallContext(FunctionCallInfo fcinfo, MemoryContext *aggcontext)
@@ -4626,28 +4378,25 @@ AggCheckCallContext(FunctionCallInfo fcinfo, MemoryContext *aggcontext)
 		return AGG_CONTEXT_WINDOW;
 	}
 
-	/* this is just to prevent "uninitialized variable" warnings */
+	/* 这只是为了防止 "未初始化变量" 警告 */
 	if (aggcontext)
 		*aggcontext = NULL;
 	return 0;
 }
 
 /*
- * AggGetAggref - allow an aggregate support function to get its Aggref
+ * AggGetAggref - 允许聚合支持函数获取其 Aggref
  *
- * If the function is being called as an aggregate support function,
- * return the Aggref node for the aggregate call.  Otherwise, return NULL.
+ * 如果函数正在作为聚合支持函数被调用，则返回该聚合调用的 Aggref
+ * 节点；否则返回 NULL。
  *
- * Aggregates sharing the same inputs and transition functions can get
- * merged into a single transition calculation.  If the transition function
- * calls AggGetAggref, it will get some one of the Aggrefs for which it is
- * executing.  It must therefore not pay attention to the Aggref fields that
- * relate to the final function, as those are indeterminate.  But if a final
- * function calls AggGetAggref, it will get a precise result.
+ * 共享相同输入和状态转移函数的多个聚合可能会合并为单个状态转移计算。
+ * 如果状态转移函数调用 AggGetAggref，它将获得其所服务的某一个
+ * Aggref。因此它绝不能关注 Aggref 中与最终函数相关的字段，因为这些
+ * 字段是不确定的。但如果最终函数调用 AggGetAggref，则会得到精确结果。
  *
- * Note that if an aggregate is being used as a window function, this will
- * return NULL.  We could provide a similar function to return the relevant
- * WindowFunc node in such cases, but it's not needed yet.
+ * 注意，如果聚合被用作窗口函数，本函数将返回 NULL。在这种情况下，
+ * 我们可以提供类似函数以返回相关的 WindowFunc 节点，但目前尚无需要。
  */
 Aggref *
 AggGetAggref(FunctionCallInfo fcinfo)
@@ -4658,13 +4407,13 @@ AggGetAggref(FunctionCallInfo fcinfo)
 		AggStatePerAgg curperagg;
 		AggStatePerTrans curpertrans;
 
-		/* check curperagg (valid when in a final function) */
+		/* 检查 curperagg（在最终函数中有效） */
 		curperagg = aggstate->curperagg;
 
 		if (curperagg)
 			return curperagg->aggref;
 
-		/* check curpertrans (valid when in a transition function) */
+		/* 检查 curpertrans（在状态转移函数中有效） */
 		curpertrans = aggstate->curpertrans;
 
 		if (curpertrans)
@@ -4674,14 +4423,13 @@ AggGetAggref(FunctionCallInfo fcinfo)
 }
 
 /*
- * AggGetTempMemoryContext - fetch short-term memory context for aggregates
+ * AggGetTempMemoryContext - 获取聚合的短期内存上下文
  *
- * This is useful in agg final functions; the context returned is one that
- * the final function can safely reset as desired.  This isn't useful for
- * transition functions, since the context returned MAY (we don't promise)
- * be the same as the context those are called in.
+ * 这在聚合最终函数中很有用；返回的上下文可供最终函数按需安全重置。
+ * 这对状态转移函数没有用处，因为返回的上下文可能（我们不作保证）与
+ * 调用状态转移函数时的上下文相同。
  *
- * As above, this is currently not useful for aggs called as window functions.
+ * 同上，目前这对作为窗口函数调用的聚合没有用处。
  */
 MemoryContext
 AggGetTempMemoryContext(FunctionCallInfo fcinfo)
@@ -4696,18 +4444,15 @@ AggGetTempMemoryContext(FunctionCallInfo fcinfo)
 }
 
 /*
- * AggStateIsShared - find out whether transition state is shared
+ * AggStateIsShared - 查明状态转移状态是否共享
  *
- * If the function is being called as an aggregate support function,
- * return true if the aggregate's transition state is shared across
- * multiple aggregates, false if it is not.
+ * 如果函数正在作为聚合支持函数被调用，则在聚合的状态转移状态被多个
+ * 聚合共享时返回 true，未共享时返回 false。
  *
- * Returns true if not called as an aggregate support function.
- * This is intended as a conservative answer, ie "no you'd better not
- * scribble on your input".  In particular, will return true if the
- * aggregate is being used as a window function, which is a scenario
- * in which changing the transition state is a bad idea.  We might
- * want to refine the behavior for the window case in future.
+ * 若未作为聚合支持函数被调用，则返回 true。这意在提供保守答案，即
+ * "不，你最好不要随意修改你的输入"。特别是，当聚合被用作窗口函数时
+ * 也会返回 true，在这种场景下修改状态转移状态是个糟糕的主意。未来
+ * 我们或许希望细化窗口场景下的行为。
  */
 bool
 AggStateIsShared(FunctionCallInfo fcinfo)
@@ -4718,13 +4463,13 @@ AggStateIsShared(FunctionCallInfo fcinfo)
 		AggStatePerAgg curperagg;
 		AggStatePerTrans curpertrans;
 
-		/* check curperagg (valid when in a final function) */
+		/* 检查 curperagg（在最终函数中有效） */
 		curperagg = aggstate->curperagg;
 
 		if (curperagg)
 			return aggstate->pertrans[curperagg->transno].aggshared;
 
-		/* check curpertrans (valid when in a transition function) */
+		/* 检查 curpertrans（在状态转移函数中有效） */
 		curpertrans = aggstate->curpertrans;
 
 		if (curpertrans)
@@ -4734,19 +4479,17 @@ AggStateIsShared(FunctionCallInfo fcinfo)
 }
 
 /*
- * AggRegisterCallback - register a cleanup callback for an aggregate
+ * AggRegisterCallback - 为聚合注册清理回调
  *
- * This is useful for aggs to register shutdown callbacks, which will ensure
- * that non-memory resources are freed.  The callback will occur just before
- * the associated aggcontext (as returned by AggCheckCallContext) is reset,
- * either between groups or as a result of rescanning the query.  The callback
- * will NOT be called on error paths.  The typical use-case is for freeing of
- * tuplestores or tuplesorts maintained in aggcontext, or pins held by slots
- * created by the agg functions.  (The callback will not be called until after
- * the result of the finalfn is no longer needed, so it's safe for the finalfn
- * to return data that will be freed by the callback.)
+ * 这有助于聚合注册关闭回调，从而确保非内存资源得到释放。该回调将在
+ * 关联的 aggcontext（由 AggCheckCallContext 返回）重置之前触发，
+ * 无论重置发生在分组之间还是由重新扫描查询引起。错误路径上不会调用
+ * 该回调。典型用例是释放 aggcontext 中维护的 tuplestore 或 tuplesort，
+ * 或释放聚合函数所创建槽持有的钉住（pin）。（在不再需要 finalfn 的
+ * 结果之前不会调用该回调，因此 finalfn 可以安全地返回将由该回调释放
+ * 的数据。）
  *
- * As above, this is currently not useful for aggs called as window functions.
+ * 同上，目前这对作为窗口函数调用的聚合没有用处。
  */
 void
 AggRegisterCallback(FunctionCallInfo fcinfo,
@@ -4767,14 +4510,14 @@ AggRegisterCallback(FunctionCallInfo fcinfo,
 
 
 /* ----------------------------------------------------------------
- *						Parallel Query Support
+ * 						并行查询支持
  * ----------------------------------------------------------------
  */
 
  /* ----------------------------------------------------------------
-  *		ExecAggEstimate
+  * 		ExecAggEstimate
   *
-  *		Estimate space required to propagate aggregate statistics.
+  * 		估算传播聚合统计信息所需的空间。
   * ----------------------------------------------------------------
   */
 void
@@ -4782,7 +4525,7 @@ ExecAggEstimate(AggState *node, ParallelContext *pcxt)
 {
 	Size		size;
 
-	/* don't need this if not instrumenting or no workers */
+	/* 如果未启用插桩或没有工作进程，则不需要此空间 */
 	if (!node->ss.ps.instrument || pcxt->nworkers == 0)
 		return;
 
@@ -4793,9 +4536,9 @@ ExecAggEstimate(AggState *node, ParallelContext *pcxt)
 }
 
 /* ----------------------------------------------------------------
- *		ExecAggInitializeDSM
+ * 		ExecAggInitializeDSM
  *
- *		Initialize DSM space for aggregate statistics.
+ * 		初始化用于聚合统计信息的 DSM 空间。
  * ----------------------------------------------------------------
  */
 void
@@ -4803,14 +4546,14 @@ ExecAggInitializeDSM(AggState *node, ParallelContext *pcxt)
 {
 	Size		size;
 
-	/* don't need this if not instrumenting or no workers */
+	/* 如果未启用插桩或没有工作进程，则不需要此空间 */
 	if (!node->ss.ps.instrument || pcxt->nworkers == 0)
 		return;
 
 	size = offsetof(SharedAggInfo, sinstrument)
 		+ pcxt->nworkers * sizeof(AggregateInstrumentation);
 	node->shared_info = shm_toc_allocate(pcxt->toc, size);
-	/* ensure any unfilled slots will contain zeroes */
+	/* 确保所有未填充的槽都包含零 */
 	memset(node->shared_info, 0, size);
 	node->shared_info->num_workers = pcxt->nworkers;
 	shm_toc_insert(pcxt->toc, node->ss.ps.plan->plan_node_id,
@@ -4818,9 +4561,9 @@ ExecAggInitializeDSM(AggState *node, ParallelContext *pcxt)
 }
 
 /* ----------------------------------------------------------------
- *		ExecAggInitializeWorker
+ * 		ExecAggInitializeWorker
  *
- *		Attach worker to DSM space for aggregate statistics.
+ * 		将工作进程附加到聚合统计信息的 DSM 空间。
  * ----------------------------------------------------------------
  */
 void
@@ -4831,9 +4574,9 @@ ExecAggInitializeWorker(AggState *node, ParallelWorkerContext *pwcxt)
 }
 
 /* ----------------------------------------------------------------
- *		ExecAggRetrieveInstrumentation
+ * 		ExecAggRetrieveInstrumentation
  *
- *		Transfer aggregate statistics from DSM to private memory.
+ * 		将聚合统计信息从 DSM 传输到私有内存。
  * ----------------------------------------------------------------
  */
 void

@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * placeholder.c
- *	  PlaceHolderVar and PlaceHolderInfo manipulation routines
+ * 	  PlaceHolderVar 与 PlaceHolderInfo 操作例程
  *
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
@@ -30,7 +30,7 @@ typedef struct contain_placeholder_references_context
 	int			sublevels_up;
 } contain_placeholder_references_context;
 
-/* Local functions */
+/* 局部函数 */
 static void find_placeholders_recurse(PlannerInfo *root, Node *jtnode);
 static void find_placeholders_in_expr(PlannerInfo *root, Node *expr);
 static bool contain_placeholder_references_walker(Node *node,
@@ -41,16 +41,13 @@ static Node *strip_noop_phvs_mutator(Node *node, void *context);
 
 /*
  * make_placeholder_expr
- *		Make a PlaceHolderVar for the given expression.
+ * 		为给定表达式创建一个 PlaceHolderVar。
  *
- * phrels is the syntactic location (as a set of relids) to attribute
- * to the expression.
+ * phrels 是要归属给该表达式的语法位置（表示为 relid 集合）。
  *
- * The caller is responsible for adjusting phlevelsup and phnullingrels
- * as needed.  Because we do not know here which query level the PHV
- * will be associated with, it's important that this function touches
- * only root->glob; messing with other parts of PlannerInfo would be
- * likely to do the wrong thing.
+ * 调用者负责按需调整 phlevelsup 和 phnullingrels。由于此处不知道该 PHV
+ * 将与哪个查询层级关联，此函数只触及 root->glob 这一点很重要；修改
+ * PlannerInfo 的其他部分很可能会出错。
  */
 PlaceHolderVar *
 make_placeholder_expr(PlannerInfo *root, Expr *expr, Relids phrels)
@@ -59,27 +56,26 @@ make_placeholder_expr(PlannerInfo *root, Expr *expr, Relids phrels)
 
 	phv->phexpr = expr;
 	phv->phrels = phrels;
-	phv->phnullingrels = NULL;	/* caller may change this later */
+	phv->phnullingrels = NULL;	/* 调用者稍后可能会更改此值 */
 	phv->phid = ++(root->glob->lastPHId);
-	phv->phlevelsup = 0;		/* caller may change this later */
+	phv->phlevelsup = 0;		/* 调用者稍后可能会更改此值 */
 
 	return phv;
 }
 
 /*
  * find_placeholder_info
- *		Fetch the PlaceHolderInfo for the given PHV
+ * 		获取给定 PHV 对应的 PlaceHolderInfo
  *
- * If the PlaceHolderInfo doesn't exist yet, create it if we haven't yet
- * frozen the set of PlaceHolderInfos for the query; else throw an error.
+ * 如果 PlaceHolderInfo 尚不存在，且我们尚未冻结查询的 PlaceHolderInfo
+ * 集合，则创建它；否则抛出错误。
  *
- * This is separate from make_placeholder_expr because subquery pullup has
- * to make PlaceHolderVars for expressions that might not be used at all in
- * the upper query, or might not remain after const-expression simplification.
- * We build PlaceHolderInfos only for PHVs that are still present in the
- * simplified query passed to query_planner().
+ * 之所以将其与 make_placeholder_expr 分开，是因为子查询上拉必须为那些
+ * 可能根本不会在上层查询中使用、或在常量表达式简化后可能不再保留的表达式
+ * 创建 PlaceHolderVar。我们只为传递给 query_planner() 的简化查询中仍然
+ * 存在的 PHV 构建 PlaceHolderInfo。
  *
- * Note: this should only be called after query_planner() has started.
+ * 注意：此函数只能在 query_planner() 开始之后调用。
  */
 PlaceHolderInfo *
 find_placeholder_info(PlannerInfo *root, PlaceHolderVar *phv)
@@ -87,10 +83,10 @@ find_placeholder_info(PlannerInfo *root, PlaceHolderVar *phv)
 	PlaceHolderInfo *phinfo;
 	Relids		rels_used;
 
-	/* if this ever isn't true, we'd need to be able to look in parent lists */
+	/* 如果这一点不成立，我们就需要能够查找父列表 */
 	Assert(phv->phlevelsup == 0);
 
-	/* Use placeholder_array to look up existing PlaceHolderInfo quickly */
+	/* 使用 placeholder_array 快速查找现有 PlaceHolderInfo */
 	if (phv->phid < root->placeholder_array_size)
 		phinfo = root->placeholder_array[phv->phid];
 	else
@@ -101,7 +97,7 @@ find_placeholder_info(PlannerInfo *root, PlaceHolderVar *phv)
 		return phinfo;
 	}
 
-	/* Not found, so create it */
+	/* 未找到，因此创建它 */
 	if (root->placeholdersFrozen)
 		elog(ERROR, "too late to create a new PlaceHolderInfo");
 
@@ -111,46 +107,42 @@ find_placeholder_info(PlannerInfo *root, PlaceHolderVar *phv)
 	phinfo->ph_var = copyObject(phv);
 
 	/*
-	 * By convention, phinfo->ph_var->phnullingrels is always empty, since the
-	 * PlaceHolderInfo represents the initially-calculated state of the
-	 * PlaceHolderVar.  PlaceHolderVars appearing in the query tree might have
-	 * varying values of phnullingrels, reflecting outer joins applied above
-	 * the calculation level.
+	 * 按惯例，phinfo->ph_var->phnullingrels 始终为空，因为 PlaceHolderInfo
+	 * 表示 PlaceHolderVar 的初始计算状态。出现在查询树中的 PlaceHolderVar
+	 * 可能具有不同的 phnullingrels 值，反映应用在计算层级之上的外连接。
 	 */
 	phinfo->ph_var->phnullingrels = NULL;
 
 	/*
-	 * Any referenced rels that are outside the PHV's syntactic scope are
-	 * LATERAL references, which should be included in ph_lateral but not in
-	 * ph_eval_at.  If no referenced rels are within the syntactic scope,
-	 * force evaluation at the syntactic location.
+	 * 位于 PHV 语法作用域之外的任何被引用关系都是横向（LATERAL）引用，它们应
+	 * 包含在 ph_lateral 中而不包含在 ph_eval_at 中。如果没有任何被引用关系位于
+	 * 语法作用域内，则强制在语法位置求值。
 	 */
 	rels_used = pull_varnos(root, (Node *) phv->phexpr);
 	phinfo->ph_lateral = bms_difference(rels_used, phv->phrels);
 	phinfo->ph_eval_at = bms_int_members(rels_used, phv->phrels);
-	/* If no contained vars, force evaluation at syntactic location */
+	/* 如果没有包含任何 Var，则强制在语法位置求值 */
 	if (bms_is_empty(phinfo->ph_eval_at))
 	{
 		phinfo->ph_eval_at = bms_copy(phv->phrels);
 		Assert(!bms_is_empty(phinfo->ph_eval_at));
 	}
-	phinfo->ph_needed = NULL;	/* initially it's unused */
-	/* for the moment, estimate width using just the datatype info */
+	phinfo->ph_needed = NULL;	/* 初始时未使用 */
+	/* 目前仅使用数据类型信息估算宽度 */
 	phinfo->ph_width = get_typavgwidth(exprType((Node *) phv->phexpr),
 									   exprTypmod((Node *) phv->phexpr));
 
 	/*
-	 * Add to both placeholder_list and placeholder_array.  Note: because we
-	 * store pointers to the PlaceHolderInfos in two data structures, it'd be
-	 * unsafe to pass the whole placeholder_list structure through
-	 * expression_tree_mutator or the like --- or at least, you'd have to
-	 * rebuild the placeholder_array afterwards.
+	 * 同时添加到 placeholder_list 和 placeholder_array。注意：由于我们在两个数据
+	 * 结构中存储指向 PlaceHolderInfo 的指针，将整个 placeholder_list 结构传入
+	 * expression_tree_mutator 之类的函数是不安全的 --- 或者至少事后必须重建
+	 * placeholder_array。
 	 */
 	root->placeholder_list = lappend(root->placeholder_list, phinfo);
 
 	if (phinfo->phid >= root->placeholder_array_size)
 	{
-		/* Must allocate or enlarge placeholder_array */
+		/* 必须分配或扩大 placeholder_array */
 		int			new_size;
 
 		new_size = root->placeholder_array_size ? root->placeholder_array_size * 2 : 8;
@@ -167,9 +159,8 @@ find_placeholder_info(PlannerInfo *root, PlaceHolderVar *phv)
 	root->placeholder_array[phinfo->phid] = phinfo;
 
 	/*
-	 * The PHV's contained expression may contain other, lower-level PHVs.  We
-	 * now know we need to get those into the PlaceHolderInfo list, too, so we
-	 * may as well do that immediately.
+	 * PHV 包含的表达式可能包含其他较低层级的 PHV。现在我们知道也需要将它们放入
+	 * PlaceHolderInfo 列表中，因此不妨立即处理。
 	 */
 	find_placeholders_in_expr(root, (Node *) phinfo->ph_var->phexpr);
 
@@ -178,21 +169,21 @@ find_placeholder_info(PlannerInfo *root, PlaceHolderVar *phv)
 
 /*
  * find_placeholders_in_jointree
- *		Search the jointree for PlaceHolderVars, and build PlaceHolderInfos
+ * 		在连接树中搜索 PlaceHolderVar，并构建 PlaceHolderInfo
  *
- * We don't need to look at the targetlist because build_base_rel_tlists()
- * will already have made entries for any PHVs in the tlist.
+ * 我们不需要查看目标列表，因为 build_base_rel_tlists() 已经为目标列表中的
+ * 任何 PHV 创建了表项。
  */
 void
 find_placeholders_in_jointree(PlannerInfo *root)
 {
-	/* This must be done before freezing the set of PHIs */
+	/* 这必须在冻结 PHI 集合之前完成 */
 	Assert(!root->placeholdersFrozen);
 
-	/* We need do nothing if the query contains no PlaceHolderVars */
+	/* 如果查询不包含 PlaceHolderVar，我们什么也不用做 */
 	if (root->glob->lastPHId != 0)
 	{
-		/* Start recursion at top of jointree */
+		/* 从连接树顶部开始递归 */
 		Assert(root->parse->jointree != NULL &&
 			   IsA(root->parse->jointree, FromExpr));
 		find_placeholders_recurse(root, (Node *) root->parse->jointree);
@@ -201,9 +192,9 @@ find_placeholders_in_jointree(PlannerInfo *root)
 
 /*
  * find_placeholders_recurse
- *	  One recursion level of find_placeholders_in_jointree.
+ * 	  find_placeholders_in_jointree 的一层递归。
  *
- * jtnode is the current jointree node to examine.
+ * jtnode 是当前要检查的连接树节点。
  */
 static void
 find_placeholders_recurse(PlannerInfo *root, Node *jtnode)
@@ -212,7 +203,7 @@ find_placeholders_recurse(PlannerInfo *root, Node *jtnode)
 		return;
 	if (IsA(jtnode, RangeTblRef))
 	{
-		/* No quals to deal with here */
+		/* 此处没有要处理的过滤条件 */
 	}
 	else if (IsA(jtnode, FromExpr))
 	{
@@ -220,7 +211,7 @@ find_placeholders_recurse(PlannerInfo *root, Node *jtnode)
 		ListCell   *l;
 
 		/*
-		 * First, recurse to handle child joins.
+		 * 首先，递归处理子连接。
 		 */
 		foreach(l, f->fromlist)
 		{
@@ -228,7 +219,7 @@ find_placeholders_recurse(PlannerInfo *root, Node *jtnode)
 		}
 
 		/*
-		 * Now process the top-level quals.
+		 * 现在处理顶层过滤条件。
 		 */
 		find_placeholders_in_expr(root, f->quals);
 	}
@@ -237,12 +228,12 @@ find_placeholders_recurse(PlannerInfo *root, Node *jtnode)
 		JoinExpr   *j = (JoinExpr *) jtnode;
 
 		/*
-		 * First, recurse to handle child joins.
+		 * 首先，递归处理子连接。
 		 */
 		find_placeholders_recurse(root, j->larg);
 		find_placeholders_recurse(root, j->rarg);
 
-		/* Process the qual clauses */
+		/* 处理过滤子句 */
 		find_placeholders_in_expr(root, j->quals);
 	}
 	else
@@ -252,8 +243,8 @@ find_placeholders_recurse(PlannerInfo *root, Node *jtnode)
 
 /*
  * find_placeholders_in_expr
- *		Find all PlaceHolderVars in the given expression, and create
- *		PlaceHolderInfo entries for them.
+ * 		查找给定表达式中的所有 PlaceHolderVar，并为它们创建 PlaceHolderInfo
+ * 		表项。
  */
 static void
 find_placeholders_in_expr(PlannerInfo *root, Node *expr)
@@ -262,8 +253,7 @@ find_placeholders_in_expr(PlannerInfo *root, Node *expr)
 	ListCell   *vl;
 
 	/*
-	 * pull_var_clause does more than we need here, but it'll do and it's
-	 * convenient to use.
+	 * pull_var_clause 做的比我们这里需要的多，但它能胜任且使用方便。
 	 */
 	vars = pull_var_clause(expr,
 						   PVC_RECURSE_AGGREGATES |
@@ -273,11 +263,11 @@ find_placeholders_in_expr(PlannerInfo *root, Node *expr)
 	{
 		PlaceHolderVar *phv = (PlaceHolderVar *) lfirst(vl);
 
-		/* Ignore any plain Vars */
+		/* 忽略所有普通 Var */
 		if (!IsA(phv, PlaceHolderVar))
 			continue;
 
-		/* Create a PlaceHolderInfo entry if there's not one already */
+		/* 如果尚不存在，则创建 PlaceHolderInfo 表项 */
 		(void) find_placeholder_info(root, phv);
 	}
 	list_free(vars);
@@ -285,18 +275,14 @@ find_placeholders_in_expr(PlannerInfo *root, Node *expr)
 
 /*
  * fix_placeholder_input_needed_levels
- *		Adjust the "needed at" levels for placeholder inputs
+ * 		调整占位符输入所需的层级（"needed at" levels）
  *
- * This is called after we've finished determining the eval_at levels for
- * all placeholders.  We need to make sure that all vars and placeholders
- * needed to evaluate each placeholder will be available at the scan or join
- * level where the evaluation will be done.  (It might seem that scan-level
- * evaluations aren't interesting, but that's not so: a LATERAL reference
- * within a placeholder's expression needs to cause the referenced var or
- * placeholder to be marked as needed in the scan where it's evaluated.)
- * Note that this loop can have side-effects on the ph_needed sets of other
- * PlaceHolderInfos; that's okay because we don't examine ph_needed here, so
- * there are no ordering issues to worry about.
+ * 在确定所有占位符的 eval_at 层级后调用此函数。我们需要确保求值每个占位符
+ * 所需的所有 Var 和占位符，在执行求值的扫描层或连接层都是可用的。（可能
+ * 看起来扫描层求值没什么意思，但并非如此：占位符表达式内的 LATERAL 引用
+ * 需要使被引用的 Var 或占位符在执行求值的扫描中被标记为需要。）注意，此循环
+ * 可能会对其他 PlaceHolderInfo 的 ph_needed 集合产生副作用；这没有关系，
+ * 因为我们不在此处检查 ph_needed，因此无需担心顺序问题。
  */
 void
 fix_placeholder_input_needed_levels(PlannerInfo *root)
@@ -318,14 +304,13 @@ fix_placeholder_input_needed_levels(PlannerInfo *root)
 
 /*
  * add_placeholders_to_base_rels
- *		Add any required PlaceHolderVars to base rels' targetlists.
+ * 		将所有必需的 PlaceHolderVar 添加到基关系的目标列表中。
  *
- * If any placeholder can be computed at a base rel and is needed above it,
- * add it to that rel's targetlist.  This might look like it could be merged
- * with fix_placeholder_input_needed_levels, but it must be separate because
- * join removal happens in between, and can change the ph_eval_at sets.  There
- * is essentially the same logic in add_placeholders_to_joinrel, but we can't
- * do that part until joinrels are formed.
+ * 如果任何占位符可以在某个基关系处计算且在其上方需要，则将其添加到该关系的
+ * 目标列表中。这看起来似乎可以与 fix_placeholder_input_needed_levels 合并，
+ * 但必须分开，因为其间会发生连接移除，它可能会修改 ph_eval_at 集合。
+ * add_placeholders_to_joinrel 中基本有相同的逻辑，但在形成 joinrel 之前
+ * 我们无法执行那部分。
  */
 void
 add_placeholders_to_base_rels(PlannerInfo *root)
@@ -344,32 +329,30 @@ add_placeholders_to_base_rels(PlannerInfo *root)
 			RelOptInfo *rel = find_base_rel(root, varno);
 
 			/*
-			 * As in add_vars_to_targetlist(), a value computed at scan level
-			 * has not yet been nulled by any outer join, so its phnullingrels
-			 * should be empty.
+			 * 与 add_vars_to_targetlist() 中一样，在扫描层计算的值尚未被任何外连接置空，
+			 * 因此其 phnullingrels 应为空。
 			 */
 			Assert(phinfo->ph_var->phnullingrels == NULL);
 
-			/* Copying the PHV might be unnecessary here, but be safe */
+			/* 此处拷贝 PHV 也许不必要，但为安全起见还是拷贝 */
 			rel->reltarget->exprs = lappend(rel->reltarget->exprs,
 											copyObject(phinfo->ph_var));
-			/* reltarget's cost and width fields will be updated later */
+			/* reltarget 的代价与宽度字段将在稍后更新 */
 		}
 	}
 }
 
 /*
  * add_placeholders_to_joinrel
- *		Add any newly-computable PlaceHolderVars to a join rel's targetlist;
- *		and if computable PHVs contain lateral references, add those
- *		references to the joinrel's direct_lateral_relids.
+ * 		将任何新近可计算的 PlaceHolderVar 添加到连接关系的目标列表中；
+ * 		如果可计算的 PHV 包含横向引用，则将这些引用添加到该 joinrel 的
+ * 		direct_lateral_relids 中。
  *
- * A join rel should emit a PlaceHolderVar if (a) the PHV can be computed
- * at or below this join level and (b) the PHV is needed above this level.
- * Our caller build_join_rel() has already added any PHVs that were computed
- * in either join input rel, so we need add only newly-computable ones to
- * the targetlist.  However, direct_lateral_relids must be updated for every
- * PHV computable at or below this join, as explained below.
+ * 如果满足 (a) 该 PHV 可以在此连接层或下方计算，并且 (b) 在此层之上仍需要
+ * 该 PHV，那么连接关系就应当输出该 PlaceHolderVar。我们的调用者
+ * build_join_rel() 已经添加了在任一连接输入关系中计算的 PHV，因此我们只需
+ * 将新近可计算的 PHV 添加到目标列表中。不过，对于可在此连接或下方计算的
+ * 每一个 PHV，都必须更新 direct_lateral_relids，如下所述。
  */
 void
 add_placeholders_to_joinrel(PlannerInfo *root, RelOptInfo *joinrel,
@@ -384,36 +367,30 @@ add_placeholders_to_joinrel(PlannerInfo *root, RelOptInfo *joinrel,
 	{
 		PlaceHolderInfo *phinfo = (PlaceHolderInfo *) lfirst(lc);
 
-		/* Is it computable here? */
+		/* 在此处可计算吗？ */
 		if (bms_is_subset(phinfo->ph_eval_at, relids))
 		{
-			/* Is it still needed above this joinrel? */
+			/* 在此 joinrel 之上仍需要吗？ */
 			if (bms_nonempty_difference(phinfo->ph_needed, relids))
 			{
 				/*
-				 * Yes, but only add to tlist if it wasn't computed in either
-				 * input; otherwise it should be there already.  Also, we
-				 * charge the cost of evaluating the contained expression if
-				 * the PHV can be computed here but not in either input.  This
-				 * is a bit bogus because we make the decision based on the
-				 * first pair of possible input relations considered for the
-				 * joinrel.  With other pairs, it might be possible to compute
-				 * the PHV in one input or the other, and then we'd be double
-				 * charging the PHV's cost for some join paths.  For now, live
-				 * with that; but we might want to improve it later by
-				 * refiguring the reltarget costs for each pair of inputs.
+				 * 是的，但仅当它在任一输入中都未计算时才添加到 tlist；否则它应该已经在那里了。
+				 * 此外，如果该 PHV 可在此处计算但不能在任一输入中计算，我们会把求值其包含
+				 * 表达式的代价计入。这有点不准确，因为我们是基于为该 joinrel 考虑的第一对
+				 * 可能输入关系做出的决定。对于其他输入对，也许可以在某个输入中计算该 PHV，
+				 * 那样我们就会对某些连接路径重复计算 PHV 的代价。目前暂且接受这一点；但稍后
+				 * 我们或许可以通过为每对输入重新计算 reltarget 代价来改进它。
 				 */
 				if (!bms_is_subset(phinfo->ph_eval_at, outer_rel->relids) &&
 					!bms_is_subset(phinfo->ph_eval_at, inner_rel->relids))
 				{
-					/* Copying might be unnecessary here, but be safe */
+					/* 此处拷贝也许不必要，但为安全起见还是拷贝 */
 					PlaceHolderVar *phv = copyObject(phinfo->ph_var);
 					QualCost	cost;
 
 					/*
-					 * It'll start out not nulled by anything.  Joins above
-					 * this one might add to its phnullingrels later, in much
-					 * the same way as for Vars.
+					 * 开始时它不会被任何连接置空。其上方的连接稍后可能会向其 phnullingrels
+					 * 添加内容，方式与 Var 大致相同。
 					 */
 					Assert(phv->phnullingrels == NULL);
 
@@ -427,19 +404,14 @@ add_placeholders_to_joinrel(PlannerInfo *root, RelOptInfo *joinrel,
 			}
 
 			/*
-			 * Also adjust joinrel's direct_lateral_relids to include the
-			 * PHV's source rel(s).  We must do this even if we're not
-			 * actually going to emit the PHV, otherwise join_is_legal() will
-			 * reject valid join orderings.  (In principle maybe we could
-			 * instead remove the joinrel's lateral_relids dependency; but
-			 * that's complicated to get right, and cases where we're not
-			 * going to emit the PHV are too rare to justify the work.)
+			 * 同时调整 joinrel 的 direct_lateral_relids 以包含 PHV 的源关系。即使我们
+			 * 实际上并不打算输出该 PHV，也必须这样做，否则 join_is_legal() 将拒绝
+			 * 有效的连接顺序。（原则上我们也许可以改为移除 joinrel 的 lateral_relids
+			 * 依赖；但那样很难做对，而且不打算输出 PHV 的情形过于罕见，不值得费这个功夫。）
 			 *
-			 * In principle we should only do this if the join doesn't yet
-			 * include the PHV's source rel(s).  But our caller
-			 * build_join_rel() will clean things up by removing the join's
-			 * own relids from its direct_lateral_relids, so we needn't
-			 * account for that here.
+			 * 原则上我们应该只在连接尚未包含 PHV 的源关系时才这样做。但我们的调用者
+			 * build_join_rel() 会通过从 direct_lateral_relids 中移除连接自身的 relid
+			 * 来清理现场，因此这里无需考虑这一点。
 			 */
 			joinrel->direct_lateral_relids =
 				bms_add_members(joinrel->direct_lateral_relids,
@@ -452,15 +424,13 @@ add_placeholders_to_joinrel(PlannerInfo *root, RelOptInfo *joinrel,
 
 /*
  * contain_placeholder_references_to
- *		Detect whether any PlaceHolderVars in the given clause contain
- *		references to the given relid (typically an OJ relid).
+ * 		检测给定子句中的任何 PlaceHolderVar 是否包含对给定 relid（通常是
+ * 		OJ relid）的引用。
  *
- * "Contain" means that there's a use of the relid inside the PHV's
- * contained expression, so that changing the nullability status of
- * the rel might change what the PHV computes.
+ * "包含"是指 PHV 所含表达式内部使用了该 relid，因此更改该关系的可空性状态
+ * 可能会改变 PHV 的计算结果。
  *
- * The code here to cope with upper-level PHVs is likely dead, but keep it
- * anyway just in case.
+ * 此处用于处理上层 PHV 的代码很可能已是死代码，但为防万一仍保留它。
  */
 bool
 contain_placeholder_references_to(PlannerInfo *root, Node *clause,
@@ -468,10 +438,10 @@ contain_placeholder_references_to(PlannerInfo *root, Node *clause,
 {
 	contain_placeholder_references_context context;
 
-	/* We can answer quickly in the common case that there's no PHVs at all */
+	/* 在根本没有任何 PHV 的常见情形下，我们可以快速作答 */
 	if (root->glob->lastPHId == 0)
 		return false;
-	/* Else run the recursive search */
+	/* 否则运行递归搜索 */
 	context.relid = relid;
 	context.sublevels_up = 0;
 	return contain_placeholder_references_walker(clause, &context);
@@ -487,26 +457,24 @@ contain_placeholder_references_walker(Node *node,
 	{
 		PlaceHolderVar *phv = (PlaceHolderVar *) node;
 
-		/* We should just look through PHVs of other query levels */
+		/* 对于其他查询层级的 PHV，我们只需透传查找 */
 		if (phv->phlevelsup == context->sublevels_up)
 		{
-			/* If phrels matches, we found what we came for */
+			/* 如果 phrels 匹配，就找到了我们要找的东西 */
 			if (bms_is_member(context->relid, phv->phrels))
 				return true;
 
 			/*
-			 * We should not examine phnullingrels: what we are looking for is
-			 * references in the contained expression, not OJs that might null
-			 * the result afterwards.  Also, we don't need to recurse into the
-			 * contained expression, because phrels should adequately
-			 * summarize what's in there.  So we're done here.
+			 * 我们不应检查 phnullingrels：我们要寻找的是所含表达式内的引用，而不是之后
+			 * 可能将结果置空的外连接。此外，我们也不需要递归进入所含表达式，因为 phrels
+			 * 应当已充分概括了其中内容。因此此处已完成。
 			 */
 			return false;
 		}
 	}
 	else if (IsA(node, Query))
 	{
-		/* Recurse into RTE subquery or not-yet-planned sublink subquery */
+		/* 递归进入 RTE 子查询或尚未规划的子链接子查询 */
 		bool		result;
 
 		context->sublevels_up++;
@@ -522,13 +490,12 @@ contain_placeholder_references_walker(Node *node,
 }
 
 /*
- * Compute the set of outer-join relids that can null a placeholder.
+ * 计算可能使某个占位符置空的外连接 relid 集合。
  *
- * This is analogous to RelOptInfo.nulling_relids for Vars, but we compute it
- * on-the-fly rather than saving it somewhere.  Currently the value is needed
- * at most once per query, so there's little value in doing otherwise.  If it
- * ever gains more widespread use, perhaps we should cache the result in
- * PlaceHolderInfo.
+ * 这类似于 Var 对应的 RelOptInfo.nulling_relids，但我们按需即时计算，
+ * 而非将其保存在某处。目前该值在每个查询中最多需要一次，因此没有太大价值
+ * 采取其他做法。如果它将来得到更广泛的使用，也许我们应该将结果缓存在
+ * PlaceHolderInfo 中。
  */
 Relids
 get_placeholder_nulling_relids(PlannerInfo *root, PlaceHolderInfo *phinfo)
@@ -537,18 +504,17 @@ get_placeholder_nulling_relids(PlannerInfo *root, PlaceHolderInfo *phinfo)
 	int			relid = -1;
 
 	/*
-	 * Form the union of all potential nulling OJs for each baserel included
-	 * in ph_eval_at.
+	 * 对 ph_eval_at 中包含的每个基关系，求所有潜在置空外连接的并集。
 	 */
 	while ((relid = bms_next_member(phinfo->ph_eval_at, relid)) > 0)
 	{
 		RelOptInfo *rel = root->simple_rel_array[relid];
 
-		/* ignore the RTE_GROUP RTE */
+		/* 忽略 RTE_GROUP RTE */
 		if (relid == root->group_rtindex)
 			continue;
 
-		if (rel == NULL)		/* must be an outer join */
+		if (rel == NULL)		/* 必须是外连接 */
 		{
 			Assert(bms_is_member(relid, root->outer_join_rels));
 			continue;
@@ -556,37 +522,34 @@ get_placeholder_nulling_relids(PlannerInfo *root, PlaceHolderInfo *phinfo)
 		result = bms_add_members(result, rel->nulling_relids);
 	}
 
-	/* Now remove any OJs already included in ph_eval_at, and we're done. */
+	/* 现在移除任何已包含在 ph_eval_at 中的外连接，即告完成。 */
 	result = bms_del_members(result, phinfo->ph_eval_at);
 	return result;
 }
 
 /*
  * strip_noop_phvs
- *	  Strip no-op PlaceHolderVar nodes from the given expression tree.
+ * 	  剥离给定表达式树中的空操作 PlaceHolderVar 节点。
  *
- * A PlaceHolderVar that is not marked as nullable (i.e., its phnullingrels
- * is empty) is effectively a no-op when it appears in a relation-scan-level
- * expression.  This function strips such PlaceHolderVars, which is useful
- * for matching expressions to index keys or partition keys in cases where
- * the expression has been wrapped in PlaceHolderVars during subquery pullup.
+ * 未标记为可置空（即其 phnullingrels 为空）的 PlaceHolderVar 在关系扫描级
+ * 表达式中出现时，实际上是一个空操作。此函数剥离此类 PlaceHolderVar，这在
+ * 表达式于子查询上拉期间被包装进 PlaceHolderVar 后、需要将其匹配到索引键或
+ * 分区键的情形下很有用。
  *
- * IMPORTANT: the caller must ensure that the expression is a scan-level
- * expression, so that non-nullable PlaceHolderVars in it are indeed no-ops.
+ * 重要提示：调用者必须确保该表达式是扫描级表达式，从而其中的非可置空
+ * PlaceHolderVar 确实是空操作。
  *
- * The removal is performed recursively because PlaceHolderVars can be nested
- * or interleaved with other node types.  We must peel back all layers to
- * expose the base expression.
+ * 移除过程是递归进行的，因为 PlaceHolderVar 可以嵌套或与其他节点类型交错。
+ * 我们必须剥离所有层次以暴露基础表达式。
  *
- * As a performance optimization, we first use a lightweight walker to check
- * for the presence of strippable PlaceHolderVars.  The expensive mutator is
- * invoked only if a candidate is found, avoiding unnecessary memory allocation
- * and tree copying in the common case where no PlaceHolderVars are present.
+ * 作为一项性能优化，我们首先使用轻量级 walker 检查是否存在可剥离的
+ * PlaceHolderVar。仅当找到候选时才调用开销较大的 mutator，从而在不存在
+ * PlaceHolderVar 的常见情形下避免不必要的内存分配和树拷贝。
  */
 Node *
 strip_noop_phvs(Node *node)
 {
-	/* Don't mutate/copy if no target PHVs exist */
+	/* 如果不存在目标 PHV，则不修改/拷贝 */
 	if (!contain_noop_phv_walker(node, NULL))
 		return node;
 
@@ -595,11 +558,9 @@ strip_noop_phvs(Node *node)
 
 /*
  * contain_noop_phv_walker
- *	  Detect if there are any PlaceHolderVars in the tree that are candidates
- *	  for stripping.
+ * 	  检测树中是否存在任何可剥离的 PlaceHolderVar 候选。
  *
- * We identify a PlaceHolderVar as strippable only if its phnullingrels is
- * empty.
+ * 仅当 PlaceHolderVar 的 phnullingrels 为空时，我们才将其识别为可剥离。
  */
 static bool
 contain_noop_phv_walker(Node *node, void *context)
@@ -621,10 +582,10 @@ contain_noop_phv_walker(Node *node, void *context)
 
 /*
  * strip_noop_phvs_mutator
- *	  Recursively remove PlaceHolderVars that are not marked nullable.
+ * 	  递归移除未标记为可置空的 PlaceHolderVar。
  *
- * We strip a PlaceHolderVar only if its phnullingrels is empty, replacing it
- * with its contained expression.
+ * 仅当 PlaceHolderVar 的 phnullingrels 为空时，我们才剥离它，并将其替换为
+ * 所包含的表达式。
  */
 static Node *
 strip_noop_phvs_mutator(Node *node, void *context)
@@ -638,12 +599,12 @@ strip_noop_phvs_mutator(Node *node, void *context)
 
 		if (bms_is_empty(phv->phnullingrels))
 		{
-			/* Recurse on its contained expression */
+			/* 在其所含表达式上递归 */
 			return strip_noop_phvs_mutator((Node *) phv->phexpr,
 										   context);
 		}
 
-		/* Otherwise, keep this PHV but check its contained expression */
+		/* 否则保留此 PHV，但检查其所含表达式 */
 	}
 
 	return expression_tree_mutator(node, strip_noop_phvs_mutator,

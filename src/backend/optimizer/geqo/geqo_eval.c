@@ -1,7 +1,7 @@
 /*------------------------------------------------------------------------
  *
  * geqo_eval.c
- *	  Routines to evaluate query trees
+ * 	  评估查询树的例程
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -12,7 +12,7 @@
  */
 
 /*
- * contributed by:
+ * 贡献者：
  * =*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=
  * *  Martin Utesch				 * Institute of Automatic Control	   *
  * =							 = University of Mining and Technology =
@@ -32,11 +32,11 @@
 #include "utils/memutils.h"
 
 
-/* A "clump" of already-joined relations within gimme_tree */
+/* gimme_tree 中已连接关系的 "clump"（簇） */
 typedef struct
 {
-	RelOptInfo *joinrel;		/* joinrel for the set of relations */
-	int			size;			/* number of input relations in clump */
+	RelOptInfo *joinrel;		/* 该关系集合对应的 joinrel */
+	int			size;			/* clump 中输入关系的数量 */
 } Clump;
 
 static List *merge_clump(PlannerInfo *root, List *clumps, Clump *new_clump,
@@ -48,10 +48,10 @@ static bool desirable_join(PlannerInfo *root,
 /*
  * geqo_eval
  *
- * Returns cost of a query tree as an individual of the population.
+ * 返回查询树作为种群中某个个体的代价。
  *
- * If no legal join order can be extracted from the proposed tour,
- * returns DBL_MAX.
+ * 如果无法从建议的 tour 中提取出合法的连接顺序，
+ * 则返回 DBL_MAX。
  */
 Cost
 geqo_eval(PlannerInfo *root, Gene *tour, int num_gene)
@@ -64,13 +64,12 @@ geqo_eval(PlannerInfo *root, Gene *tour, int num_gene)
 	struct HTAB *savehash;
 
 	/*
-	 * Create a private memory context that will hold all temp storage
-	 * allocated inside gimme_tree().
+	 * 创建一个私有内存上下文，用于保存 gimme_tree() 内部分配的全部
+	 * 临时存储。
 	 *
-	 * Since geqo_eval() will be called many times, we can't afford to let all
-	 * that memory go unreclaimed until end of statement.  Note we make the
-	 * temp context a child of the planner's normal context, so that it will
-	 * be freed even if we abort via ereport(ERROR).
+	 * 由于 geqo_eval() 会被调用很多次，我们不能让这些内存一直到语句结束
+	 * 才回收。注意我们将该临时上下文设为规划器常规上下文的子上下文，这样
+	 * 即使通过 ereport(ERROR) 中止，它也会被释放。
 	 */
 	mycontext = AllocSetContextCreate(CurrentMemoryContext,
 									  "GEQO",
@@ -78,19 +77,16 @@ geqo_eval(PlannerInfo *root, Gene *tour, int num_gene)
 	oldcxt = MemoryContextSwitchTo(mycontext);
 
 	/*
-	 * gimme_tree will add entries to root->join_rel_list, which may or may
-	 * not already contain some entries.  The newly added entries will be
-	 * recycled by the MemoryContextDelete below, so we must ensure that the
-	 * list is restored to its former state before exiting.  We can do this by
-	 * truncating the list to its original length.  NOTE this assumes that any
-	 * added entries are appended at the end!
+	 * gimme_tree 会向 root->join_rel_list 添加条目，而该列表原本可能已包含
+	 * 一些条目，也可能为空。新增的条目会由下面的 MemoryContextDelete 回收，
+	 * 因此我们必须确保在退出前将列表恢复为原来的状态。我们可以通过将列表
+	 * 截断到原始长度来实现。注意这假定所有新增条目都是追加在末尾的！
 	 *
-	 * We also must take care not to mess up the outer join_rel_hash, if there
-	 * is one.  We can do this by just temporarily setting the link to NULL.
-	 * (If we are dealing with enough join rels, which we very likely are, a
-	 * new hash table will get built and used locally.)
+	 * 如果有外层的 join_rel_hash，我们也必须小心不要破坏它。只需临时将该
+	 * 链接设为 NULL 即可。（如果我们正在处理足够多的连接关系——大概率确实
+	 * 如此——那么将会在本地构建并使用一个新的哈希表。）
 	 *
-	 * join_rel_level[] shouldn't be in use, so just Assert it isn't.
+	 * join_rel_level[] 此时不应处于使用状态，因此直接 Assert 检查它没有被使用。
 	 */
 	savelength = list_length(root->join_rel_list);
 	savehash = root->join_rel_hash;
@@ -98,15 +94,14 @@ geqo_eval(PlannerInfo *root, Gene *tour, int num_gene)
 
 	root->join_rel_hash = NULL;
 
-	/* construct the best path for the given combination of relations */
+	/* 为给定的关系组合构建最优路径 */
 	joinrel = gimme_tree(root, tour, num_gene);
 
 	/*
-	 * compute fitness, if we found a valid join
+	 * 如果找到了有效的连接，则计算适应度
 	 *
-	 * XXX geqo does not currently support optimization for partial result
-	 * retrieval, nor do we take any cognizance of possible use of
-	 * parameterized paths --- how to fix?
+	 * XXX geqo 目前不支持针对部分结果检索的优化，也没有考虑可能使用
+	 * 参数化路径的情况 --- 该如何修复？
 	 */
 	if (joinrel)
 	{
@@ -118,14 +113,13 @@ geqo_eval(PlannerInfo *root, Gene *tour, int num_gene)
 		fitness = DBL_MAX;
 
 	/*
-	 * Restore join_rel_list to its former state, and put back original
-	 * hashtable if any.
+	 * 将 join_rel_list 恢复为之前的状态，并放回原来的哈希表（如果有）。
 	 */
 	root->join_rel_list = list_truncate(root->join_rel_list,
 										savelength);
 	root->join_rel_hash = savehash;
 
-	/* release all the memory acquired within gimme_tree */
+	/* 释放 gimme_tree 内获取的所有内存 */
 	MemoryContextSwitchTo(oldcxt);
 	MemoryContextDelete(mycontext);
 
@@ -134,30 +128,24 @@ geqo_eval(PlannerInfo *root, Gene *tour, int num_gene)
 
 /*
  * gimme_tree
- *	  Form planner estimates for a join tree constructed in the specified
- *	  order.
+ * 	  为按指定顺序构建的连接树生成规划器估算。
  *
- *	 'tour' is the proposed join order, of length 'num_gene'
+ * 	 "tour" 是建议的连接顺序，长度为 "num_gene"
  *
- * Returns a new join relation whose cheapest path is the best plan for
- * this join order.  NB: will return NULL if join order is invalid and
- * we can't modify it into a valid order.
+ * 返回一个新的连接关系，其最便宜的路径即为该连接顺序下的最优计划。
+ * 注意：如果连接顺序无效且我们无法将其修改为有效顺序，则返回 NULL。
  *
- * The original implementation of this routine always joined in the specified
- * order, and so could only build left-sided plans (and right-sided and
- * mixtures, as a byproduct of the fact that make_join_rel() is symmetric).
- * It could never produce a "bushy" plan.  This had a couple of big problems,
- * of which the worst was that there are situations involving join order
- * restrictions where the only valid plans are bushy.
+ * 该例程最初的实现总是严格按指定顺序连接，因此只能构建左深计划
+ * （以及由于 make_join_rel() 是对称的而附带产生的右深计划和混合计划）。
+ * 它永远无法生成 "bushy"（浓密型）计划。这带来了几个大问题，其中最严重
+ * 的是在存在连接顺序限制的某些场景下，唯一有效的计划就是浓密型计划。
  *
- * The present implementation takes the given tour as a guideline, but
- * postpones joins that are illegal or seem unsuitable according to some
- * heuristic rules.  This allows correct bushy plans to be generated at need,
- * and as a nice side-effect it seems to materially improve the quality of the
- * generated plans.  Note however that since it's just a heuristic, it can
- * still fail in some cases.  (In particular, we might clump together
- * relations that actually mustn't be joined yet due to LATERAL restrictions;
- * since there's no provision for un-clumping, this must lead to failure.)
+ * 当前实现将给定的 tour 作为指导，但会根据一些启发式规则推迟非法或
+ * 看起来不合适的连接。这使得在需要时能够生成正确的浓密型计划，并且
+ * 还有一个很好的副作用：似乎显著提高了所生成计划的质量。但要注意，
+ * 由于它只是一个启发式方法，在某些情况下仍可能失败。（特别是，我们
+ * 可能会把因 LATERAL 限制而实际尚不能连接的关系聚到同一 clump 中；
+ * 由于没有拆散 clump 的机制，这必然会导致失败。）
  */
 RelOptInfo *
 gimme_tree(PlannerInfo *root, Gene *tour, int num_gene)
@@ -167,15 +155,13 @@ gimme_tree(PlannerInfo *root, Gene *tour, int num_gene)
 	int			rel_count;
 
 	/*
-	 * Sometimes, a relation can't yet be joined to others due to heuristics
-	 * or actual semantic restrictions.  We maintain a list of "clumps" of
-	 * successfully joined relations, with larger clumps at the front. Each
-	 * new relation from the tour is added to the first clump it can be joined
-	 * to; if there is none then it becomes a new clump of its own. When we
-	 * enlarge an existing clump we check to see if it can now be merged with
-	 * any other clumps.  After the tour is all scanned, we forget about the
-	 * heuristics and try to forcibly join any remaining clumps.  If we are
-	 * unable to merge all the clumps into one, fail.
+	 * 有时，由于启发式规则或实际的语义限制，某个关系还不能与其他关系连接。
+	 * 我们维护一个由已成功连接关系组成的 "clump" 列表，较大的 clump 排在前面。
+	 * tour 中的每个新关系都会被添加到它可以连接的第一个 clump 中；如果没有
+	 * 这样的 clump，它就单独成为一个新的 clump。每当扩大一个现有 clump 时，
+	 * 我们会检查它现在是否能与任何其他 clump 合并。扫描完整个 tour 之后，
+	 * 我们不再顾及启发式规则，尝试强制连接剩余的所有 clump。如果无法将
+	 * 所有 clump 合并为一个，则失败。
 	 */
 	clumps = NIL;
 
@@ -185,23 +171,23 @@ gimme_tree(PlannerInfo *root, Gene *tour, int num_gene)
 		RelOptInfo *cur_rel;
 		Clump	   *cur_clump;
 
-		/* Get the next input relation */
+		/* 获取下一个输入关系 */
 		cur_rel_index = (int) tour[rel_count];
 		cur_rel = (RelOptInfo *) list_nth(private->initial_rels,
 										  cur_rel_index - 1);
 
-		/* Make it into a single-rel clump */
+		/* 将其封装为单关系 clump */
 		cur_clump = palloc_object(Clump);
 		cur_clump->joinrel = cur_rel;
 		cur_clump->size = 1;
 
-		/* Merge it into the clumps list, using only desirable joins */
+		/* 仅使用理想连接将其合并到 clumps 列表中 */
 		clumps = merge_clump(root, clumps, cur_clump, num_gene, false);
 	}
 
 	if (list_length(clumps) > 1)
 	{
-		/* Force-join the remaining clumps in some legal order */
+		/* 按某种合法顺序强制连接剩余的 clump */
 		List	   *fclumps;
 		ListCell   *lc;
 
@@ -215,7 +201,7 @@ gimme_tree(PlannerInfo *root, Gene *tour, int num_gene)
 		clumps = fclumps;
 	}
 
-	/* Did we succeed in forming a single join relation? */
+	/* 是否成功形成了单个连接关系？ */
 	if (list_length(clumps) != 1)
 		return NULL;
 
@@ -223,16 +209,14 @@ gimme_tree(PlannerInfo *root, Gene *tour, int num_gene)
 }
 
 /*
- * Merge a "clump" into the list of existing clumps for gimme_tree.
+ * 为 gimme_tree 将一个 "clump" 合并到现有 clumps 列表中。
  *
- * We try to merge the clump into some existing clump, and repeat if
- * successful.  When no more merging is possible, insert the clump
- * into the list, preserving the list ordering rule (namely, that
- * clumps of larger size appear earlier).
+ * 我们尝试将该 clump 合并进某个现有 clump，如果成功则重复这一过程。
+ * 当无法继续合并时，将该 clump 插入列表，同时保持列表的排序规则
+ * （即尺寸较大的 clump 排在前面）。
  *
- * If force is true, merge anywhere a join is legal, even if it causes
- * a cartesian join to be performed.  When force is false, do only
- * "desirable" joins.
+ * 如果 force 为 true，则在任何合法连接位置都进行合并，即使这会导致
+ * 执行笛卡尔积连接。当 force 为 false 时，只执行 "理想" 连接。
  */
 static List *
 merge_clump(PlannerInfo *root, List *clumps, Clump *new_clump, int num_gene,
@@ -241,7 +225,7 @@ merge_clump(PlannerInfo *root, List *clumps, Clump *new_clump, int num_gene,
 	ListCell   *lc;
 	int			pos;
 
-	/* Look for a clump that new_clump can join to */
+	/* 查找 new_clump 可以连接到的 clump */
 	foreach(lc, clumps)
 	{
 		Clump	   *old_clump = (Clump *) lfirst(lc);
@@ -252,41 +236,38 @@ merge_clump(PlannerInfo *root, List *clumps, Clump *new_clump, int num_gene,
 			RelOptInfo *joinrel;
 
 			/*
-			 * Construct a RelOptInfo representing the join of these two input
-			 * relations.  Note that we expect the joinrel not to exist in
-			 * root->join_rel_list yet, and so the paths constructed for it
-			 * will only include the ones we want.
+			 * 构建一个表示这两个输入关系之连接的 RelOptInfo。注意我们预期该
+			 * joinrel 尚未存在于 root->join_rel_list 中，因此为其构建的路径
+			 * 将只包含我们想要的路径。
 			 */
 			joinrel = make_join_rel(root,
 									old_clump->joinrel,
 									new_clump->joinrel);
 
-			/* Keep searching if join order is not valid */
+			/* 如果连接顺序无效，则继续搜索 */
 			if (joinrel)
 			{
 				bool		is_top_rel = bms_equal(joinrel->relids,
 												   root->all_query_rels);
 
-				/* Create paths for partitionwise joins. */
+				/* 为分区级连接创建路径。 */
 				generate_partitionwise_join_paths(root, joinrel);
 
 				/*
-				 * Except for the topmost scan/join rel, consider gathering
-				 * partial paths.  We'll do the same for the topmost scan/join
-				 * rel once we know the final targetlist (see
-				 * grouping_planner).
+				 * 除最顶层的扫描/连接关系外，考虑汇总（Gather）部分路径。一旦我们
+				 * 知道了最终目标列表，也会对最顶层的扫描/连接关系执行相同的操作
+				 * （见 grouping_planner）。
 				 */
 				if (!is_top_rel)
 					generate_useful_gather_paths(root, joinrel, false);
 
-				/* Find and save the cheapest paths for this joinrel */
+				/* 查找并保存此 joinrel 的最便宜路径 */
 				set_cheapest(joinrel);
 
 				/*
-				 * Except for the topmost scan/join rel, consider generating
-				 * partial aggregation paths for the grouped relation on top
-				 * of the paths of this rel.  After that, we're done creating
-				 * paths for the grouped relation, so run set_cheapest().
+				 * 除最顶层的扫描/连接关系外，考虑在该关系的路径之上为分组关系生成
+				 * 部分聚合路径。此后，该分组关系的路径创建即已完成，因此运行
+				 * set_cheapest()。
 				 */
 				if (joinrel->grouped_rel != NULL && !is_top_rel)
 				{
@@ -298,18 +279,17 @@ merge_clump(PlannerInfo *root, List *clumps, Clump *new_clump, int num_gene,
 					set_cheapest(grouped_rel);
 				}
 
-				/* Absorb new clump into old */
+				/* 将新 clump 并入旧 clump */
 				old_clump->joinrel = joinrel;
 				old_clump->size += new_clump->size;
 				pfree(new_clump);
 
-				/* Remove old_clump from list */
+				/* 从列表中移除 old_clump */
 				clumps = foreach_delete_current(clumps, lc);
 
 				/*
-				 * Recursively try to merge the enlarged old_clump with
-				 * others.  When no further merge is possible, we'll reinsert
-				 * it into the list.
+				 * 递归尝试将扩大后的 old_clump 与其他 clump 合并。当无法进一步
+				 * 合并时，我们会将其重新插入列表。
 				 */
 				return merge_clump(root, clumps, old_clump, num_gene, force);
 			}
@@ -317,20 +297,19 @@ merge_clump(PlannerInfo *root, List *clumps, Clump *new_clump, int num_gene,
 	}
 
 	/*
-	 * No merging is possible, so add new_clump as an independent clump, in
-	 * proper order according to size.  We can be fast for the common case
-	 * where it has size 1 --- it should always go at the end.
+	 * 无法合并，因此将 new_clump 作为独立 clump 按尺寸以正确顺序添加。
+	 * 对于尺寸为 1 的常见情况可以走快速路径 --- 它总是应该放在末尾。
 	 */
 	if (clumps == NIL || new_clump->size == 1)
 		return lappend(clumps, new_clump);
 
-	/* Else search for the place to insert it */
+	/* 否则搜索插入位置 */
 	for (pos = 0; pos < list_length(clumps); pos++)
 	{
 		Clump	   *old_clump = (Clump *) list_nth(clumps, pos);
 
 		if (new_clump->size > old_clump->size)
-			break;				/* new_clump belongs before old_clump */
+			break;				/* new_clump 应排在 old_clump 之前 */
 	}
 	clumps = list_insert_nth(clumps, pos, new_clump);
 
@@ -338,20 +317,20 @@ merge_clump(PlannerInfo *root, List *clumps, Clump *new_clump, int num_gene,
 }
 
 /*
- * Heuristics for gimme_tree: do we want to join these two relations?
+ * gimme_tree 的启发式规则：是否应该连接这两个关系？
  */
 static bool
 desirable_join(PlannerInfo *root,
 			   RelOptInfo *outer_rel, RelOptInfo *inner_rel)
 {
 	/*
-	 * Join if there is an applicable join clause, or if there is a join order
-	 * restriction forcing these rels to be joined.
+	 * 如果存在适用的连接子句，或者存在强制连接这两个关系的连接顺序限制，
+	 * 则进行连接。
 	 */
 	if (have_relevant_joinclause(root, outer_rel, inner_rel) ||
 		have_join_order_restriction(root, outer_rel, inner_rel))
 		return true;
 
-	/* Otherwise postpone the join till later. */
+	/* 否则将此连接推迟到稍后再做。 */
 	return false;
 }

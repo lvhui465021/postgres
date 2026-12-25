@@ -1,15 +1,15 @@
 /*------------------------------------------------------------------------
-*
-* geqo_erx.c
-*	 edge recombination crossover [ER]
-*
-* src/backend/optimizer/geqo/geqo_erx.c
-*
-*-------------------------------------------------------------------------
+ *
+ * geqo_erx.c
+ * 	 边重组交叉 [ER]
+ *
+ * src/backend/optimizer/geqo/geqo_erx.c
+ *
+ * -------------------------------------------------------------------------
 */
 
 /*
- * contributed by:
+ * 贡献者：
  * =*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=
  * *  Martin Utesch				 * Institute of Automatic Control	   *
  * =							 = University of Mining and Technology =
@@ -17,17 +17,17 @@
  * =*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=
  */
 
-/* the edge recombination algorithm is adopted from Genitor : */
+/* 边重组算法改编自 Genitor： */
 /*************************************************************/
 /*															 */
-/*	Copyright (c) 1990										 */
-/*	Darrell L. Whitley										 */
-/*	Computer Science Department								 */
-/*	Colorado State University								 */
+/* Copyright (c) 1990 */
+/* Darrell L. Whitley */
+/* Computer Science Department */
+/* Colorado State University */
 /*															 */
-/*	Permission is hereby granted to copy all or any part of  */
-/*	this program for free distribution.   The author's name  */
-/*	and this copyright notice must be included in any copy.  */
+/* 版权许可：Permission is hereby granted to copy all or any part of */
+/* 版权许可：this program for free distribution.   The author's name */
+/* 版权许可：and this copyright notice must be included in any copy. */
 /*															 */
 /*************************************************************/
 
@@ -50,8 +50,7 @@ static Gene edge_failure(PlannerInfo *root, Gene *gene, int index, Edge *edge_ta
 /*
  * alloc_edge_table
  *
- *	 allocate memory for edge table
- *
+ * 	 为边表分配内存
  */
 
 Edge *
@@ -60,8 +59,8 @@ alloc_edge_table(PlannerInfo *root, int num_gene)
 	Edge	   *edge_table;
 
 	/*
-	 * palloc one extra location so that nodes numbered 1..n can be indexed
-	 * directly; 0 will not be used
+	 * 多 palloc 一个位置，以便编号为 1..n 的节点可以直接索引；
+	 * 0 号位置不会被使用
 	 */
 
 	edge_table = palloc_array(Edge, num_gene + 1);
@@ -72,8 +71,7 @@ alloc_edge_table(PlannerInfo *root, int num_gene)
 /*
  * free_edge_table
  *
- *	  deallocate memory of edge table
- *
+ * 	  释放边表占用的内存
  */
 void
 free_edge_table(PlannerInfo *root, Edge *edge_table)
@@ -84,16 +82,15 @@ free_edge_table(PlannerInfo *root, Edge *edge_table)
 /*
  * gimme_edge_table
  *
- *	 fills a data structure which represents the set of explicit
- *	 edges between points in the (2) input genes
+ * 	 填充一个数据结构，用于表示两条输入基因中各点之间的
+ * 	 显式边集合
  *
- *	 assumes circular tours and bidirectional edges
+ * 	 假设路径为环形且边为双向
  *
- *	 gimme_edge() will set "shared" edges to negative values
+ * 	 gimme_edge() 会将"共享"边设置为负值
  *
- *	 returns average number edges/city in range 2.0 - 4.0
- *	 where 2.0=homogeneous; 4.0=diverse
- *
+ * 	 返回平均每个城市的边数，范围为 2.0 - 4.0
+ * 	 其中 2.0 表示同质；4.0 表示多样
  */
 float
 gimme_edge_table(PlannerInfo *root, Gene *tour1, Gene *tour2,
@@ -102,31 +99,31 @@ gimme_edge_table(PlannerInfo *root, Gene *tour1, Gene *tour2,
 	int			i,
 				index1,
 				index2;
-	int			edge_total;		/* total number of unique edges in two genes */
+	int			edge_total;		/* 两条基因中唯一边的总数 */
 
-	/* at first clear the edge table's old data */
+	/* 首先清除边表中的旧数据 */
 	for (i = 1; i <= num_gene; i++)
 	{
 		edge_table[i].total_edges = 0;
 		edge_table[i].unused_edges = 0;
 	}
 
-	/* fill edge table with new data */
+	/* 用新数据填充边表 */
 
 	edge_total = 0;
 
 	for (index1 = 0; index1 < num_gene; index1++)
 	{
 		/*
-		 * presume the tour is circular, i.e. 1->2, 2->3, 3->1 this operation
-		 * maps n back to 1
+		 * 假定路径是环形的，即 1->2, 2->3, 3->1，该操作
+		 * 将 n 映射回 1
 		 */
 
 		index2 = (index1 + 1) % num_gene;
 
 		/*
-		 * edges are bidirectional, i.e. 1->2 is same as 2->1 call gimme_edge
-		 * twice per edge
+		 * 边是双向的，即 1->2 与 2->1 相同；每条边调用
+		 * 两次 gimme_edge
 		 */
 
 		edge_total += gimme_edge(root, tour1[index1], tour1[index2], edge_table);
@@ -136,24 +133,23 @@ gimme_edge_table(PlannerInfo *root, Gene *tour1, Gene *tour2,
 		gimme_edge(root, tour2[index2], tour2[index1], edge_table);
 	}
 
-	/* return average number of edges per index */
+	/* 返回每个索引的平均边数 */
 	return ((float) (edge_total * 2) / (float) num_gene);
 }
 
 /*
  * gimme_edge
  *
- *	  registers edge from city1 to city2 in input edge table
+ * 	  在输入边表中注册从 city1 到 city2 的边
  *
- *	  no assumptions about directionality are made;
- *	  therefore it is up to the calling routine to
- *	  call gimme_edge twice to make a bi-directional edge
- *	  between city1 and city2;
- *	  uni-directional edges are possible as well (just call gimme_edge
- *	  once with the direction from city1 to city2)
+ * 	  不对方向性作任何假设；
+ * 	  因此由调用例程负责调用两次 gimme_edge，
+ * 	  以在 city1 与 city2 之间建立双向边；
+ * 	  也可以建立单向边（只需按 city1 到 city2 的方向
+ * 	  调用一次 gimme_edge）
  *
- *	  returns 1 if edge was not already registered and was just added;
- *			  0 if edge was already registered and edge_table is unchanged
+ * 	  若边尚未注册且刚添加，则返回 1；
+ * 	  若边已注册且 edge_table 未修改，则返回 0
  */
 static int
 gimme_edge(PlannerInfo *root, Gene gene1, Gene gene2, Edge *edge_table)
@@ -164,7 +160,7 @@ gimme_edge(PlannerInfo *root, Gene gene1, Gene gene2, Edge *edge_table)
 	int			city2 = (int) gene2;
 
 
-	/* check whether edge city1->city2 already exists */
+	/* 检查边 city1->city2 是否已存在 */
 	edges = edge_table[city1].total_edges;
 
 	for (i = 0; i < edges; i++)
@@ -172,17 +168,17 @@ gimme_edge(PlannerInfo *root, Gene gene1, Gene gene2, Edge *edge_table)
 		if ((Gene) abs(edge_table[city1].edge_list[i]) == city2)
 		{
 
-			/* mark shared edges as negative */
+			/* 将共享边标记为负值 */
 			edge_table[city1].edge_list[i] = 0 - city2;
 
 			return 0;
 		}
 	}
 
-	/* add city1->city2; */
+	/* 添加 city1->city2； */
 	edge_table[city1].edge_list[edges] = city2;
 
-	/* increment the number of edges from city1 */
+	/* 递增从 city1 出发的边数 */
 	edge_table[city1].total_edges++;
 	edge_table[city1].unused_edges++;
 
@@ -192,11 +188,9 @@ gimme_edge(PlannerInfo *root, Gene gene1, Gene gene2, Edge *edge_table)
 /*
  * gimme_tour
  *
- *	  creates a new tour using edges from the edge table.
- *	  priority is given to "shared" edges (i.e. edges which
- *	  all parent genes possess and are marked as negative
- *	  in the edge table.)
- *
+ * 	  使用边表中的边创建新路径。
+ * 	  优先选择"共享"边（即所有父代基因都拥有
+ * 	  并在边表中标记为负值的边）。
  */
 int
 gimme_tour(PlannerInfo *root, Edge *edge_table, Gene *new_gene, int num_gene)
@@ -204,33 +198,33 @@ gimme_tour(PlannerInfo *root, Edge *edge_table, Gene *new_gene, int num_gene)
 	int			i;
 	int			edge_failures = 0;
 
-	/* choose int between 1 and num_gene */
+	/* 在 1 到 num_gene 之间选择整数 */
 	new_gene[0] = (Gene) geqo_randint(root, num_gene, 1);
 
 	for (i = 1; i < num_gene; i++)
 	{
 		/*
-		 * as each point is entered into the tour, remove it from the edge
-		 * table
+		 * 每当一个点加入路径时，将其从边表中
+		 * 移除
 		 */
 
 		remove_gene(root, new_gene[i - 1], edge_table[(int) new_gene[i - 1]], edge_table);
 
-		/* find destination for the newly entered point */
+		/* 为新加入的点寻找目标点 */
 
 		if (edge_table[new_gene[i - 1]].unused_edges > 0)
 			new_gene[i] = gimme_gene(root, edge_table[(int) new_gene[i - 1]], edge_table);
 
 		else
-		{						/* cope with fault */
+		{						/* 处理故障 */
 			edge_failures++;
 
 			new_gene[i] = edge_failure(root, new_gene, i - 1, edge_table, num_gene);
 		}
 
-		/* mark this node as incorporated */
+		/* 将该节点标记为已并入 */
 		edge_table[(int) new_gene[i - 1]].unused_edges = -1;
-	}							/* for (i=1; i<num_gene; i++) */
+	}							/* 结束循环：for (i=1; i<num_gene; i++) */
 
 	return edge_failures;
 }
@@ -238,10 +232,9 @@ gimme_tour(PlannerInfo *root, Edge *edge_table, Gene *new_gene, int num_gene)
 /*
  * remove_gene
  *
- *	 removes input gene from edge_table.
- *	 input edge is used
- *	 to identify deletion locations within edge table.
- *
+ * 	 从 edge_table 中移除输入基因。
+ * 	 输入的 edge 用于确定
+ * 	 在边表中执行删除的位置。
  */
 static void
 remove_gene(PlannerInfo *root, Gene gene, Edge edge, Edge *edge_table)
@@ -252,8 +245,8 @@ remove_gene(PlannerInfo *root, Gene gene, Edge edge, Edge *edge_table)
 	int			genes_remaining;
 
 	/*
-	 * do for every gene known to have an edge to input gene (i.e. in
-	 * edge_list for input edge)
+	 * 对每个已知存在连向输入基因的边的基因（即位于输入 edge
+	 * 的 edge_list 中的基因）执行操作
 	 */
 
 	for (i = 0; i < edge.unused_edges; i++)
@@ -261,7 +254,7 @@ remove_gene(PlannerInfo *root, Gene gene, Edge edge, Edge *edge_table)
 		possess_edge = abs(edge.edge_list[i]);
 		genes_remaining = edge_table[possess_edge].unused_edges;
 
-		/* find the input gene in all edge_lists and delete it */
+		/* 在所有 edge_list 中查找输入基因并删除 */
 		for (j = 0; j < genes_remaining; j++)
 		{
 
@@ -282,9 +275,8 @@ remove_gene(PlannerInfo *root, Gene gene, Edge edge, Edge *edge_table)
 /*
  * gimme_gene
  *
- *	  priority is given to "shared" edges
- *	  (i.e. edges which both genes possess)
- *
+ * 	  优先选择"共享"边
+ * 	  （即两条基因都拥有的边）
  */
 static Gene
 gimme_gene(PlannerInfo *root, Edge edge, Edge *edge_table)
@@ -296,43 +288,41 @@ gimme_gene(PlannerInfo *root, Edge edge, Edge *edge_table)
 	int			rand_decision;
 
 	/*
-	 * no point has edges to more than 4 other points thus, this contrived
-	 * minimum will be replaced
+	 * 没有任何点连接超过 4 个其他点，因此这个人为设定的
+	 * 最小值将被替换
 	 */
 
 	minimum_edges = 5;
 
-	/* consider candidate destination points in edge list */
+	/* 考察边表中的候选目标点 */
 
 	for (i = 0; i < edge.unused_edges; i++)
 	{
 		friend = (Gene) edge.edge_list[i];
 
 		/*
-		 * give priority to shared edges that are negative; so return 'em
+		 * 优先选择为负值的共享边，因此直接返回它们
 		 */
 
 		/*
-		 * negative values are caught here so we need not worry about
-		 * converting to absolute values
+		 * 这里会捕获负值，因此无需担心
+		 * 将其转换为绝对值
 		 */
 		if (friend < 0)
 			return (Gene) abs(friend);
 
 
 		/*
-		 * give priority to candidates with fewest remaining unused edges;
-		 * find out what the minimum number of unused edges is
-		 * (minimum_edges); if there is more than one candidate with the
-		 * minimum number of unused edges keep count of this number
-		 * (minimum_count);
+		 * 优先选择剩余未使用边数最少的候选点；
+		 * 找出最小未使用边数 (minimum_edges)；
+		 * 如果有多个候选点具有最小未使用边数，
+		 * 则记录其数量 (minimum_count)；
 		 */
 
 		/*
-		 * The test for minimum_count can probably be removed at some point
-		 * but comments should probably indicate exactly why it is guaranteed
-		 * that the test will always succeed the first time around.  If it can
-		 * fail then the code is in error
+		 * 对 minimum_count 的测试未来或许可以移除，
+		 * 但注释中应明确说明为何可以保证该测试在首次执行时
+		 * 必然成功。如果它可能失败，则说明代码存在错误
 		 */
 
 
@@ -345,10 +335,10 @@ gimme_gene(PlannerInfo *root, Edge edge, Edge *edge_table)
 			elog(ERROR, "minimum_count not set");
 		else if (edge_table[(int) friend].unused_edges == minimum_edges)
 			minimum_count++;
-	}							/* for (i=0; i<edge.unused_edges; i++) */
+	}							/* 结束循环：for (i=0; i<edge.unused_edges; i++) */
 
 
-	/* random decision of the possible candidates to use */
+	/* 从可用候选中随机选取 */
 	rand_decision = geqo_randint(root, minimum_count - 1, 0);
 
 
@@ -356,7 +346,7 @@ gimme_gene(PlannerInfo *root, Edge edge, Edge *edge_table)
 	{
 		friend = (Gene) edge.edge_list[i];
 
-		/* return the chosen candidate point */
+		/* 返回选中的候选点 */
 		if (edge_table[(int) friend].unused_edges == minimum_edges)
 		{
 			minimum_count--;
@@ -366,16 +356,15 @@ gimme_gene(PlannerInfo *root, Edge edge, Edge *edge_table)
 		}
 	}
 
-	/* ... should never be reached */
+	/* ... 永远不应到达此处 */
 	elog(ERROR, "neither shared nor minimum number nor random edge found");
-	return 0;					/* to keep the compiler quiet */
+	return 0;					/* 用于消除编译器警告 */
 }
 
 /*
  * edge_failure
  *
- *	  routine for handling edge failure
- *
+ * 	  处理边故障的例程
  */
 static Gene
 edge_failure(PlannerInfo *root, Gene *gene, int index, Edge *edge_table, int num_gene)
@@ -388,8 +377,8 @@ edge_failure(PlannerInfo *root, Gene *gene, int index, Edge *edge_table, int num
 
 
 	/*
-	 * how many edges remain? how many gene with four total (initial) edges
-	 * remain?
+	 * 还剩多少条边？还剩多少个初始总边数为 4 的
+	 * 基因？
 	 */
 
 	for (i = 1; i <= num_gene; i++)
@@ -404,8 +393,8 @@ edge_failure(PlannerInfo *root, Gene *gene, int index, Edge *edge_table, int num
 	}
 
 	/*
-	 * random decision of the gene with remaining edges and whose total_edges
-	 * == 4
+	 * 从仍有剩余边且 total_edges == 4 的基因中
+	 * 随机选取
 	 */
 
 	if (four_count != 0)
@@ -432,7 +421,7 @@ edge_failure(PlannerInfo *root, Gene *gene, int index, Edge *edge_table, int num
 	}
 	else if (remaining_edges != 0)
 	{
-		/* random decision of the gene with remaining edges */
+		/* 从仍有剩余边的基因中随机选取 */
 		rand_decision = geqo_randint(root, remaining_edges - 1, 0);
 
 		for (i = 1; i <= num_gene; i++)
@@ -453,15 +442,14 @@ edge_failure(PlannerInfo *root, Gene *gene, int index, Edge *edge_table, int num
 	}
 
 	/*
-	 * edge table seems to be empty; this happens sometimes on the last point
-	 * due to the fact that the first point is removed from the table even
-	 * though only one of its edges has been determined
+	 * 边表似乎已空；这有时会发生在最后一个点上，
+	 * 原因是第一个点虽然只确定了它的一条边，
+	 * 但仍被从边表中移除了
 	 */
 
 	else
-	{							/* occurs only at the last point in the tour;
-								 * simply look for the point which is not yet
-								 * used */
+	{							/* 仅发生在路径的最后一个点；
+ * 只需查找尚未使用的点即可 */
 
 		for (i = 1; i <= num_gene; i++)
 			if (edge_table[i].unused_edges >= 0)
@@ -471,9 +459,9 @@ edge_failure(PlannerInfo *root, Gene *gene, int index, Edge *edge_table, int num
 	}
 
 
-	/* ... should never be reached */
+	/* ... 永远不应到达此处 */
 	elog(ERROR, "no edge found");
-	return 0;					/* to keep the compiler quiet */
+	return 0;					/* 用于消除编译器警告 */
 }
 
 #endif							/* defined(ERX) */

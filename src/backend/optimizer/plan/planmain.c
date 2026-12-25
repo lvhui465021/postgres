@@ -1,13 +1,11 @@
 /*-------------------------------------------------------------------------
  *
  * planmain.c
- *	  Routines to plan a single query
+ * 	  用于规划单个查询的例程
  *
- * What's in a name, anyway?  The top-level entry point of the planner/
- * optimizer is over in planner.c, not here as you might think from the
- * file name.  But this is the main code for planning a basic join operation,
- * shorn of features like subselects, inheritance, aggregates, grouping,
- * and so on.  (Those are the things planner.c deals with.)
+ * 名字里有什么玄机呢？规划器/优化器的顶层入口在 planner.c 中，并不像
+ * 你可能从文件名猜想的那样在这里。但这里是规划基本连接操作的主要代码，
+ * 剥离了子查询、继承、聚合、分组等特性。（那些都由 planner.c 处理。）
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -32,23 +30,21 @@
 
 /*
  * query_planner
- *	  Generate a path (that is, a simplified plan) for a basic query,
- *	  which may involve joins but not any fancier features.
+ * 	  为基本查询生成路径（即简化的计划）；该查询可能包含连接，但不包含
+ * 	  更复杂的特性。
  *
- * Since query_planner does not handle the toplevel processing (grouping,
- * sorting, etc) it cannot select the best path by itself.  Instead, it
- * returns the RelOptInfo for the top level of joining, and the caller
- * (grouping_planner) can choose among the surviving paths for the rel.
+ * 由于 query_planner 不处理顶层处理（分组、排序等），它本身无法选择
+ * 最佳路径。相反，它返回顶层连接的 RelOptInfo，由调用方
+ * （grouping_planner）在该关系的留存路径中进行选择。
  *
- * root describes the query to plan
- * qp_callback is a function to compute query_pathkeys once it's safe to do so
- * qp_extra is optional extra data to pass to qp_callback
+ * root 描述待规划的查询
+ * qp_callback 是一个回调函数，用于在安全时机计算 query_pathkeys
+ * qp_extra 是传给 qp_callback 的可选额外数据
  *
- * Note: the PlannerInfo node also includes a query_pathkeys field, which
- * tells query_planner the sort order that is desired in the final output
- * plan.  This value is *not* available at call time, but is computed by
- * qp_callback once we have completed merging the query's equivalence classes.
- * (We cannot construct canonical pathkeys until that's done.)
+ * 注意：PlannerInfo 节点还包含一个 query_pathkeys 字段，它告知
+ * query_planner 最终输出计划所需的排序顺序。该值在调用时 *不可用*，
+ * 而是在我们完成查询等价类合并后由 qp_callback 计算。
+ * （在完成等价类合并之前，我们无法构建规范路径键。）
  */
 RelOptInfo *
 query_planner(PlannerInfo *root,
@@ -59,18 +55,14 @@ query_planner(PlannerInfo *root,
 	RelOptInfo *final_rel;
 
 	/*
-	 * The join simplification steps below work by modifying parse->jointree,
-	 * and they make no attempt to update the information we derive from it.
-	 * So whenever one of them succeeds, we must throw away all that derived
-	 * information and recompute it from scratch, which we do by looping back
-	 * to "restart".  We cannot loop indefinitely, because each successful
-	 * simplification either deletes a base relation from the jointree or
-	 * turns a semijoin into an inner join, and neither of those can be undone
-	 * by a later pass.
+	 * 下面的连接简化步骤通过修改 parse->jointree 来工作，并且不会尝试
+	 * 更新我们从中派生的信息。因此，每当其中某一步成功时，我们都必须丢弃
+	 * 所有派生信息并从头重新计算，具体做法是循环跳转回 "restart"。我们不会
+	 * 无限循环，因为每次成功的简化要么从连接树中删除一个基本关系，要么将
+	 * 半连接转换为内连接，这两者都不会被后续步骤撤销。
 	 *
-	 * These initial Asserts check that the state at entry is not too complex
-	 * for the code below to restore.  There mustn't be any EquivalenceClasses
-	 * yet, and we should have only the top-level JoinDomain.
+	 * 这些初始断言用于检查入口处的状态是否过于复杂而无法由下面的代码恢复。
+	 * 此时还不得存在任何 EquivalenceClass，并且我们应当只有顶层 JoinDomain。
 	 */
 	Assert(root->eq_classes == NIL);
 	Assert(list_length(root->join_domains) == 1);
@@ -79,13 +71,13 @@ restart:
 	parse = root->parse;
 
 	/*
-	 * Initialize information derived from the jointree to empty.
+	 * 将从连接树派生的信息初始化为空。
 	 *
-	 * It's critical that this reset every field that the steps below will
-	 * fill in, since we may be going around this loop more than once.
+	 * 此处务必重置下面各步骤将填充的每一个字段，因为我们可能会多次执行
+	 * 这个循环。
 	 *
-	 * NOTE: append_rel_list was created earlier, so do not clear it here;
-	 * rowMarks ditto.  Join simplification must update those if necessary.
+	 * 注意：append_rel_list 在更早之前创建，因此不要在这里清除它；rowMarks
+	 * 同理。如有必要，连接简化必须更新它们。
 	 */
 	root->all_baserels = NULL;
 	root->outer_join_rels = NULL;
@@ -114,22 +106,21 @@ restart:
 	root->hasPseudoConstantQuals = false;
 
 	/*
-	 * We don't want to delete the top-level join domain, but get rid of other
-	 * ones so as to reset the list to initial state.  deconstruct_jointree
-	 * will take care of (re)computing the top level's jd_relids.
+	 * 我们不想删除顶层连接域，而是去除其他连接域，以将列表重置为初始状态。
+	 * deconstruct_jointree 会负责（重新）计算顶层连接域的 jd_relids。
 	 */
 	root->join_domains = list_truncate(root->join_domains, 1);
 
 	/*
-	 * Set up arrays for accessing base relations and AppendRelInfos.
+	 * 设置用于访问基本关系和 AppendRelInfo 的数组。
 	 */
 	setup_simple_rel_arrays(root);
 
 	/*
-	 * In the trivial case where the jointree is a single RTE_RESULT relation,
-	 * bypass all the rest of this function and just make a RelOptInfo and its
-	 * one access path.  This is worth optimizing because it applies for
-	 * common cases like "SELECT expression" and "INSERT ... VALUES()".
+	 * 在连接树仅为单个 RTE_RESULT 关系的平凡情况下，跳过此函数的其余
+	 * 全部逻辑，直接创建一个 RelOptInfo 及其唯一的访问路径。这值得优化，
+	 * 因为它适用于诸如 "SELECT expression" 和 "INSERT ... VALUES()" 这样的
+	 * 常见情况。
 	 */
 	Assert(parse->jointree->fromlist != NIL);
 	if (list_length(parse->jointree->fromlist) == 1)
@@ -144,21 +135,17 @@ restart:
 			Assert(rte != NULL);
 			if (rte->rtekind == RTE_RESULT)
 			{
-				/* Make the RelOptInfo for it directly */
+				/* 直接为它创建 RelOptInfo */
 				final_rel = build_simple_rel(root, varno, NULL);
 
 				/*
-				 * If query allows parallelism in general, check whether the
-				 * quals are parallel-restricted.  (We need not check
-				 * final_rel->reltarget because it's empty at this point.
-				 * Anything parallel-restricted in the query tlist will be
-				 * dealt with later.)  We should always do this in a subquery,
-				 * since it might be useful to use the subquery in parallel
-				 * paths in the parent level.  At top level this is normally
-				 * not worth the cycles, because a Result-only plan would
-				 * never be interesting to parallelize.  However, if
-				 * debug_parallel_query is on, then we want to execute the
-				 * Result in a parallel worker if possible, so we must check.
+				 * 如果查询总体上允许并行，则检查限定条件是否受并行限制（parallel-restricted）。
+				 * （此时无需检查 final_rel->reltarget，因为它当前为空。查询目标列表中
+				 * 任何受并行限制的内容将在稍后处理。）在子查询中我们应始终执行此检查，
+				 * 因为在父层级的并行路径中使用该子查询可能会很有用。在顶层这通常不值得
+				 * 花费开销，因为仅包含 Result 的计划永远不值得并行化。不过，如果开启了
+				 * debug_parallel_query，我们就希望尽可能在并行工作进程中执行 Result，
+				 * 因此必须进行检查。
 				 */
 				if (root->glob->parallelModeOK &&
 					(root->query_level > 1 ||
@@ -167,25 +154,22 @@ restart:
 						is_parallel_safe(root, parse->jointree->quals);
 
 				/*
-				 * The only path for it is a trivial Result path.  We cheat a
-				 * bit here by using a GroupResultPath, because that way we
-				 * can just jam the quals into it without preprocessing them.
-				 * (But, if you hold your head at the right angle, a FROM-less
-				 * SELECT is a kind of degenerate-grouping case, so it's not
-				 * that much of a cheat.)
+				 * 它唯一的路径是一个平凡的 Result 路径。我们在这里稍微取巧，使用了
+				 * GroupResultPath，因为这样就可以直接把限定条件塞进去而无需预处理。
+				 * （不过换个角度看，不带 FROM 的 SELECT 也算一种退化的分组情况，所以
+				 * 也算不上太取巧。）
 				 */
 				add_path(final_rel, (Path *)
 						 create_group_result_path(root, final_rel,
 												  final_rel->reltarget,
 												  (List *) parse->jointree->quals));
 
-				/* Select cheapest path (pretty easy in this case...) */
+				/* 选择代价最低的路径（这种情况下相当容易...） */
 				set_cheapest(final_rel);
 
 				/*
-				 * Fill in all_result_relids and leaf_result_relids, just in
-				 * case something looks at them (at this writing, the core
-				 * code won't).  This must match the similar stanza below.
+				 * 填充 all_result_relids 和 leaf_result_relids，以防有地方会查看它们
+				 * （撰写本文时，核心代码不会）。此处必须与下面的类似代码段保持一致。
 				 */
 				if (parse->resultRelation)
 				{
@@ -198,14 +182,14 @@ restart:
 				}
 
 				/*
-				 * We don't need to run generate_base_implied_equalities, but
-				 * we do need to pretend that EC merging is complete.
+				 * 我们不需要运行 generate_base_implied_equalities，但确实需要假装
+				 * EC 合并已经完成。
 				 */
 				root->ec_merging_done = true;
 
 				/*
-				 * We still are required to call qp_callback, in case it's
-				 * something like "SELECT 2+2 ORDER BY 1".
+				 * 我们仍然需要调用 qp_callback，以防遇到类似 "SELECT 2+2 ORDER BY 1"
+				 * 这样的情况。
 				 */
 				(*qp_callback) (root, qp_extra);
 
@@ -215,28 +199,25 @@ restart:
 	}
 
 	/*
-	 * Construct RelOptInfo nodes for all base relations used in the query.
-	 * Appendrel member relations ("other rels") will be added later.
+	 * 为查询中使用的所有基本关系构建 RelOptInfo 节点。appendrel 成员关系
+	 * （"other rel"）将在稍后添加。
 	 *
-	 * Note: the reason we find the baserels by searching the jointree, rather
-	 * than scanning the rangetable, is that the rangetable may contain RTEs
-	 * for rels not actively part of the query, for example views.  We don't
-	 * want to make RelOptInfos for them.
+	 * 注意：我们通过搜索连接树而不是扫描范围表来查找基本关系，原因是范围表
+	 * 中可能包含并未实际参与查询的关系的 RTE，例如视图。我们不想为它们创建
+	 * RelOptInfo。
 	 */
 	add_base_rels_to_query(root, (Node *) parse->jointree);
 
-	/* Remove any redundant GROUP BY columns */
+	/* 移除所有冗余的 GROUP BY 列 */
 	remove_useless_groupby_columns(root);
 
 	/*
-	 * Examine the targetlist and join tree, adding entries to baserel
-	 * targetlists for all referenced Vars, and generating PlaceHolderInfo
-	 * entries for all referenced PlaceHolderVars.  Restrict and join clauses
-	 * are added to appropriate lists belonging to the mentioned relations. We
-	 * also build EquivalenceClasses for provably equivalent expressions. The
-	 * SpecialJoinInfo list is also built to hold information about join order
-	 * restrictions.  Finally, we form a target joinlist for make_one_rel() to
-	 * work from.
+	 * 检查目标列表和连接树，为所有被引用的 Var 向基本关系的目标列表添加
+	 * 条目，并为所有被引用的 PlaceHolderVar 生成 PlaceHolderInfo 条目。
+	 * 约束子句和连接子句被添加到所提及关系的相应列表中。我们还会为可证明
+	 * 等价的表达式构建 EquivalenceClass。此外还构建 SpecialJoinInfo 列表
+	 * 来保存连接顺序限制信息。最后，构建一个目标 joinlist 供 make_one_rel()
+	 * 使用。
 	 */
 	build_base_rel_tlists(root, root->processed_tlist);
 
@@ -247,102 +228,89 @@ restart:
 	joinlist = deconstruct_jointree(root);
 
 	/*
-	 * Reconsider any postponed outer-join quals now that we have built up
-	 * equivalence classes.  (This could result in further additions or
-	 * mergings of classes.)
+	 * 现在已经构建好了等价类，重新考虑所有被推迟的外连接限定条件。
+	 * （这可能会导致等价类的进一步添加或合并。）
 	 */
 	reconsider_outer_join_clauses(root);
 
 	/*
-	 * If we formed any equivalence classes, generate additional restriction
-	 * clauses as appropriate.  (Implied join clauses are formed on-the-fly
-	 * later.)
+	 * 如果我们形成了任何等价类，则酌情生成额外的约束子句。
+	 * （隐含的连接子句会在稍后动态生成。）
 	 */
 	generate_base_implied_equalities(root);
 
 	/*
-	 * We have completed merging equivalence sets, so it's now possible to
-	 * generate pathkeys in canonical form; so compute query_pathkeys and
-	 * other pathkeys fields in PlannerInfo.
+	 * 我们已完成等价集合的合并，因此现在可以生成规范形式的路径键；
+	 * 于是计算 query_pathkeys 以及 PlannerInfo 中的其他 pathkeys 字段。
 	 */
 	(*qp_callback) (root, qp_extra);
 
 	/*
-	 * Examine any "placeholder" expressions generated during subquery pullup.
-	 * Make sure that the Vars they need are marked as needed at the relevant
-	 * join level.  This must be done before join removal because it might
-	 * cause Vars or placeholders to be needed above a join when they weren't
-	 * so marked before.
+	 * 检查在子查询上拉期间生成的所有"占位符"表达式。确保它们所需的 Var
+	 * 被标记为在相关的连接层级需要。这必须在连接消除之前完成，因为它可能
+	 * 会导致 Var 或占位符在某个连接上方被需要，而此前并未这样标记。
 	 */
 	fix_placeholder_input_needed_levels(root);
 
 	/*
-	 * Remove any useless outer joins.  Ideally this would be done during
-	 * jointree preprocessing, but the necessary information isn't available
-	 * until we've built baserel data structures and classified qual clauses.
-	 * If we remove a join, loop back to the top and redo what we did so far.
+	 * 移除所有无用的外连接。理想情况下这应在连接树预处理期间完成，但直到
+	 * 构建了基本关系数据结构并对限定条件子句完成分类后，才具备所需的信息。
+	 * 如果我们移除了一个连接，则循环回到顶部，重做迄今为止所做的工作。
 	 */
 	if (remove_useless_outer_joins(root))
 		goto restart;
 
 	/*
-	 * Also, reduce any semijoins with unique inner rels to plain inner joins.
-	 * Likewise, this can't be done until now for lack of needed info, and we
-	 * must loop around if we find any simplifications.
+	 * 同样，将内侧关系唯一的半连接归约为普通内连接。同理，由于此前缺少
+	 * 所需信息，现在才能执行此操作；而且如果发现任何可简化之处，我们必须
+	 * 重新循环。
 	 */
 	if (reduce_unique_semijoins(root))
 		goto restart;
 
 	/*
-	 * Remove self joins on a unique column.  Again, this couldn't be done any
-	 * earlier, and we must loop around if we find anything to remove.
+	 * 移除基于唯一列的自连接。同样，这无法在更早的时候完成，而且如果发现
+	 * 任何可移除的连接，我们必须重新循环。
 	 */
 	if (remove_useless_self_joins(root, joinlist))
 		goto restart;
 
 	/*
-	 * No more join simplifications apply, so we're done looping.  Code below
-	 * this point does not need to be able to restart.
+	 * 不再有适用的连接简化，因此结束循环。此点之后的代码无需支持重启。
 	 */
 
 	/*
-	 * Now distribute "placeholders" to base rels as needed.  This has to be
-	 * done after join removal because removal could change whether a
-	 * placeholder is evaluable at a base rel.
+	 * 现在按需将"占位符"分发给基本关系。这必须在连接消除之后完成，因为
+	 * 消除操作可能会改变占位符是否可在基本关系处求值。
 	 */
 	add_placeholders_to_base_rels(root);
 
 	/*
-	 * Construct the lateral reference sets now that we have finalized
-	 * PlaceHolderVar eval levels.
+	 * 现在已经最终确定了 PlaceHolderVar 的求值层级，构建横向引用集合。
 	 */
 	create_lateral_join_info(root);
 
 	/*
-	 * Match foreign keys to equivalence classes and join quals.  This must be
-	 * done after finalizing equivalence classes, and it's useful to wait till
-	 * after join removal so that we can skip processing foreign keys
-	 * involving removed relations.
+	 * 将外键与等价类和连接限定条件匹配。这必须在最终确定等价类之后完成，
+	 * 并且等到连接消除之后也很有用，这样可以跳过处理涉及已移除关系的外键。
 	 */
 	match_foreign_keys_to_quals(root);
 
 	/*
-	 * Look for join OR clauses that we can extract single-relation
-	 * restriction OR clauses from.
+	 * 查找可从中提取单关系约束 OR 子句的连接 OR 子句。
 	 */
 	extract_restriction_or_clauses(root);
 
 	/*
-	 * Check if eager aggregation is applicable, and if so, set up
-	 * root->agg_clause_list and root->group_expr_list.
+	 * 检查是否适用预先聚合，若适用，则设置 root->agg_clause_list 和
+	 * root->group_expr_list。
 	 */
 	setup_eager_aggregation(root);
 
 	/*
-	 * If there's a result relation, initialize all_result_relids to include
-	 * it; and if we've verified that it is non-inheriting, mark it as a leaf
-	 * target.  add_other_rels_to_query() will expand these sets if the result
-	 * relation has children.
+	 * 如果存在结果关系，则初始化 all_result_relids 以包含它；如果已验证
+	 * 它是非继承的，则将其标记为叶子目标。如果结果关系有子关系，
+	 * add_other_rels_to_query() 会扩展这些集合。
 	 */
 	if (parse->resultRelation)
 	{
@@ -355,28 +323,26 @@ restart:
 	}
 
 	/*
-	 * Now expand appendrels by adding "otherrels" for their children.  We
-	 * delay this to the end so that we have as much information as possible
-	 * available for each baserel, including all restriction clauses.  That
-	 * let us prune away partitions that don't satisfy a restriction clause.
-	 * Also note that some information such as lateral_relids is propagated
-	 * from baserels to otherrels here, so we must have computed it already.
+	 * 现在通过为其子关系添加 "otherrel" 来展开 appendrel。我们将此步骤推迟
+	 * 到最后，以便每个基本关系都拥有尽可能多的可用信息（包括所有约束子句）。
+	 * 这使我们能够剪枝掉不满足约束子句的分区。另外注意，诸如 lateral_relids
+	 * 之类的一些信息在此处从基本关系传播到 otherrel，因此我们必须已经计算
+	 * 完它们。
 	 */
 	add_other_rels_to_query(root);
 
 	/*
-	 * Distribute any UPDATE/DELETE/MERGE row identity variables to the target
-	 * relations.  This can't be done till we've finished expansion of
-	 * appendrels.
+	 * 将所有 UPDATE/DELETE/MERGE 行标识变量分发到目标关系。这必须在完成
+	 * appendrel 展开之后才能执行。
 	 */
 	distribute_row_identity_vars(root);
 
 	/*
-	 * Ready to do the primary planning.
+	 * 准备执行主要规划。
 	 */
 	final_rel = make_one_rel(root, joinlist);
 
-	/* Check that we got at least one usable path */
+	/* 检查我们至少得到了一条可用路径 */
 	if (!final_rel || !final_rel->cheapest_total_path ||
 		final_rel->cheapest_total_path->param_info != NULL)
 		elog(ERROR, "failed to construct the join relation");

@@ -1,20 +1,17 @@
 /*-------------------------------------------------------------------------
  *
  * planagg.c
- *	  Special planning for aggregate queries.
+ * 	  针对聚合查询的特殊规划。
  *
- * This module tries to replace MIN/MAX aggregate functions by subqueries
- * of the form
- *		(SELECT col FROM tab
- *		 WHERE col IS NOT NULL AND existing-quals
- *		 ORDER BY col ASC/DESC
- *		 LIMIT 1)
- * Given a suitable index on tab.col, this can be much faster than the
- * generic scan-all-the-rows aggregation plan.  We can handle multiple
- * MIN/MAX aggregates by generating multiple subqueries, and their
- * orderings can be different.  However, if the query contains any
- * non-optimizable aggregates, there's no point since we'll have to
- * scan all the rows anyway.
+ * 本模块尝试将 MIN/MAX 聚合函数替换为如下形式的子查询：
+ * 		(SELECT col FROM tab
+ * 		 WHERE col IS NOT NULL AND existing-quals
+ * 		 ORDER BY col ASC/DESC
+ * 		 LIMIT 1)
+ * 如果 tab.col 上存在合适的索引，这可能比通用的全行扫描聚合计划快得多。
+ * 可以通过生成多个子查询来处理多个 MIN/MAX 聚合，且它们的排序方向可以
+ * 不同。不过，如果查询包含任何不可优化的聚合，就没有意义了，因为无论如何
+ * 都必须扫描所有行。
  *
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
@@ -56,19 +53,17 @@ static Oid	fetch_agg_sort_op(Oid aggfnoid);
 
 
 /*
- * preprocess_minmax_aggregates - preprocess MIN/MAX aggregates
+ * preprocess_minmax_aggregates - 预处理 MIN/MAX 聚合
  *
- * Check to see whether the query contains MIN/MAX aggregate functions that
- * might be optimizable via indexscans.  If it does, and all the aggregates
- * are potentially optimizable, then create a MinMaxAggPath and add it to
- * the (UPPERREL_GROUP_AGG, NULL) upperrel.
+ * 检查查询是否包含可能通过索引扫描优化的 MIN/MAX 聚合函数。如果包含，
+ * 且所有聚合都可能被优化，则创建一个 MinMaxAggPath 并将其添加到
+ * (UPPERREL_GROUP_AGG, NULL) 上层关系中。
  *
- * This should be called by grouping_planner() just before it's ready to call
- * query_planner(), because we generate indexscan paths by cloning the
- * planner's state and invoking query_planner() on a modified version of
- * the query parsetree.  Thus, all preprocessing needed before query_planner()
- * must already be done.  This relies on the list of aggregates in
- * root->agginfos, so preprocess_aggrefs() must have been called already, too.
+ * 此函数应在 grouping_planner() 即将调用 query_planner() 之前调用，因为
+ * 我们通过克隆规划器状态并在修改后的查询解析树上调用 query_planner() 来
+ * 生成索引扫描路径。因此，query_planner() 之前所需的所有预处理都必须已经
+ * 完成。此函数依赖 root->agginfos 中的聚合列表，因此 preprocess_aggrefs()
+ * 也必须已经调用。
  */
 void
 preprocess_minmax_aggregates(PlannerInfo *root)
@@ -81,43 +76,38 @@ preprocess_minmax_aggregates(PlannerInfo *root)
 	RelOptInfo *grouped_rel;
 	ListCell   *lc;
 
-	/* minmax_aggs list should be empty at this point */
+	/* 此时 minmax_aggs 列表应为空 */
 	Assert(root->minmax_aggs == NIL);
 
-	/* Nothing to do if query has no aggregates */
+	/* 如果查询没有聚合则无需执行任何操作 */
 	if (!parse->hasAggs)
 		return;
 
-	Assert(!parse->setOperations);	/* shouldn't get here if a setop */
-	Assert(parse->rowMarks == NIL); /* nor if FOR UPDATE */
+	Assert(!parse->setOperations);	/* 如果是集合操作则不应进入此处 */
+	Assert(parse->rowMarks == NIL); /* 如果是 FOR UPDATE 也不应进入此处 */
 
 	/*
-	 * Reject unoptimizable cases.
+	 * 拒绝不可优化的情况。
 	 *
-	 * We don't handle GROUP BY or windowing, because our current
-	 * implementations of grouping require looking at all the rows anyway, and
-	 * so there's not much point in optimizing MIN/MAX.
+	 * 不处理 GROUP BY 或窗口函数，因为当前分组实现无论如何都需要查看所有行，
+	 * 因此优化 MIN/MAX 意义不大。
 	 */
 	if (parse->groupClause || list_length(parse->groupingSets) > 1 ||
 		parse->hasWindowFuncs)
 		return;
 
 	/*
-	 * Reject if query contains any CTEs; there's no way to build an indexscan
-	 * on one so we couldn't succeed here.  (If the CTEs are unreferenced,
-	 * that's not true, but it doesn't seem worth expending cycles to check.)
+	 * 如果查询包含任何 CTE 则拒绝；无法在 CTE 上构建索引扫描，因此此处不可能
+	 * 成功。（如果 CTE 未被引用则并非如此，但似乎不值得耗费周期去检查。）
 	 */
 	if (parse->cteList)
 		return;
 
 	/*
-	 * We also restrict the query to reference exactly one table, since join
-	 * conditions can't be handled reasonably.  (We could perhaps handle a
-	 * query containing cartesian-product joins, but it hardly seems worth the
-	 * trouble.)  However, the single table could be buried in several levels
-	 * of FromExpr due to subqueries.  Note the "single" table could be an
-	 * inheritance parent, too, including the case of a UNION ALL subquery
-	 * that's been flattened to an appendrel.
+	 * 还将查询限制为仅引用一张表，因为连接条件无法合理处理。（也许可以处理
+	 * 包含笛卡尔积连接的查询，但几乎不值得费这个劲。）不过，这张单表可能因
+	 * 子查询而嵌套在多层 FromExpr 中。注意，这"单张"表也可以是继承父表，
+	 * 包括已扁平化为 appendrel 的 UNION ALL 子查询的情况。
 	 */
 	jtnode = parse->jointree;
 	while (IsA(jtnode, FromExpr))
@@ -131,25 +121,23 @@ preprocess_minmax_aggregates(PlannerInfo *root)
 	rtr = (RangeTblRef *) jtnode;
 	rte = planner_rt_fetch(rtr->rtindex, root);
 	if (rte->rtekind == RTE_RELATION)
-		 /* ordinary relation, ok */ ;
+		 /* 普通关系，可以 */ ;
 	else if (rte->rtekind == RTE_SUBQUERY && rte->inh)
-		 /* flattened UNION ALL subquery, ok */ ;
+		 /* 已扁平化的 UNION ALL 子查询，可以 */ ;
 	else
 		return;
 
 	/*
-	 * Examine all the aggregates and verify all are MIN/MAX aggregates.  Stop
-	 * as soon as we find one that isn't.
+	 * 检查所有聚合函数，验证它们全部都是 MIN/MAX 聚合。一旦发现不是的，立即
+	 * 停止。
 	 */
 	aggs_list = NIL;
 	if (!can_minmax_aggs(root, &aggs_list))
 		return;
 
 	/*
-	 * OK, there is at least the possibility of performing the optimization.
-	 * Build an access path for each aggregate.  If any of the aggregates
-	 * prove to be non-indexable, give up; there is no point in optimizing
-	 * just some of them.
+	 * 确定，至少有可能执行此优化。为每个聚合构建一条访问路径。如果任何聚合
+	 * 证明不可索引，则放弃；仅优化其中一部分没有意义。
 	 */
 	foreach(lc, aggs_list)
 	{
@@ -158,39 +146,34 @@ preprocess_minmax_aggregates(PlannerInfo *root)
 		bool		reverse;
 
 		/*
-		 * We'll need the equality operator that goes with the aggregate's
-		 * ordering operator.
+		 * 需要与聚合的排序操作符配套的相等操作符。
 		 */
 		eqop = get_equality_op_for_ordering_op(mminfo->aggsortop, &reverse);
-		if (!OidIsValid(eqop))	/* shouldn't happen */
+		if (!OidIsValid(eqop))	/* 不应发生 */
 			elog(ERROR, "could not find equality operator for ordering operator %u",
 				 mminfo->aggsortop);
 
 		/*
-		 * We can use either an ordering that gives NULLS FIRST or one that
-		 * gives NULLS LAST; furthermore there's unlikely to be much
-		 * performance difference between them, so it doesn't seem worth
-		 * costing out both ways if we get a hit on the first one.  NULLS
-		 * FIRST is more likely to be available if the operator is a
-		 * reverse-sort operator, so try that first if reverse.
+		 * 可以使用产生 NULLS FIRST 或 NULLS LAST 的排序；此外两者之间不太可能
+		 * 有太大性能差异，因此如果第一种方式命中，似乎不值得对两种方式都估算代价。
+		 * 如果操作符是反向排序操作符，NULLS FIRST 更可能可用，因此在 reverse
+		 * 为真时先尝试它。
 		 */
 		if (build_minmax_path(root, mminfo, eqop, mminfo->aggsortop, reverse, reverse))
 			continue;
 		if (build_minmax_path(root, mminfo, eqop, mminfo->aggsortop, reverse, !reverse))
 			continue;
 
-		/* No indexable path for this aggregate, so fail */
+		/* 此聚合没有可索引路径，因此失败 */
 		return;
 	}
 
 	/*
-	 * OK, we can do the query this way.  Prepare to create a MinMaxAggPath
-	 * node.
+	 * 确定，可以按这种方式执行查询。准备创建 MinMaxAggPath 节点。
 	 *
-	 * First, create an output Param node for each agg.  (If we end up not
-	 * using the MinMaxAggPath, we'll waste a PARAM_EXEC slot for each agg,
-	 * which is not worth worrying about.  We can't wait till create_plan time
-	 * to decide whether to make the Param, unfortunately.)
+	 * 首先，为每个聚合创建一个输出 Param 节点。（如果最终没有使用
+	 * MinMaxAggPath，我们会为每个聚合浪费一个 PARAM_EXEC 槽，但这不值得担心。
+	 * 遗憾的是，我们无法等到 create_plan 时再决定是否创建该 Param。）
 	 */
 	foreach(lc, aggs_list)
 	{
@@ -204,18 +187,15 @@ preprocess_minmax_aggregates(PlannerInfo *root)
 	}
 
 	/*
-	 * Create a MinMaxAggPath node with the appropriate estimated costs and
-	 * other needed data, and add it to the UPPERREL_GROUP_AGG upperrel, where
-	 * it will compete against the standard aggregate implementation.  (It
-	 * will likely always win, but we need not assume that here.)
+	 * 使用适当的估算代价和其他所需数据创建 MinMaxAggPath 节点，并将其添加到
+	 * UPPERREL_GROUP_AGG 上层关系中，它将在那里与标准聚合实现竞争。（它很可能
+	 * 总是胜出，但此处无需做此假设。）
 	 *
-	 * Note: grouping_planner won't have created this upperrel yet, but it's
-	 * fine for us to create it first.  We will not have inserted the correct
-	 * consider_parallel value in it, but MinMaxAggPath paths are currently
-	 * never parallel-safe anyway, so that doesn't matter.  Likewise, it
-	 * doesn't matter that we haven't filled FDW-related fields in the rel.
-	 * Also, because there are no rowmarks, we know that the processed_tlist
-	 * doesn't need to change anymore, so making the pathtarget now is safe.
+	 * 注意：grouping_planner 尚未创建这个上层关系，但我们先创建它也没有问题。
+	 * 我们不会在其中填入正确的 consider_parallel 值，但 MinMaxAggPath 路径目前
+	 * 无论如何都绝不是并行安全的，所以无关紧要。同样，尚未填充关系中的 FDW
+	 * 相关字段也无关紧要。此外，因为不存在行标记，已知 processed_tlist 不再
+	 * 需要更改，所以现在创建 pathtarget 是安全的。
 	 */
 	grouped_rel = fetch_upper_rel(root, UPPERREL_GROUP_AGG, NULL);
 	add_path(grouped_rel, (Path *)
@@ -228,11 +208,10 @@ preprocess_minmax_aggregates(PlannerInfo *root)
 
 /*
  * can_minmax_aggs
- *		Examine all the aggregates in the query, and check if they are
- *		all MIN/MAX aggregates.  If so, build a list of MinMaxAggInfo
- *		nodes for them.
+ * 		检查查询中的所有聚合，验证它们是否全部为 MIN/MAX 聚合。如果是，
+ * 		则为它们构建 MinMaxAggInfo 节点列表。
  *
- * Returns false if a non-MIN/MAX aggregate is found, true otherwise.
+ * 如果发现非 MIN/MAX 聚合则返回 false，否则返回 true。
  */
 static bool
 can_minmax_aggs(PlannerInfo *root, List **context)
@@ -240,8 +219,8 @@ can_minmax_aggs(PlannerInfo *root, List **context)
 	ListCell   *lc;
 
 	/*
-	 * This function used to have to scan the query for itself, but now we can
-	 * just thumb through the AggInfo list made by preprocess_aggrefs.
+	 * 此函数过去必须自行扫描查询，但现在只需浏览由 preprocess_aggrefs 创建
+	 * 的 AggInfo 列表即可。
 	 */
 	foreach(lc, root->agginfos)
 	{
@@ -253,50 +232,44 @@ can_minmax_aggs(PlannerInfo *root, List **context)
 
 		Assert(aggref->agglevelsup == 0);
 		if (list_length(aggref->args) != 1)
-			return false;		/* it couldn't be MIN/MAX */
+			return false;		/* 它不可能是 MIN/MAX */
 
 		/*
-		 * ORDER BY is usually irrelevant for MIN/MAX, but it can change the
-		 * outcome if the aggsortop's operator class recognizes non-identical
-		 * values as equal.  For example, 4.0 and 4.00 are equal according to
-		 * numeric_ops, yet distinguishable.  If MIN() receives more than one
-		 * value equal to 4.0 and no value less than 4.0, it is unspecified
-		 * which of those equal values MIN() returns.  An ORDER BY expression
-		 * that differs for each of those equal values of the argument
-		 * expression makes the result predictable once again.  This is a
-		 * niche requirement, and we do not implement it with subquery paths.
-		 * In any case, this test lets us reject ordered-set aggregates
-		 * quickly.
+		 * ORDER BY 对 MIN/MAX 通常无关紧要，但如果 aggsortop 的操作符类将不完全
+		 * 相同的值视为相等，它可能会改变结果。例如，按 numeric_ops，4.0 和 4.00
+		 * 相等但可区分。如果 MIN() 接收到多个等于 4.0 的值且没有小于 4.0 的值，
+		 * 则返回哪一个相等的值是未指定的。若某个 ORDER BY 表达式对于这些相等的
+		 * 参数值各有不同的值，结果就会再次变为可预测的。这是一种冷门需求，我们
+		 * 不用子查询路径实现它。无论如何，此测试使我们能快速拒绝有序集聚合。
 		 */
 		if (aggref->aggorder != NIL)
 			return false;
-		/* note: we do not care if DISTINCT is mentioned ... */
+		/* 注意：不关心是否指定了 DISTINCT ... */
 
 		/*
-		 * We might implement the optimization when a FILTER clause is present
-		 * by adding the filter to the quals of the generated subquery.  For
-		 * now, just punt.
+		 * 当存在 FILTER 子句时，也许可以通过将过滤条件添加到所生成子查询的 qual
+		 * 中来实现此优化。目前直接放弃。
 		 */
 		if (aggref->aggfilter != NULL)
 			return false;
 
 		aggsortop = fetch_agg_sort_op(aggref->aggfnoid);
 		if (!OidIsValid(aggsortop))
-			return false;		/* not a MIN/MAX aggregate */
+			return false;		/* 不是 MIN/MAX 聚合 */
 
 		curTarget = (TargetEntry *) linitial(aggref->args);
 
 		if (contain_mutable_functions((Node *) curTarget->expr))
-			return false;		/* not potentially indexable */
+			return false;		/* 不具备潜在可索引性 */
 
 		if (type_is_rowtype(exprType((Node *) curTarget->expr)))
-			return false;		/* IS NOT NULL would have weird semantics */
+			return false;		/* IS NOT NULL 会有怪异的语义 */
 
 		mminfo = makeNode(MinMaxAggInfo);
 		mminfo->aggfnoid = aggref->aggfnoid;
 		mminfo->aggsortop = aggsortop;
 		mminfo->target = curTarget->expr;
-		mminfo->subroot = NULL; /* don't compute path yet */
+		mminfo->subroot = NULL; /* 暂不计算路径 */
 		mminfo->path = NULL;
 		mminfo->pathcost = 0;
 		mminfo->param = NULL;
@@ -308,11 +281,9 @@ can_minmax_aggs(PlannerInfo *root, List **context)
 
 /*
  * build_minmax_path
- *		Given a MIN/MAX aggregate, try to build an indexscan Path it can be
- *		optimized with.
+ * 		给定一个 MIN/MAX 聚合，尝试构建一条可用于优化它的索引扫描 Path。
  *
- * If successful, stash the best path in *mminfo and return true.
- * Otherwise, return false.
+ * 如果成功，将最优路径存入 *mminfo 并返回 true。否则返回 false。
  */
 static bool
 build_minmax_path(PlannerInfo *root, MinMaxAggInfo *mminfo,
@@ -330,11 +301,10 @@ build_minmax_path(PlannerInfo *root, MinMaxAggInfo *mminfo,
 	double		path_fraction;
 
 	/*
-	 * We are going to construct what is effectively a sub-SELECT query, so
-	 * clone the current query level's state and adjust it to make it look
-	 * like a subquery.  Any outer references will now be one level higher
-	 * than before.  (This means that when we are done, there will be no Vars
-	 * of level 1, which is why the subquery can become an initplan.)
+	 * 我们要构建的实际上是一个子 SELECT 查询，因此克隆当前查询层级的状态并
+	 * 调整它，使其看起来像一个子查询。任何外层引用现在都比之前高一个层级。
+	 * （这意味着完成之后，不会存在层级为 1 的 Var，这正是该子查询能够成为
+	 * InitPlan 的原因。）
 	 */
 	subroot = palloc_object(PlannerInfo);
 	memcpy(subroot, root, sizeof(PlannerInfo));
@@ -343,7 +313,7 @@ build_minmax_path(PlannerInfo *root, MinMaxAggInfo *mminfo,
 	subroot->plan_name = choose_plan_name(root->glob, "minmax", true);
 	subroot->alternative_plan_name = root->plan_name;
 
-	/* reset subplan-related stuff */
+	/* 重置子计划相关内容 */
 	subroot->plan_params = NIL;
 	subroot->outer_params = NULL;
 	subroot->init_plans = NIL;
@@ -353,25 +323,25 @@ build_minmax_path(PlannerInfo *root, MinMaxAggInfo *mminfo,
 	subroot->parse = parse = copyObject(root->parse);
 	IncrementVarSublevelsUp((Node *) parse, 1, 1);
 
-	/* append_rel_list might contain outer Vars? */
+	/* append_rel_list 可能包含外层 Var？ */
 	subroot->append_rel_list = copyObject(root->append_rel_list);
 	IncrementVarSublevelsUp((Node *) subroot->append_rel_list, 1, 1);
-	/* There shouldn't be any OJ info to translate, as yet */
+	/* 目前不应有任何需要转换的外连接信息 */
 	Assert(subroot->join_info_list == NIL);
-	/* and we haven't made equivalence classes, either */
+	/* 而且也尚未创建等价类 */
 	Assert(subroot->eq_classes == NIL);
-	/* and we haven't created PlaceHolderInfos, either */
+	/* 而且也尚未创建 PlaceHolderInfo */
 	Assert(subroot->placeholder_list == NIL);
 
 	/*----------
-	 * Generate modified query of the form
-	 *		(SELECT col FROM tab
-	 *		 WHERE col IS NOT NULL AND existing-quals
-	 *		 ORDER BY col ASC/DESC
-	 *		 LIMIT 1)
-	 *----------
+	 * 生成如下形式的修改后查询：
+	 * 		(SELECT col FROM tab
+	 * 		 WHERE col IS NOT NULL AND existing-quals
+	 * 		 ORDER BY col ASC/DESC
+	 * 		 LIMIT 1)
+	 * ----------
 	 */
-	/* single tlist entry that is the aggregate target */
+	/* 单个作为聚合目标的 tlist 项 */
 	tle = makeTargetEntry(copyObject(mminfo->target),
 						  (AttrNumber) 1,
 						  pstrdup("agg_target"),
@@ -379,37 +349,37 @@ build_minmax_path(PlannerInfo *root, MinMaxAggInfo *mminfo,
 	tlist = list_make1(tle);
 	subroot->processed_tlist = parse->targetList = tlist;
 
-	/* No HAVING, no DISTINCT, no aggregates anymore */
+	/* 不再有 HAVING、DISTINCT 或聚合函数 */
 	parse->havingQual = NULL;
 	subroot->hasHavingQual = false;
 	parse->distinctClause = NIL;
 	parse->hasDistinctOn = false;
 	parse->hasAggs = false;
 
-	/* Build "target IS NOT NULL" expression */
+	/* 构建 "target IS NOT NULL" 表达式 */
 	ntest = makeNode(NullTest);
 	ntest->nulltesttype = IS_NOT_NULL;
 	ntest->arg = copyObject(mminfo->target);
-	/* we checked it wasn't a rowtype in can_minmax_aggs */
+	/* 已在 can_minmax_aggs 中检查过它不是行类型 */
 	ntest->argisrow = false;
 	ntest->location = -1;
 
-	/* User might have had that in WHERE already */
+	/* 用户可能已经在 WHERE 中写了该条件 */
 	if (!list_member((List *) parse->jointree->quals, ntest))
 		parse->jointree->quals = (Node *)
 			lcons(ntest, (List *) parse->jointree->quals);
 
-	/* Build suitable ORDER BY clause */
+	/* 构建合适的 ORDER BY 子句 */
 	sortcl = makeNode(SortGroupClause);
 	sortcl->tleSortGroupRef = assignSortGroupRef(tle, subroot->processed_tlist);
 	sortcl->eqop = eqop;
 	sortcl->sortop = sortop;
 	sortcl->reverse_sort = reverse_sort;
 	sortcl->nulls_first = nulls_first;
-	sortcl->hashable = false;	/* no need to make this accurate */
+	sortcl->hashable = false;	/* 无需将其设为精确值 */
 	parse->sortClause = list_make1(sortcl);
 
-	/* set up expressions for LIMIT 1 */
+	/* 为 LIMIT 1 设置表达式 */
 	parse->limitOffset = NULL;
 	parse->limitCount = (Node *) makeConst(INT8OID, -1, InvalidOid,
 										   sizeof(int64),
@@ -417,8 +387,7 @@ build_minmax_path(PlannerInfo *root, MinMaxAggInfo *mminfo,
 										   true);
 
 	/*
-	 * Generate the best paths for this query, telling query_planner that we
-	 * have LIMIT 1.
+	 * 为此查询生成最优路径，并告知 query_planner 我们有 LIMIT 1。
 	 */
 	subroot->tuple_fraction = 1.0;
 	subroot->limit_tuples = 1.0;
@@ -426,17 +395,16 @@ build_minmax_path(PlannerInfo *root, MinMaxAggInfo *mminfo,
 	final_rel = query_planner(subroot, minmax_qp_callback, NULL);
 
 	/*
-	 * Since we didn't go through subquery_planner() to handle the subquery,
-	 * we have to do some of the same cleanup it would do, in particular cope
-	 * with params and initplans used within this subquery.  (This won't
-	 * matter if we end up not using the subplan.)
+	 * 由于没有通过 subquery_planner() 处理该子查询，必须自行执行它本会完成
+	 * 的一些清理工作，尤其是处理此子查询内使用的参数和 InitPlan。（如果最终
+	 * 未使用该子计划，这无关紧要。）
 	 */
 	SS_identify_outer_params(subroot);
 	SS_charge_for_initplans(subroot, final_rel);
 
 	/*
-	 * Get the best presorted path, that being the one that's cheapest for
-	 * fetching just one row.  If there's no such path, fail.
+	 * 获取最优的预排序路径，即仅获取一行时最廉价的路径。如果不存在这样的路径，
+	 * 则失败。
 	 */
 	if (final_rel->rows > 1.0)
 		path_fraction = 1.0 / final_rel->rows;
@@ -452,24 +420,22 @@ build_minmax_path(PlannerInfo *root, MinMaxAggInfo *mminfo,
 		return false;
 
 	/*
-	 * The path might not return exactly what we want, so fix that.  (We
-	 * assume that this won't change any conclusions about which was the
-	 * cheapest path.)
+	 * 该路径可能不严格返回我们所需的内容，因此修正它。（假设这不会改变哪条
+	 * 路径最廉价的结论。）
 	 */
 	sorted_path = apply_projection_to_path(subroot, final_rel, sorted_path,
 										   create_pathtarget(subroot,
 															 subroot->processed_tlist));
 
 	/*
-	 * Determine cost to get just the first row of the presorted path.
+	 * 确定仅从预排序路径获取第一行的代价。
 	 *
-	 * Note: cost calculation here should match
-	 * compare_fractional_path_costs().
+	 * 注意：此处的代价计算应与 compare_fractional_path_costs() 保持一致。
 	 */
 	path_cost = sorted_path->startup_cost +
 		path_fraction * (sorted_path->total_cost - sorted_path->startup_cost);
 
-	/* Save state for further processing */
+	/* 保存状态以供后续处理 */
 	mminfo->subroot = subroot;
 	mminfo->path = sorted_path;
 	mminfo->pathcost = path_cost;
@@ -478,7 +444,7 @@ build_minmax_path(PlannerInfo *root, MinMaxAggInfo *mminfo,
 }
 
 /*
- * Compute query_pathkeys and other pathkeys during query_planner()
+ * 在 query_planner() 期间计算 query_pathkeys 和其他 pathkeys
  */
 static void
 minmax_qp_callback(PlannerInfo *root, void *extra)
@@ -496,8 +462,8 @@ minmax_qp_callback(PlannerInfo *root, void *extra)
 }
 
 /*
- * Get the OID of the sort operator, if any, associated with an aggregate.
- * Returns InvalidOid if there is no such operator.
+ * 获取与聚合关联的排序操作符 OID（如果有）。如果不存在此类操作符，则返回
+ * InvalidOid。
  */
 static Oid
 fetch_agg_sort_op(Oid aggfnoid)
@@ -506,7 +472,7 @@ fetch_agg_sort_op(Oid aggfnoid)
 	Form_pg_aggregate aggform;
 	Oid			aggsortop;
 
-	/* fetch aggregate entry from pg_aggregate */
+	/* 从 pg_aggregate 获取聚合条目 */
 	aggTuple = SearchSysCache1(AGGFNOID, ObjectIdGetDatum(aggfnoid));
 	if (!HeapTupleIsValid(aggTuple))
 		return InvalidOid;

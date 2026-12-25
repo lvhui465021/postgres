@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * nodeSeqscan.c
- *	  Support routines for sequential scans of relations.
+ * 	  用于关系顺序扫描的支持例程。
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -13,17 +13,17 @@
  *-------------------------------------------------------------------------
  */
 /*
- * INTERFACE ROUTINES
- *		ExecSeqScan				sequentially scans a relation.
- *		ExecSeqNext				retrieve next tuple in sequential order.
- *		ExecInitSeqScan			creates and initializes a seqscan node.
- *		ExecEndSeqScan			releases any storage allocated.
- *		ExecReScanSeqScan		rescans the relation
+ * 接口例程
+ * 		ExecSeqScan				顺序扫描关系。
+ * 		ExecSeqNext				按顺序检索下一个元组。
+ * 		ExecInitSeqScan			创建并初始化 seqscan 节点。
+ * 		ExecEndSeqScan			释放所有已分配的存储空间。
+ * 		ExecReScanSeqScan		重新扫描关系
  *
- *		ExecSeqScanEstimate		estimates DSM space needed for parallel scan
- *		ExecSeqScanInitializeDSM initialize DSM for parallel scan
- *		ExecSeqScanReInitializeDSM reinitialize DSM for fresh parallel scan
- *		ExecSeqScanInitializeWorker attach to DSM info in parallel worker
+ * 		ExecSeqScanEstimate		估算并行扫描所需的 DSM 空间
+ * 		ExecSeqScanInitializeDSM 初始化并行扫描的 DSM
+ * 		ExecSeqScanReInitializeDSM 为新一轮并行扫描重新初始化 DSM
+ * 		ExecSeqScanInitializeWorker 在并行工作进程中附着到 DSM 信息
  */
 #include "postgres.h"
 
@@ -38,14 +38,14 @@
 static TupleTableSlot *SeqNext(SeqScanState *node);
 
 /* ----------------------------------------------------------------
- *						Scan Support
+ * 						扫描支持
  * ----------------------------------------------------------------
  */
 
 /* ----------------------------------------------------------------
- *		SeqNext
+ * 		SeqNext
  *
- *		This is a workhorse for ExecSeqScan
+ * 		这是 ExecSeqScan 的主力函数
  * ----------------------------------------------------------------
  */
 static pg_always_inline TupleTableSlot *
@@ -57,7 +57,7 @@ SeqNext(SeqScanState *node)
 	TupleTableSlot *slot;
 
 	/*
-	 * get information from the estate and scan state
+	 * 从 estate 和扫描状态获取信息
 	 */
 	scandesc = node->ss.ss_currentScanDesc;
 	estate = node->ss.ps.state;
@@ -75,8 +75,8 @@ SeqNext(SeqScanState *node)
 			flags |= SO_SCAN_INSTRUMENT;
 
 		/*
-		 * We reach here if the scan is not parallel, or if we're serially
-		 * executing a scan that was planned to be parallel.
+		 * 如果扫描不是并行的，或者我们正在串行执行原本规划为并行的扫描，
+		 * 就会到达这里。
 		 */
 		scandesc = table_beginscan(node->ss.ss_currentRelation,
 								   estate->es_snapshot,
@@ -85,7 +85,7 @@ SeqNext(SeqScanState *node)
 	}
 
 	/*
-	 * get the next tuple from the table
+	 * 从表中获取下一个元组
 	 */
 	if (table_scan_getnextslot(scandesc, direction, slot))
 		return slot;
@@ -93,26 +93,24 @@ SeqNext(SeqScanState *node)
 }
 
 /*
- * SeqRecheck -- access method routine to recheck a tuple in EvalPlanQual
+ * SeqRecheck -- 用于在 EvalPlanQual 中重新检查元组的访问方法例程
  */
 static pg_always_inline bool
 SeqRecheck(SeqScanState *node, TupleTableSlot *slot)
 {
 	/*
-	 * Note that unlike IndexScan, SeqScan never use keys in heap_beginscan
-	 * (and this is very bad) - so, here we do not check are keys ok or not.
+	 * 注意，与 IndexScan 不同，SeqScan 从不在 heap_beginscan 中使用键
+	 * （这非常糟糕） - 因此这里我们不检查键是否正常。
 	 */
 	return true;
 }
 
 /* ----------------------------------------------------------------
- *		ExecSeqScan(node)
+ * 		ExecSeqScan(node)
  *
- *		Scans the relation sequentially and returns the next qualifying
- *		tuple. This variant is used when there is no es_epq_active, no qual
- *		and no projection.  Passing const-NULLs for these to ExecScanExtended
- *		allows the compiler to eliminate the additional code that would
- *		ordinarily be required for the evaluation of these.
+ * 		顺序扫描关系并返回下一个符合条件的元组。当没有 es_epq_active、
+ * 		没有 qual 且没有投影时使用此变体。将这些参数作为 const-NULL 传递给
+ * 		ExecScanExtended，可使编译器消除通常对它们求值所需的额外代码。
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -133,7 +131,7 @@ ExecSeqScan(PlanState *pstate)
 }
 
 /*
- * Variant of ExecSeqScan() but when qual evaluation is required.
+ * 需要求值 qual 时的 ExecSeqScan() 变体。
  */
 static TupleTableSlot *
 ExecSeqScanWithQual(PlanState *pstate)
@@ -141,8 +139,8 @@ ExecSeqScanWithQual(PlanState *pstate)
 	SeqScanState *node = castNode(SeqScanState, pstate);
 
 	/*
-	 * Use pg_assume() for != NULL tests to make the compiler realize no
-	 * runtime check for the field is needed in ExecScanExtended().
+	 * 对 != NULL 测试使用 pg_assume()，以使编译器意识到在 ExecScanExtended()
+	 * 中无需对该字段执行运行时检查。
 	 */
 	Assert(pstate->state->es_epq_active == NULL);
 	pg_assume(pstate->qual != NULL);
@@ -157,7 +155,7 @@ ExecSeqScanWithQual(PlanState *pstate)
 }
 
 /*
- * Variant of ExecSeqScan() but when projection is required.
+ * 需要投影时的 ExecSeqScan() 变体。
  */
 static TupleTableSlot *
 ExecSeqScanWithProject(PlanState *pstate)
@@ -177,8 +175,7 @@ ExecSeqScanWithProject(PlanState *pstate)
 }
 
 /*
- * Variant of ExecSeqScan() but when qual evaluation and projection are
- * required.
+ * 同时需要求值 qual 和投影时的 ExecSeqScan() 变体。
  */
 static TupleTableSlot *
 ExecSeqScanWithQualProject(PlanState *pstate)
@@ -198,9 +195,8 @@ ExecSeqScanWithQualProject(PlanState *pstate)
 }
 
 /*
- * Variant of ExecSeqScan for when EPQ evaluation is required.  We don't
- * bother adding variants of this for with/without qual and projection as
- * EPQ doesn't seem as exciting a case to optimize for.
+ * 需要执行 EPQ 求值时的 ExecSeqScan 变体。我们不费心为此添加带/不带
+ * qual 和投影的变体，因为 EPQ 似乎不是那么值得针对性优化的情况。
  */
 static TupleTableSlot *
 ExecSeqScanEPQ(PlanState *pstate)
@@ -213,7 +209,7 @@ ExecSeqScanEPQ(PlanState *pstate)
 }
 
 /* ----------------------------------------------------------------
- *		ExecInitSeqScan
+ * 		ExecInitSeqScan
  * ----------------------------------------------------------------
  */
 SeqScanState *
@@ -222,56 +218,55 @@ ExecInitSeqScan(SeqScan *node, EState *estate, int eflags)
 	SeqScanState *scanstate;
 
 	/*
-	 * Once upon a time it was possible to have an outerPlan of a SeqScan, but
-	 * not any more.
+	 * 很久以前 SeqScan 可以有 outerPlan，但现在不再允许了。
 	 */
 	Assert(outerPlan(node) == NULL);
 	Assert(innerPlan(node) == NULL);
 
 	/*
-	 * create state structure
+	 * 创建状态结构
 	 */
 	scanstate = makeNode(SeqScanState);
 	scanstate->ss.ps.plan = (Plan *) node;
 	scanstate->ss.ps.state = estate;
 
 	/*
-	 * Miscellaneous initialization
+	 * 其他初始化
 	 *
-	 * create expression context for node
+	 * 为节点创建表达式上下文
 	 */
 	ExecAssignExprContext(estate, &scanstate->ss.ps);
 
 	/*
-	 * open the scan relation
+	 * 打开扫描关系
 	 */
 	scanstate->ss.ss_currentRelation =
 		ExecOpenScanRelation(estate,
 							 node->scan.scanrelid,
 							 eflags);
 
-	/* and create slot with the appropriate rowtype */
+	/* 并创建具有适当行类型的槽 */
 	ExecInitScanTupleSlot(estate, &scanstate->ss,
 						  RelationGetDescr(scanstate->ss.ss_currentRelation),
 						  table_slot_callbacks(scanstate->ss.ss_currentRelation),
 						  TTS_FLAG_OBEYS_NOT_NULL_CONSTRAINTS);
 
 	/*
-	 * Initialize result type and projection.
+	 * 初始化结果类型和投影。
 	 */
 	ExecInitResultTypeTL(&scanstate->ss.ps);
 	ExecAssignScanProjectionInfo(&scanstate->ss);
 
 	/*
-	 * initialize child expressions
+	 * 初始化子表达式
 	 */
 	scanstate->ss.ps.qual =
 		ExecInitQual(node->scan.plan.qual, (PlanState *) scanstate);
 
 	/*
-	 * When EvalPlanQual() is not in use, assign ExecProcNode for this node
-	 * based on the presence of qual and projection. Each ExecSeqScan*()
-	 * variant is optimized for the specific combination of these conditions.
+	 * 当不使用 EvalPlanQual() 时，根据是否存在 qual 和投影为此节点分配
+	 * ExecProcNode。每个 ExecSeqScan*() 变体都针对这些条件的特定组合进行了
+	 * 优化。
 	 */
 	if (scanstate->ss.ps.state->es_epq_active != NULL)
 		scanstate->ss.ps.ExecProcNode = ExecSeqScanEPQ;
@@ -294,9 +289,9 @@ ExecInitSeqScan(SeqScan *node, EState *estate, int eflags)
 }
 
 /* ----------------------------------------------------------------
- *		ExecEndSeqScan
+ * 		ExecEndSeqScan
  *
- *		frees any storage allocated through C routines.
+ * 		释放通过 C 例程分配的所有存储空间。
  * ----------------------------------------------------------------
  */
 void
@@ -305,12 +300,12 @@ ExecEndSeqScan(SeqScanState *node)
 	TableScanDesc scanDesc;
 
 	/*
-	 * get information from node
+	 * 从节点获取信息
 	 */
 	scanDesc = node->ss.ss_currentScanDesc;
 
 	/*
-	 * Collect I/O stats for this process into shared instrumentation.
+	 * 将此进程的 I/O 统计信息收集到共享插桩中。
 	 */
 	if (node->sinstrument != NULL && IsParallelWorker())
 	{
@@ -326,21 +321,21 @@ ExecEndSeqScan(SeqScanState *node)
 	}
 
 	/*
-	 * close heap scan
+	 * 关闭堆扫描
 	 */
 	if (scanDesc != NULL)
 		table_endscan(scanDesc);
 }
 
 /* ----------------------------------------------------------------
- *						Join Support
+ * 						连接支持
  * ----------------------------------------------------------------
  */
 
 /* ----------------------------------------------------------------
- *		ExecReScanSeqScan
+ * 		ExecReScanSeqScan
  *
- *		Rescans the relation.
+ * 		重新扫描关系。
  * ----------------------------------------------------------------
  */
 void
@@ -351,22 +346,21 @@ ExecReScanSeqScan(SeqScanState *node)
 	scan = node->ss.ss_currentScanDesc;
 
 	if (scan != NULL)
-		table_rescan(scan,		/* scan desc */
-					 NULL);		/* new scan keys */
+		table_rescan(scan,		/* 扫描描述符 */
+					 NULL);		/* 新的扫描键 */
 
 	ExecScanReScan((ScanState *) node);
 }
 
 /* ----------------------------------------------------------------
- *						Parallel Scan Support
+ * 						并行扫描支持
  * ----------------------------------------------------------------
  */
 
 /* ----------------------------------------------------------------
- *		ExecSeqScanEstimate
+ * 		ExecSeqScanEstimate
  *
- *		Compute the amount of space we'll need in the parallel
- *		query DSM, and inform pcxt->estimator about our needs.
+ * 		计算并行查询 DSM 中所需的空间量，并通知 pcxt->estimator 我们的需求。
  * ----------------------------------------------------------------
  */
 void
@@ -382,9 +376,9 @@ ExecSeqScanEstimate(SeqScanState *node,
 }
 
 /* ----------------------------------------------------------------
- *		ExecSeqScanInitializeDSM
+ * 		ExecSeqScanInitializeDSM
  *
- *		Set up a parallel heap scan descriptor.
+ * 		设置并行堆扫描描述符。
  * ----------------------------------------------------------------
  */
 void
@@ -412,9 +406,9 @@ ExecSeqScanInitializeDSM(SeqScanState *node,
 }
 
 /* ----------------------------------------------------------------
- *		ExecSeqScanReInitializeDSM
+ * 		ExecSeqScanReInitializeDSM
  *
- *		Reset shared state before beginning a fresh scan.
+ * 		在开始新一轮扫描前重置共享状态。
  * ----------------------------------------------------------------
  */
 void
@@ -428,9 +422,9 @@ ExecSeqScanReInitializeDSM(SeqScanState *node,
 }
 
 /* ----------------------------------------------------------------
- *		ExecSeqScanInitializeWorker
+ * 		ExecSeqScanInitializeWorker
  *
- *		Copy relevant information from TOC into planstate.
+ * 		从 TOC 中将相关信息拷贝到 planstate。
  * ----------------------------------------------------------------
  */
 void
@@ -452,8 +446,7 @@ ExecSeqScanInitializeWorker(SeqScanState *node,
 }
 
 /*
- * Compute the amount of space we'll need for the shared instrumentation and
- * inform pcxt->estimator.
+ * 计算共享插桩所需的空间量，并通知 pcxt->estimator。
  */
 void
 ExecSeqScanInstrumentEstimate(SeqScanState *node, ParallelContext *pcxt)
@@ -472,7 +465,7 @@ ExecSeqScanInstrumentEstimate(SeqScanState *node, ParallelContext *pcxt)
 }
 
 /*
- * Set up parallel sequential scan instrumentation.
+ * 设置并行顺序扫描插桩。
  */
 void
 ExecSeqScanInstrumentInitDSM(SeqScanState *node, ParallelContext *pcxt)
@@ -497,7 +490,7 @@ ExecSeqScanInstrumentInitDSM(SeqScanState *node, ParallelContext *pcxt)
 }
 
 /*
- * Look up and save the location of the shared instrumentation.
+ * 查找并保存共享插桩的位置。
  */
 void
 ExecSeqScanInstrumentInitWorker(SeqScanState *node,
@@ -515,7 +508,7 @@ ExecSeqScanInstrumentInitWorker(SeqScanState *node,
 }
 
 /*
- * Transfer sequential scan instrumentation from DSM to private memory.
+ * 将顺序扫描插桩从 DSM 传输到私有内存。
  */
 void
 ExecSeqScanRetrieveInstrumentation(SeqScanState *node)

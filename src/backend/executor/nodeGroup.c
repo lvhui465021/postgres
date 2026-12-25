@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * nodeGroup.c
- *	  Routines to handle group nodes (used for queries with GROUP BY clause).
+ * 	  处理 group 节点（用于带 GROUP BY 子句的查询）的例程。
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -29,9 +29,9 @@
 
 
 /*
- *	 ExecGroup -
+ * 	 ExecGroup -
  *
- *		Return one tuple for each group of matching input tuples.
+ * 		为每一组匹配的输入元组返回一个元组。
  */
 static TupleTableSlot *
 ExecGroup(PlanState *pstate)
@@ -44,52 +44,50 @@ ExecGroup(PlanState *pstate)
 	CHECK_FOR_INTERRUPTS();
 
 	/*
-	 * get state info from node
+	 * 从节点获取状态信息
 	 */
 	if (node->grp_done)
 		return NULL;
 	econtext = node->ss.ps.ps_ExprContext;
 
 	/*
-	 * The ScanTupleSlot holds the (copied) first tuple of each group.
+	 * ScanTupleSlot 保存每个分组（复制的）第一个元组。
 	 */
 	firsttupleslot = node->ss.ss_ScanTupleSlot;
 
 	/*
-	 * We need not call ResetExprContext here because ExecQualAndReset() will
-	 * reset the per-tuple memory context once per input tuple.
+	 * 这里不需要调用 ResetExprContext，因为 ExecQualAndReset() 会为每个
+	 * 输入元组重置一次每元组内存上下文。
 	 */
 
 	/*
-	 * If first time through, acquire first input tuple and determine whether
-	 * to return it or not.
+	 * 如果是首次执行，获取第一个输入元组并确定是否返回它。
 	 */
 	if (TupIsNull(firsttupleslot))
 	{
 		outerslot = ExecProcNode(outerPlanState(node));
 		if (TupIsNull(outerslot))
 		{
-			/* empty input, so return nothing */
+			/* 输入为空，因此不返回任何内容 */
 			node->grp_done = true;
 			return NULL;
 		}
-		/* Copy tuple into firsttupleslot */
+		/* 将元组复制到 firsttupleslot */
 		ExecCopySlot(firsttupleslot, outerslot);
 
 		/*
-		 * Set it up as input for qual test and projection.  The expressions
-		 * will access the input tuple as varno OUTER.
+		 * 将其设置为 qual 测试与投影的输入。表达式将以 varno OUTER 访问该
+		 * 输入元组。
 		 */
 		econtext->ecxt_outertuple = firsttupleslot;
 
 		/*
-		 * Check the qual (HAVING clause); if the group does not match, ignore
-		 * it and fall into scan loop.
+		 * 检查 qual（HAVING 子句）；如果该分组不匹配，则忽略它并落入扫描循环。
 		 */
 		if (ExecQual(node->ss.ps.qual, econtext))
 		{
 			/*
-			 * Form and return a projection tuple using the first input tuple.
+			 * 使用第一个输入元组构造并返回投影元组。
 			 */
 			return ExecProject(node->ss.ps.ps_ProjInfo);
 		}
@@ -98,28 +96,27 @@ ExecGroup(PlanState *pstate)
 	}
 
 	/*
-	 * This loop iterates once per input tuple group.  At the head of the
-	 * loop, we have finished processing the first tuple of the group and now
-	 * need to scan over all the other group members.
+	 * 此循环针对每个输入元组分组迭代一次。在循环开头，我们已处理完该分组
+	 * 的第一个元组，现在需要扫描该分组的所有其余成员。
 	 */
 	for (;;)
 	{
 		/*
-		 * Scan over all remaining tuples that belong to this group
+		 * 扫描属于该分组的所有剩余元组
 		 */
 		for (;;)
 		{
 			outerslot = ExecProcNode(outerPlanState(node));
 			if (TupIsNull(outerslot))
 			{
-				/* no more groups, so we're done */
+				/* 没有更多分组，因此我们已完成 */
 				node->grp_done = true;
 				return NULL;
 			}
 
 			/*
-			 * Compare with first tuple and see if this tuple is of the same
-			 * group.  If so, ignore it and keep scanning.
+			 * 与第一个元组比较，查看此元组是否属于同一分组。若是，则忽略它并继续
+			 * 扫描。
 			 */
 			econtext->ecxt_innertuple = firsttupleslot;
 			econtext->ecxt_outertuple = outerslot;
@@ -128,21 +125,20 @@ ExecGroup(PlanState *pstate)
 		}
 
 		/*
-		 * We have the first tuple of the next input group.  See if we want to
-		 * return it.
+		 * 我们已获得下一个输入分组的第一个元组。查看是否要返回它。
 		 */
-		/* Copy tuple, set up as input for qual test and projection */
+		/* 复制元组，将其设置为 qual 测试与投影的输入 */
 		ExecCopySlot(firsttupleslot, outerslot);
 		econtext->ecxt_outertuple = firsttupleslot;
 
 		/*
-		 * Check the qual (HAVING clause); if the group does not match, ignore
-		 * it and loop back to scan the rest of the group.
+		 * 检查 qual（HAVING 子句）；如果该分组不匹配，则忽略它并循环回去扫描
+		 * 该分组的其余部分。
 		 */
 		if (ExecQual(node->ss.ps.qual, econtext))
 		{
 			/*
-			 * Form and return a projection tuple using the first input tuple.
+			 * 使用第一个输入元组构造并返回投影元组。
 			 */
 			return ExecProject(node->ss.ps.ps_ProjInfo);
 		}
@@ -154,8 +150,7 @@ ExecGroup(PlanState *pstate)
 /* -----------------
  * ExecInitGroup
  *
- *	Creates the run-time information for the group node produced by the
- *	planner and initializes its outer subtree
+ * 	为规划器生成的 group 节点创建运行时信息，并初始化其外层子树
  * -----------------
  */
 GroupState *
@@ -164,11 +159,11 @@ ExecInitGroup(Group *node, EState *estate, int eflags)
 	GroupState *grpstate;
 	const TupleTableSlotOps *tts_ops;
 
-	/* check for unsupported flags */
+	/* 检查不支持的标志 */
 	Assert(!(eflags & (EXEC_FLAG_BACKWARD | EXEC_FLAG_MARK)));
 
 	/*
-	 * create state structure
+	 * 创建状态结构体
 	 */
 	grpstate = makeNode(GroupState);
 	grpstate->ss.ps.plan = (Plan *) node;
@@ -177,35 +172,35 @@ ExecInitGroup(Group *node, EState *estate, int eflags)
 	grpstate->grp_done = false;
 
 	/*
-	 * create expression context
+	 * 创建表达式上下文
 	 */
 	ExecAssignExprContext(estate, &grpstate->ss.ps);
 
 	/*
-	 * initialize child nodes
+	 * 初始化子节点
 	 */
 	outerPlanState(grpstate) = ExecInitNode(outerPlan(node), estate, eflags);
 
 	/*
-	 * Initialize scan slot and type.
+	 * 初始化扫描槽和类型。
 	 */
 	tts_ops = ExecGetResultSlotOps(outerPlanState(&grpstate->ss), NULL);
 	ExecCreateScanSlotFromOuterPlan(estate, &grpstate->ss, tts_ops);
 
 	/*
-	 * Initialize result slot, type and projection.
+	 * 初始化结果槽、类型和投影。
 	 */
 	ExecInitResultTupleSlotTL(&grpstate->ss.ps, &TTSOpsVirtual);
 	ExecAssignProjectionInfo(&grpstate->ss.ps, NULL);
 
 	/*
-	 * initialize child expressions
+	 * 初始化子表达式
 	 */
 	grpstate->ss.ps.qual =
 		ExecInitQual(node->plan.qual, (PlanState *) grpstate);
 
 	/*
-	 * Precompute fmgr lookup data for inner loop
+	 * 为内层循环预计算 fmgr 查找数据
 	 */
 	grpstate->eqfunction =
 		execTuplesMatchPrepare(ExecGetResultType(outerPlanState(grpstate)),
@@ -219,7 +214,7 @@ ExecInitGroup(Group *node, EState *estate, int eflags)
 }
 
 /* ------------------------
- *		ExecEndGroup(node)
+ * 		ExecEndGroup(node)
  *
  * -----------------------
  */
@@ -238,12 +233,12 @@ ExecReScanGroup(GroupState *node)
 	PlanState  *outerPlan = outerPlanState(node);
 
 	node->grp_done = false;
-	/* must clear first tuple */
+	/* 必须清除第一个元组 */
 	ExecClearTuple(node->ss.ss_ScanTupleSlot);
 
 	/*
-	 * if chgParam of subnode is not null then plan will be re-scanned by
-	 * first ExecProcNode.
+	 * 如果子节点的 chgParam 不为 NULL，则计划会在首次调用
+	 * ExecProcNode 时重新扫描。
 	 */
 	if (outerPlan->chgParam == NULL)
 		ExecReScan(outerPlan);

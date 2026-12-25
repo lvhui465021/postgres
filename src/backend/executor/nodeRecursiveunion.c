@@ -1,10 +1,10 @@
 /*-------------------------------------------------------------------------
  *
  * nodeRecursiveunion.c
- *	  routines to handle RecursiveUnion nodes.
+ * 	  用于处理 RecursiveUnion 节点的例程。
  *
- * To implement UNION (without ALL), we need a hashtable that stores tuples
- * already seen.  The hash key is computed from the grouping columns.
+ * 为了实现 UNION（不带 ALL），我们需要一个哈希表来存储已经见过的元组。
+ * 哈希键是根据分组列计算的。
  *
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
@@ -27,7 +27,7 @@
 
 
 /*
- * Initialize the hash table to empty.
+ * 将哈希表初始化为空。
  */
 static void
 build_hash_table(RecursiveUnionState *rustate)
@@ -38,9 +38,9 @@ build_hash_table(RecursiveUnionState *rustate)
 	Assert(node->numCols > 0);
 
 	/*
-	 * If both child plans deliver the same fixed tuple slot type, we can tell
-	 * BuildTupleHashTable to expect that slot type as input.  Otherwise,
-	 * we'll pass NULL denoting that any slot type is possible.
+	 * 如果两个子计划都传递相同的固定元组槽类型，我们可以通知
+	 * BuildTupleHashTable 预期该槽类型作为输入。否则，我们传入 NULL 表示
+	 * 任何槽类型都有可能。
 	 */
 	rustate->hashtable = BuildTupleHashTable(&rustate->ps,
 											 desc,
@@ -60,21 +60,20 @@ build_hash_table(RecursiveUnionState *rustate)
 
 
 /* ----------------------------------------------------------------
- *		ExecRecursiveUnion(node)
+ * 		ExecRecursiveUnion(node)
  *
- *		Scans the recursive query sequentially and returns the next
- *		qualifying tuple.
+ * 		顺序扫描递归查询并返回下一个符合条件的元组。
  *
- * 1. evaluate non recursive term and assign the result to RT
+ * 1. 求值非递归项并将结果赋给 RT
  *
- * 2. execute recursive terms
+ * 2. 执行递归项
  *
  * 2.1 WT := RT
- * 2.2 while WT is not empty repeat 2.3 to 2.6. if WT is empty returns RT
- * 2.3 replace the name of recursive term with WT
- * 2.4 evaluate the recursive term and store into WT
- * 2.5 append WT to RT
- * 2.6 go back to 2.2
+ * 2.2 当 WT 非空时重复 2.3 到 2.6。如果 WT 为空则返回 RT
+ * 2.3 将递归项的名称替换为 WT
+ * 2.4 求值递归项并存入 WT
+ * 2.5 将 WT 追加到 RT
+ * 2.6 跳回 2.2
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -89,7 +88,7 @@ ExecRecursiveUnion(PlanState *pstate)
 
 	CHECK_FOR_INTERRUPTS();
 
-	/* 1. Evaluate non-recursive term */
+	/* 1. 求值非递归项 */
 	if (!node->recursing)
 	{
 		for (;;)
@@ -99,23 +98,23 @@ ExecRecursiveUnion(PlanState *pstate)
 				break;
 			if (plan->numCols > 0)
 			{
-				/* Find or build hashtable entry for this tuple's group */
+				/* 查找或构建此元组所在分组的哈希表条目 */
 				LookupTupleHashEntry(node->hashtable, slot, &isnew, NULL);
-				/* Must reset temp context after each hashtable lookup */
+				/* 每次哈希表查找后必须重置临时上下文 */
 				MemoryContextReset(node->tempContext);
-				/* Ignore tuple if already seen */
+				/* 如果已见过该元组则忽略 */
 				if (!isnew)
 					continue;
 			}
-			/* Each non-duplicate tuple goes to the working table ... */
+			/* 每个非重复元组进入工作表 ... */
 			tuplestore_puttupleslot(node->working_table, slot);
-			/* ... and to the caller */
+			/* ... 并返回给调用者 */
 			return slot;
 		}
 		node->recursing = true;
 	}
 
-	/* 2. Execute recursive term */
+	/* 2. 执行递归项 */
 	for (;;)
 	{
 		slot = ExecProcNode(innerPlan);
@@ -123,16 +122,14 @@ ExecRecursiveUnion(PlanState *pstate)
 		{
 			Tuplestorestate *swaptemp;
 
-			/* Done if there's nothing in the intermediate table */
+			/* 如果中间表中没有任何内容则完成 */
 			if (node->intermediate_empty)
 				break;
 
 			/*
-			 * Now we let the intermediate table become the work table.  We
-			 * need a fresh intermediate table, so delete the tuples from the
-			 * current working table and use that as the new intermediate
-			 * table.  This saves a round of free/malloc from creating a new
-			 * tuple store.
+			 * 现在我们让中间表成为工作表。我们需要一个新的中间表，因此删除当前
+			 * 工作表中的元组并将其用作新的中间表。这省去了创建新 tuplestore 时
+			 * 的一次 free/malloc 开销。
 			 */
 			tuplestore_clear(node->working_table);
 
@@ -140,32 +137,32 @@ ExecRecursiveUnion(PlanState *pstate)
 			node->working_table = node->intermediate_table;
 			node->intermediate_table = swaptemp;
 
-			/* mark the intermediate table as empty */
+			/* 将中间表标记为空 */
 			node->intermediate_empty = true;
 
-			/* reset the recursive term */
+			/* 重置递归项 */
 			innerPlan->chgParam = bms_add_member(innerPlan->chgParam,
 												 plan->wtParam);
 
-			/* and continue fetching from recursive term */
+			/* 并继续从递归项获取 */
 			continue;
 		}
 
 		if (plan->numCols > 0)
 		{
-			/* Find or build hashtable entry for this tuple's group */
+			/* 查找或构建此元组所在分组的哈希表条目 */
 			LookupTupleHashEntry(node->hashtable, slot, &isnew, NULL);
-			/* Must reset temp context after each hashtable lookup */
+			/* 每次哈希表查找后必须重置临时上下文 */
 			MemoryContextReset(node->tempContext);
-			/* Ignore tuple if already seen */
+			/* 如果已见过该元组则忽略 */
 			if (!isnew)
 				continue;
 		}
 
-		/* Else, tuple is good; stash it in intermediate table ... */
+		/* 否则，该元组有效；将其暂存到中间表 ... */
 		node->intermediate_empty = false;
 		tuplestore_puttupleslot(node->intermediate_table, slot);
-		/* ... and return it */
+		/* ... 并返回它 */
 		return slot;
 	}
 
@@ -173,7 +170,7 @@ ExecRecursiveUnion(PlanState *pstate)
 }
 
 /* ----------------------------------------------------------------
- *		ExecInitRecursiveUnion
+ * 		ExecInitRecursiveUnion
  * ----------------------------------------------------------------
  */
 RecursiveUnionState *
@@ -182,11 +179,11 @@ ExecInitRecursiveUnion(RecursiveUnion *node, EState *estate, int eflags)
 	RecursiveUnionState *rustate;
 	ParamExecData *prmdata;
 
-	/* check for unsupported flags */
+	/* 检查不支持的标志 */
 	Assert(!(eflags & (EXEC_FLAG_BACKWARD | EXEC_FLAG_MARK)));
 
 	/*
-	 * create state structure
+	 * 创建状态结构
 	 */
 	rustate = makeNode(RecursiveUnionState);
 	rustate->ps.plan = (Plan *) node;
@@ -199,18 +196,17 @@ ExecInitRecursiveUnion(RecursiveUnion *node, EState *estate, int eflags)
 	rustate->tempContext = NULL;
 	rustate->tuplesContext = NULL;
 
-	/* initialize processing state */
+	/* 初始化处理状态 */
 	rustate->recursing = false;
 	rustate->intermediate_empty = true;
 	rustate->working_table = tuplestore_begin_heap(false, false, work_mem);
 	rustate->intermediate_table = tuplestore_begin_heap(false, false, work_mem);
 
 	/*
-	 * If hashing, we need a per-tuple memory context for comparisons, and a
-	 * longer-lived context to store the hash table.  The table can't just be
-	 * kept in the per-query context because we want to be able to throw it
-	 * away when rescanning.  We can use a BumpContext to save storage,
-	 * because we will have no need to delete individual table entries.
+	 * 如果执行哈希，我们需要一个用于比较的每元组内存上下文，以及一个
+	 * 生命周期更长用于存储哈希表的上下文。该表不能直接保存在每查询上下文中，
+	 * 因为我们希望在重新扫描时能够丢弃它。我们可以使用 BumpContext 来节省
+	 * 存储空间，因为我们不需要删除单个表条目。
 	 */
 	if (node->numCols > 0)
 	{
@@ -225,8 +221,7 @@ ExecInitRecursiveUnion(RecursiveUnion *node, EState *estate, int eflags)
 	}
 
 	/*
-	 * Make the state structure available to descendant WorkTableScan nodes
-	 * via the Param slot reserved for it.
+	 * 通过为其预留的 Param 槽，使状态结构对后代 WorkTableScan 节点可见。
 	 */
 	prmdata = &(estate->es_param_exec_vals[node->wtParam]);
 	Assert(prmdata->execPlan == NULL);
@@ -234,35 +229,33 @@ ExecInitRecursiveUnion(RecursiveUnion *node, EState *estate, int eflags)
 	prmdata->isnull = false;
 
 	/*
-	 * Miscellaneous initialization
+	 * 其他初始化
 	 *
-	 * RecursiveUnion plans don't have expression contexts because they never
-	 * call ExecQual or ExecProject.
+	 * RecursiveUnion 计划没有表达式上下文，因为它们从不调用 ExecQual 或
+	 * ExecProject。
 	 */
 	Assert(node->plan.qual == NIL);
 
 	/*
-	 * RecursiveUnion nodes still have Result slots, which hold pointers to
-	 * tuples, so we have to initialize them.
+	 * RecursiveUnion 节点仍然有保存元组指针的 Result 槽，因此我们必须初始化
+	 * 它们。
 	 */
 	ExecInitResultTypeTL(&rustate->ps);
 
 	/*
-	 * Initialize result tuple type.  (Note: we have to set up the result type
-	 * before initializing child nodes, because nodeWorktablescan.c expects it
-	 * to be valid.)
+	 * 初始化结果元组类型。（注意：我们必须在初始化子节点之前设置结果类型，
+	 * 因为 nodeWorktablescan.c 预期它已经有效。）
 	 */
 	rustate->ps.ps_ProjInfo = NULL;
 
 	/*
-	 * initialize child nodes
+	 * 初始化子节点
 	 */
 	outerPlanState(rustate) = ExecInitNode(outerPlan(node), estate, eflags);
 	innerPlanState(rustate) = ExecInitNode(innerPlan(node), estate, eflags);
 
 	/*
-	 * If hashing, precompute fmgr lookup data for inner loop, and create the
-	 * hash table.
+	 * 如果执行哈希，为内层循环预计算 fmgr 查找数据，并创建哈希表。
 	 */
 	if (node->numCols > 0)
 	{
@@ -277,35 +270,35 @@ ExecInitRecursiveUnion(RecursiveUnion *node, EState *estate, int eflags)
 }
 
 /* ----------------------------------------------------------------
- *		ExecEndRecursiveUnion
+ * 		ExecEndRecursiveUnion
  *
- *		frees any storage allocated through C routines.
+ * 		释放通过 C 例程分配的所有存储空间。
  * ----------------------------------------------------------------
  */
 void
 ExecEndRecursiveUnion(RecursiveUnionState *node)
 {
-	/* Release tuplestores */
+	/* 释放 tuplestore */
 	tuplestore_end(node->working_table);
 	tuplestore_end(node->intermediate_table);
 
-	/* free subsidiary stuff including hashtable data */
+	/* 释放附属内容（包括哈希表数据） */
 	if (node->tempContext)
 		MemoryContextDelete(node->tempContext);
 	if (node->tuplesContext)
 		MemoryContextDelete(node->tuplesContext);
 
 	/*
-	 * close down subplans
+	 * 关闭子计划
 	 */
 	ExecEndNode(outerPlanState(node));
 	ExecEndNode(innerPlanState(node));
 }
 
 /* ----------------------------------------------------------------
- *		ExecReScanRecursiveUnion
+ * 		ExecReScanRecursiveUnion
  *
- *		Rescans the relation.
+ * 		重新扫描关系。
  * ----------------------------------------------------------------
  */
 void
@@ -316,24 +309,22 @@ ExecReScanRecursiveUnion(RecursiveUnionState *node)
 	RecursiveUnion *plan = (RecursiveUnion *) node->ps.plan;
 
 	/*
-	 * Set recursive term's chgParam to tell it that we'll modify the working
-	 * table and therefore it has to rescan.
+	 * 设置递归项的 chgParam，以通知它我们将修改工作表，因此它必须重新扫描。
 	 */
 	innerPlan->chgParam = bms_add_member(innerPlan->chgParam, plan->wtParam);
 
 	/*
-	 * if chgParam of subnode is not null then plan will be re-scanned by
-	 * first ExecProcNode.  Because of above, we only have to do this to the
-	 * non-recursive term.
+	 * 如果子节点的 chgParam 非 NULL，那么该计划将在首次 ExecProcNode 时被
+	 * 重新扫描。由于上述原因，我们只需对非递归项执行此操作。
 	 */
 	if (outerPlan->chgParam == NULL)
 		ExecReScan(outerPlan);
 
-	/* Empty hashtable if needed */
+	/* 如有需要则清空哈希表 */
 	if (plan->numCols > 0)
 		ResetTupleHashTable(node->hashtable);
 
-	/* reset processing state */
+	/* 重置处理状态 */
 	node->recursing = false;
 	node->intermediate_empty = true;
 	tuplestore_clear(node->working_table);

@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * execCurrent.c
- *	  executor support for WHERE CURRENT OF cursor
+ * 	  WHERE CURRENT OF 游标的执行器支持
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -31,14 +31,12 @@ static ScanState *search_plan_tree(PlanState *node, Oid table_oid,
 /*
  * execCurrentOf
  *
- * Given a CURRENT OF expression and the OID of a table, determine which row
- * of the table is currently being scanned by the cursor named by CURRENT OF,
- * and return the row's TID into *current_tid.
+ * 给定一个 CURRENT OF 表达式以及某张表的 OID，确定该表中当前正由
+ * CURRENT OF 所指名游标扫描的行，并将该行的 TID 返回到 *current_tid 中。
  *
- * Returns true if a row was identified.  Returns false if the cursor is valid
- * for the table but is not currently scanning a row of the table (this is a
- * legal situation in inheritance cases).  Raises error if cursor is not a
- * valid updatable scan of the specified table.
+ * 如果成功确定了行，则返回 true。如果游标对该表有效但当前并未扫描该表的
+ * 某一行（这在继承场景下是合法情况），则返回 false。如果游标不是指定表的
+ * 有效可更新扫描，则报错。
  */
 bool
 execCurrentOf(CurrentOfExpr *cexpr,
@@ -51,18 +49,18 @@ execCurrentOf(CurrentOfExpr *cexpr,
 	Portal		portal;
 	QueryDesc  *queryDesc;
 
-	/* Get the cursor name --- may have to look up a parameter reference */
+	/* 获取游标名 --- 可能需要查找参数引用 */
 	if (cexpr->cursor_name)
 		cursor_name = cexpr->cursor_name;
 	else
 		cursor_name = fetch_cursor_param_value(econtext, cexpr->cursor_param);
 
-	/* Fetch table name for possible use in error messages */
+	/* 获取表名，以便可能在错误消息中使用 */
 	table_name = get_rel_name(table_oid);
 	if (table_name == NULL)
 		elog(ERROR, "cache lookup failed for relation %u", table_oid);
 
-	/* Find the cursor's portal */
+	/* 查找游标对应的 portal */
 	portal = GetPortalByName(cursor_name);
 	if (!PortalIsValid(portal))
 		ereport(ERROR,
@@ -70,8 +68,8 @@ execCurrentOf(CurrentOfExpr *cexpr,
 				 errmsg("cursor \"%s\" does not exist", cursor_name)));
 
 	/*
-	 * We have to watch out for non-SELECT queries as well as held cursors,
-	 * both of which may have null queryDesc.
+	 * 我们必须留意非 SELECT 查询以及已保持（held）的游标，
+	 * 这两者的 queryDesc 都可能为空。
 	 */
 	if (portal->strategy != PORTAL_ONE_SELECT)
 		ereport(ERROR,
@@ -86,11 +84,10 @@ execCurrentOf(CurrentOfExpr *cexpr,
 						cursor_name)));
 
 	/*
-	 * We have two different strategies depending on whether the cursor uses
-	 * FOR UPDATE/SHARE or not.  The reason for supporting both is that the
-	 * FOR UPDATE code is able to identify a target table in many cases where
-	 * the other code can't, while the non-FOR-UPDATE case allows use of WHERE
-	 * CURRENT OF with an insensitive cursor.
+	 * 根据游标是否使用 FOR UPDATE/SHARE，我们有两种不同的策略。
+	 * 同时支持这两种策略的原因是：FOR UPDATE 代码能够在许多另一套代码无法
+	 * 处理的场景下识别目标表，而非 FOR UPDATE 情况则允许在非敏感游标上
+	 * 使用 WHERE CURRENT OF。
 	 */
 	if (queryDesc->estate->es_rowmarks)
 	{
@@ -98,8 +95,8 @@ execCurrentOf(CurrentOfExpr *cexpr,
 		Index		i;
 
 		/*
-		 * Here, the query must have exactly one FOR UPDATE/SHARE reference to
-		 * the target table, and we dig the ctid info out of that.
+		 * 这里，查询必须恰好包含一个指向目标表的 FOR UPDATE/SHARE 引用，
+		 * 我们从中提取 ctid 信息。
 		 */
 		erm = NULL;
 		for (i = 0; i < queryDesc->estate->es_range_table_size; i++)
@@ -108,7 +105,7 @@ execCurrentOf(CurrentOfExpr *cexpr,
 
 			if (thiserm == NULL ||
 				!RowMarkRequiresRowShareLock(thiserm->markType))
-				continue;		/* ignore non-FOR UPDATE/SHARE items */
+				continue;		/* 忽略非 FOR UPDATE/SHARE 项 */
 
 			if (thiserm->relid == table_oid)
 			{
@@ -128,8 +125,7 @@ execCurrentOf(CurrentOfExpr *cexpr,
 							cursor_name, table_name)));
 
 		/*
-		 * The cursor must have a current result row: per the SQL spec, it's
-		 * an error if not.
+		 * 游标必须有当前结果行：按照 SQL 规范，否则应报错。
 		 */
 		if (portal->atStart || portal->atEnd)
 			ereport(ERROR,
@@ -137,7 +133,7 @@ execCurrentOf(CurrentOfExpr *cexpr,
 					 errmsg("cursor \"%s\" is not positioned on a row",
 							cursor_name)));
 
-		/* Return the currently scanned TID, if there is one */
+		/* 如果存在当前正在扫描的 TID，则返回它 */
 		if (ItemPointerIsValid(&(erm->curCtid)))
 		{
 			*current_tid = erm->curCtid;
@@ -145,18 +141,16 @@ execCurrentOf(CurrentOfExpr *cexpr,
 		}
 
 		/*
-		 * This table didn't produce the cursor's current row; some other
-		 * inheritance child of the same parent must have.  Signal caller to
-		 * do nothing on this table.
+		 * 该表并未产生游标的当前行；同一父表的某个其他继承子表必定产生了该行。
+		 * 通知调用方在此表上不做任何操作。
 		 */
 		return false;
 	}
 	else
 	{
 		/*
-		 * Without FOR UPDATE, we dig through the cursor's plan to find the
-		 * scan node.  Fail if it's not there or buried underneath
-		 * aggregation.
+		 * 没有 FOR UPDATE 时，我们遍历游标的计划树以查找扫描节点。
+		 * 如果不存在该节点，或者它被埋在聚合之下，则失败报错。
 		 */
 		ScanState  *scanstate;
 		bool		pending_rescan = false;
@@ -170,11 +164,10 @@ execCurrentOf(CurrentOfExpr *cexpr,
 							cursor_name, table_name)));
 
 		/*
-		 * The cursor must have a current result row: per the SQL spec, it's
-		 * an error if not.  We test this at the top level, rather than at the
-		 * scan node level, because in inheritance cases any one table scan
-		 * could easily not be on a row. We want to return false, not raise
-		 * error, if the passed-in table OID is for one of the inactive scans.
+		 * 游标必须有当前结果行：按照 SQL 规范，否则应报错。我们在顶层而不是
+		 * 扫描节点层检查这一点，因为在继承场景下，任何一个表扫描都很可能并未
+		 * 停留在某一行上。如果传入的表 OID 对应某个非活跃扫描，我们希望返回
+		 * false，而不是报错。
 		 */
 		if (portal->atStart || portal->atEnd)
 			ereport(ERROR,
@@ -183,24 +176,21 @@ execCurrentOf(CurrentOfExpr *cexpr,
 							cursor_name)));
 
 		/*
-		 * Now OK to return false if we found an inactive scan.  It is
-		 * inactive either if it's not positioned on a row, or there's a
-		 * rescan pending for it.
+		 * 现在如果找到的是非活跃扫描，可以返回 false。如果它未停留在某一行上，
+		 * 或者存在挂起的重新扫描，则该扫描是非活跃的。
 		 */
 		if (TupIsNull(scanstate->ss_ScanTupleSlot) || pending_rescan)
 			return false;
 
 		/*
-		 * Extract TID of the scan's current row.  The mechanism for this is
-		 * in principle scan-type-dependent, but for most scan types, we can
-		 * just dig the TID out of the physical scan tuple.
+		 * 提取该扫描当前行的 TID。原则上其机制取决于扫描类型，但对于大多数
+		 * 扫描类型，我们可以直接从物理扫描元组中提取 TID。
 		 */
 		if (IsA(scanstate, IndexOnlyScanState))
 		{
 			/*
-			 * For IndexOnlyScan, the tuple stored in ss_ScanTupleSlot may be
-			 * a virtual tuple that does not have the ctid column, so we have
-			 * to get the TID from xs_heaptid.
+			 * 对于 IndexOnlyScan，存储在 ss_ScanTupleSlot 中的元组可能是
+			 * 不包含 ctid 列的虚拟元组，因此我们必须从 xs_heaptid 获取 TID。
 			 */
 			IndexScanDesc scan = ((IndexOnlyScanState *) scanstate)->ioss_ScanDesc;
 
@@ -209,10 +199,8 @@ execCurrentOf(CurrentOfExpr *cexpr,
 		else
 		{
 			/*
-			 * Default case: try to fetch TID from the scan node's current
-			 * tuple.  As an extra cross-check, verify tableoid in the current
-			 * tuple.  If the scan hasn't provided a physical tuple, we have
-			 * to fail.
+			 * 默认情况：尝试从扫描节点的当前元组中获取 TID。作为额外的交叉检查，
+			 * 验证当前元组中的 tableoid。如果扫描未能提供物理元组，则必须失败报错。
 			 */
 			Datum		ldatum;
 			bool		lisnull;
@@ -252,7 +240,7 @@ execCurrentOf(CurrentOfExpr *cexpr,
 /*
  * fetch_cursor_param_value
  *
- * Fetch the string value of a param, verifying it is of type REFCURSOR.
+ * 获取参数的字符串值，并验证其类型为 REFCURSOR。
  */
 static char *
 fetch_cursor_param_value(ExprContext *econtext, int paramId)
@@ -265,7 +253,7 @@ fetch_cursor_param_value(ExprContext *econtext, int paramId)
 		ParamExternData *prm;
 		ParamExternData prmdata;
 
-		/* give hook a chance in case parameter is dynamic */
+		/* 在参数为动态参数的情况下，给钩子函数一次机会 */
 		if (paramInfo->paramFetch != NULL)
 			prm = paramInfo->paramFetch(paramInfo, paramId, false, &prmdata);
 		else
@@ -273,7 +261,7 @@ fetch_cursor_param_value(ExprContext *econtext, int paramId)
 
 		if (OidIsValid(prm->ptype) && !prm->isnull)
 		{
-			/* safety check in case hook did something unexpected */
+			/* 安全检查，以防钩子函数做了意外操作 */
 			if (prm->ptype != REFCURSOROID)
 				ereport(ERROR,
 						(errcode(ERRCODE_DATATYPE_MISMATCH),
@@ -282,7 +270,7 @@ fetch_cursor_param_value(ExprContext *econtext, int paramId)
 								format_type_be(prm->ptype),
 								format_type_be(REFCURSOROID))));
 
-			/* We know that refcursor uses text's I/O routines */
+			/* 我们知道 refcursor 使用 text 的 I/O 例程 */
 			return TextDatumGetCString(prm->value);
 		}
 	}
@@ -296,19 +284,17 @@ fetch_cursor_param_value(ExprContext *econtext, int paramId)
 /*
  * search_plan_tree
  *
- * Search through a PlanState tree for a scan node on the specified table.
- * Return NULL if not found or multiple candidates.
+ * 在 PlanState 树中搜索针对指定表的扫描节点。如果未找到或存在多个候选，
+ * 则返回 NULL。
  *
- * CAUTION: this function is not charged simply with finding some candidate
- * scan, but with ensuring that that scan returned the plan tree's current
- * output row.  That's why we must reject multiple-match cases.
+ * 注意：本函数的职责不仅仅是找到某个候选扫描，还要确保该扫描返回了
+ * 计划树当前的输出行。这就是我们必须拒绝多重匹配情况的原因。
  *
- * If a candidate is found, set *pending_rescan to true if that candidate
- * or any node above it has a pending rescan action, i.e. chgParam != NULL.
- * That indicates that we shouldn't consider the node to be positioned on a
- * valid tuple, even if its own state would indicate that it is.  (Caller
- * must initialize *pending_rescan to false, and should not trust its state
- * if multiple candidates are found.)
+ * 如果找到了候选节点，并且该候选节点或其上方的任何节点存在挂起的重新扫描
+ * 操作（即 chgParam != NULL），则将 *pending_rescan 设为 true。这表明即使
+ * 节点自身的状态显示它停留在有效元组上，我们也不应认为它处于有效位置。
+ * （调用方必须将 *pending_rescan 初始化为 false，且如果找到多个候选，
+ * 则不应信任其状态。）
  */
 static ScanState *
 search_plan_tree(PlanState *node, Oid table_oid,
@@ -321,14 +307,11 @@ search_plan_tree(PlanState *node, Oid table_oid,
 	switch (nodeTag(node))
 	{
 			/*
-			 * Relation scan nodes can all be treated alike: check to see if
-			 * they are scanning the specified table.
+			 * 关系扫描节点都可以统一处理：检查它们是否正在扫描指定表。
 			 *
-			 * ForeignScan and CustomScan might not have a currentRelation, in
-			 * which case we just ignore them.  (We dare not descend to any
-			 * child plan nodes they might have, since we do not know the
-			 * relationship of such a node's current output tuple to the
-			 * children's current outputs.)
+			 * ForeignScan 和 CustomScan 可能没有 currentRelation，此时我们直接忽略
+			 * 它们。（我们不敢向下遍历它们可能拥有的任何子计划节点，因为我们不知道
+			 * 此类节点的当前输出元组与其子节点当前输出之间的关系。）
 			 */
 		case T_SeqScanState:
 		case T_SampleScanState:
@@ -349,26 +332,20 @@ search_plan_tree(PlanState *node, Oid table_oid,
 			}
 
 			/*
-			 * For Append, we can check each input node.  It is safe to
-			 * descend to the inputs because only the input that resulted in
-			 * the Append's current output node could be positioned on a tuple
-			 * at all; the other inputs are either at EOF or not yet started.
-			 * Hence, if the desired table is scanned by some
-			 * currently-inactive input node, we will find that node but then
-			 * our caller will realize that it didn't emit the tuple of
-			 * interest.
+			 * 对于 Append，我们可以检查每个输入节点。向下遍历各输入节点是安全的，
+			 * 因为只有产生了 Append 当前输出行的那个输入节点可能停留在元组上；
+			 * 其他输入节点要么已到达 EOF，要么尚未启动。因此，如果目标表是由某个
+			 * 当前非活跃的输入节点扫描的，我们虽然会找到该节点，但调用方随后会意识到
+			 * 它并没有发出我们关心的元组。
 			 *
-			 * We do need to watch out for multiple matches (possible if
-			 * Append was from UNION ALL rather than an inheritance tree).
+			 * 我们确实需要留意多重匹配（如果 Append 来自 UNION ALL 而不是继承树，
+			 * 就可能出现这种情况）。
 			 *
-			 * Note: we can NOT descend through MergeAppend similarly, since
-			 * its inputs are likely all active, and we don't know which one
-			 * returned the current output tuple.  (Perhaps that could be
-			 * fixed if we were to let this code know more about MergeAppend's
-			 * internal state, but it does not seem worth the trouble.  Users
-			 * should not expect plans for ORDER BY queries to be considered
-			 * simply-updatable, since they won't be if the sorting is
-			 * implemented by a Sort node.)
+			 * 注意：我们不能以类似方式向下遍历 MergeAppend，因为它的各输入节点
+			 * 很可能都处于活跃状态，而我们不知道是哪一个返回了当前输出元组。
+			 * （如果让这段代码更多地了解 MergeAppend 的内部状态，也许可以解决这个
+			 * 问题，但这似乎不值得。用户不应指望 ORDER BY 查询的计划被视为简单
+			 * 可更新的，因为如果排序由 Sort 节点实现，它本来就不是简单可更新的。）
 			 */
 		case T_AppendState:
 			{
@@ -384,15 +361,15 @@ search_plan_tree(PlanState *node, Oid table_oid,
 					if (!elem)
 						continue;
 					if (result)
-						return NULL;	/* multiple matches */
+						return NULL;	/* 多重匹配 */
 					result = elem;
 				}
 				break;
 			}
 
 			/*
-			 * Result and Limit can be descended through (these are safe
-			 * because they always return their input's current row)
+			 * 可以向下遍历 Result 和 Limit（这是安全的，因为它们总是返回其输入的
+			 * 当前行）
 			 */
 		case T_ResultState:
 		case T_LimitState:
@@ -402,7 +379,7 @@ search_plan_tree(PlanState *node, Oid table_oid,
 			break;
 
 			/*
-			 * SubqueryScan too, but it keeps the child in a different place
+			 * SubqueryScan 也可以，只是它把子节点保存在不同的位置
 			 */
 		case T_SubqueryScanState:
 			result = search_plan_tree(((SubqueryScanState *) node)->subplan,
@@ -411,13 +388,13 @@ search_plan_tree(PlanState *node, Oid table_oid,
 			break;
 
 		default:
-			/* Otherwise, assume we can't descend through it */
+			/* 否则，假定我们无法向下遍历它 */
 			break;
 	}
 
 	/*
-	 * If we found a candidate at or below this node, then this node's
-	 * chgParam indicates a pending rescan that will affect the candidate.
+	 * 如果我们在该节点或其下方找到了候选节点，那么该节点的 chgParam 表明
+	 * 存在一个会影响该候选节点的挂起重新扫描。
 	 */
 	if (result && node->chgParam != NULL)
 		*pending_rescan = true;

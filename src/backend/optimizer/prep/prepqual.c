@@ -1,22 +1,19 @@
 /*-------------------------------------------------------------------------
  *
  * prepqual.c
- *	  Routines for preprocessing qualification expressions
+ * 	  预处理过滤条件表达式的例程
  *
  *
- * While the parser will produce flattened (N-argument) AND/OR trees from
- * simple sequences of AND'ed or OR'ed clauses, there might be an AND clause
- * directly underneath another AND, or OR underneath OR, if the input was
- * oddly parenthesized.  Also, rule expansion and subquery flattening could
- * produce such parsetrees.  The planner wants to flatten all such cases
- * to ensure consistent optimization behavior.
+ * 虽然解析器会从简单的 AND 或 OR 子句序列生成展平的（N 参数）AND/OR 树，
+ * 但如果输入括号嵌套奇特，仍可能在某个 AND 子句正下方直接出现另一个 AND，
+ * 或在 OR 下方出现 OR。此外，规则展开和子查询展平也可能产生此类解析树。
+ * 规划器希望展平所有这类情况，以确保一致的优化行为。
  *
- * Formerly, this module was responsible for doing the initial flattening,
- * but now we leave it to eval_const_expressions to do that since it has to
- * make a complete pass over the expression tree anyway.  Instead, we just
- * have to ensure that our manipulations preserve AND/OR flatness.
- * pull_ands() and pull_ors() are used to maintain flatness of the AND/OR
- * tree after local transformations that might introduce nested AND/ORs.
+ * 此前本模块负责执行初始展平，但现在我们将这项工作交给
+ * eval_const_expressions，因为它无论如何都必须对表达式树进行一次完整遍历。
+ * 取而代之，我们只需确保自己的操作保持 AND/OR 展平性。pull_ands() 和
+ * pull_ors() 用于在可能引入嵌套 AND/OR 的局部变换之后维持 AND/OR 树的
+ * 展平性。
  *
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
@@ -45,34 +42,29 @@ static Expr *process_duplicate_ors(List *orlist);
 
 /*
  * negate_clause
- *	  Negate a Boolean expression.
+ * 	  对布尔表达式取反。
  *
- * Input is a clause to be negated (e.g., the argument of a NOT clause).
- * Returns a new clause equivalent to the negation of the given clause.
+ * 输入是要取反的子句（例如 NOT 子句的参数）。返回一个与给定子句取反结果
+ * 等价的新子句。
  *
- * Although this can be invoked on its own, it's mainly intended as a helper
- * for eval_const_expressions(), and that context drives several design
- * decisions.  In particular, if the input is already AND/OR flat, we must
- * preserve that property.  We also don't bother to recurse in situations
- * where we can assume that lower-level executions of eval_const_expressions
- * would already have simplified sub-clauses of the input.
+ * 虽然此函数可以单独调用，但它主要用作 eval_const_expressions() 的辅助
+ * 函数，这一上下文驱动了若干设计决策。特别是，如果输入已经是 AND/OR
+ * 展平的，我们必须保持该性质。在我们能够假设更低层对
+ * eval_const_expressions 的调用已经简化了输入子句的情况下，我们也不再
+ * 费力递归。
  *
- * The difference between this and a simple make_notclause() is that this
- * tries to get rid of the NOT node by logical simplification.  It's clearly
- * always a win if the NOT node can be eliminated altogether.  However, our
- * use of DeMorgan's laws could result in having more NOT nodes rather than
- * fewer.  We do that unconditionally anyway, because in WHERE clauses it's
- * important to expose as much top-level AND/OR structure as possible.
- * Also, eliminating an intermediate NOT may allow us to flatten two levels
- * of AND or OR together that we couldn't have otherwise.  Finally, one of
- * the motivations for doing this is to ensure that logically equivalent
- * expressions will be seen as physically equal(), so we should always apply
- * the same transformations.
+ * 本函数与简单的 make_notclause() 的区别在于，它会尝试通过逻辑简化来消除
+ * NOT 节点。如果能完全消除 NOT 节点，显然总是有利的。然而，使用德摩根
+ * 定律可能会导致 NOT 节点变多而不是变少。即便如此我们仍无条件应用它，
+ * 因为在 WHERE 子句中尽量暴露顶层 AND/OR 结构非常重要。此外，消除中间的
+ * NOT 可能让我们把原本无法展平的两层 AND 或 OR 展平到一起。最后，这样做
+ * 的动机之一是确保逻辑上等价的表达式在物理上会被判定为 equal()，因此我们
+ * 应当始终应用相同的变换。
  */
 Node *
 negate_clause(Node *node)
 {
-	if (node == NULL)			/* should not happen */
+	if (node == NULL)			/* 不应该发生 */
 		elog(ERROR, "can't negate an empty subexpression");
 	switch (nodeTag(node))
 	{
@@ -80,17 +72,17 @@ negate_clause(Node *node)
 			{
 				Const	   *c = (Const *) node;
 
-				/* NOT NULL is still NULL */
+				/* NOT NULL 仍然是 NULL */
 				if (c->constisnull)
 					return makeBoolConst(false, true);
-				/* otherwise pretty easy */
+				/* 否则相当简单 */
 				return makeBoolConst(!DatumGetBool(c->constvalue), false);
 			}
 			break;
 		case T_OpExpr:
 			{
 				/*
-				 * Negate operator if possible: (NOT (< A B)) => (>= A B)
+				 * 如果可能，对操作符取反：(NOT (< A B)) => (>= A B)
 				 */
 				OpExpr	   *opexpr = (OpExpr *) node;
 				Oid			negator = get_negator(opexpr->opno);
@@ -114,8 +106,8 @@ negate_clause(Node *node)
 		case T_ScalarArrayOpExpr:
 			{
 				/*
-				 * Negate a ScalarArrayOpExpr if its operator has a negator;
-				 * for example x = ANY (list) becomes x <> ALL (list)
+				 * 如果 ScalarArrayOpExpr 的操作符有取反操作符，则对其取反；例如
+				 * x = ANY (list) 变为 x <> ALL (list)
 				 */
 				ScalarArrayOpExpr *saopexpr = (ScalarArrayOpExpr *) node;
 				Oid			negator = get_negator(saopexpr->opno);
@@ -143,19 +135,16 @@ negate_clause(Node *node)
 				switch (expr->boolop)
 				{
 						/*--------------------
-						 * Apply DeMorgan's Laws:
-						 *		(NOT (AND A B)) => (OR (NOT A) (NOT B))
-						 *		(NOT (OR A B))	=> (AND (NOT A) (NOT B))
-						 * i.e., swap AND for OR and negate each subclause.
+						 * 应用德摩根定律：
+						 * 		(NOT (AND A B)) => (OR (NOT A) (NOT B))
+						 * 		(NOT (OR A B))	=> (AND (NOT A) (NOT B))
+						 * 即交换 AND 与 OR 并对每个子句取反。
 						 *
-						 * If the input is already AND/OR flat and has no NOT
-						 * directly above AND or OR, this transformation preserves
-						 * those properties.  For example, if no direct child of
-						 * the given AND clause is an AND or a NOT-above-OR, then
-						 * the recursive calls of negate_clause() can't return any
-						 * OR clauses.  So we needn't call pull_ors() before
-						 * building a new OR clause.  Similarly for the OR case.
-						 *--------------------
+						 * 如果输入已经是 AND/OR 展平的，且没有任何 NOT 直接位于 AND 或 OR 上方，
+						 * 此变换会保持这些性质。例如，如果给定 AND 子句没有任何直接子节点是 AND
+						 * 或位于 OR 上方的 NOT，那么对 negate_clause() 的递归调用不可能返回任何
+						 * OR 子句。因此我们在构建新的 OR 子句前无需调用 pull_ors()。OR 情况同理。
+						 * --------------------
 						 */
 					case AND_EXPR:
 						{
@@ -186,8 +175,7 @@ negate_clause(Node *node)
 					case NOT_EXPR:
 
 						/*
-						 * NOT underneath NOT: they cancel.  We assume the
-						 * input is already simplified, so no need to recurse.
+						 * NOT 下方的 NOT：二者抵消。我们假设输入已经被简化，因此无需递归。
 						 */
 						return (Node *) linitial(expr->args);
 					default:
@@ -202,9 +190,8 @@ negate_clause(Node *node)
 				NullTest   *expr = (NullTest *) node;
 
 				/*
-				 * In the rowtype case, the two flavors of NullTest are *not*
-				 * logical inverses, so we can't simplify.  But it does work
-				 * for scalar datatypes.
+				 * 在行类型情况下，两种 NullTest 并非逻辑上的互逆操作，因此我们无法简化。
+				 * 但对于标量数据类型它是可行的。
 				 */
 				if (!expr->argisrow)
 				{
@@ -260,8 +247,7 @@ negate_clause(Node *node)
 	}
 
 	/*
-	 * Otherwise we don't know how to simplify this, so just tack on an
-	 * explicit NOT node.
+	 * 否则我们不知道该如何简化它，因此直接加上一个显式的 NOT 节点。
 	 */
 	return (Node *) make_notclause((Expr *) node);
 }
@@ -269,42 +255,36 @@ negate_clause(Node *node)
 
 /*
  * canonicalize_qual
- *	  Convert a qualification expression to the most useful form.
+ * 	  将过滤条件表达式转换为最有用的形式。
  *
- * This is primarily intended to be used on top-level WHERE (or JOIN/ON)
- * clauses.  It can also be used on top-level CHECK constraints, for which
- * pass is_check = true.  DO NOT call it on any expression that is not known
- * to be one or the other, as it might apply inappropriate simplifications.
+ * 此函数主要用于顶层 WHERE（或 JOIN/ON）子句。它也可以用于顶层 CHECK
+ * 约束，此时传入 is_check = true。不要对既非前者也非后者的任何表达式调用
+ * 此函数，因为它可能会应用不恰当的简化。
  *
- * The name of this routine is a holdover from a time when it would try to
- * force the expression into canonical AND-of-ORs or OR-of-ANDs form.
- * Eventually, we recognized that that had more theoretical purity than
- * actual usefulness, and so now the transformation doesn't involve any
- * notion of reaching a canonical form.
+ * 此例程的名称是历史遗留，源于过去它曾试图将表达式强制转换为规范的合取范式
+ * （AND-of-ORs）或析取范式（OR-of-ANDs）。最终我们认识到那样理论纯粹性大过
+ * 实际用处，因此现在的变换不再涉及达到某种规范形式的概念。
  *
- * NOTE: we assume the input has already been through eval_const_expressions
- * and therefore possesses AND/OR flatness.  Formerly this function included
- * its own flattening logic, but that requires a useless extra pass over the
- * tree.
+ * 注意：我们假定输入已经经过 eval_const_expressions，因此具备 AND/OR
+ * 展平性。此前该函数包含自己的展平逻辑，但那需要对树多做一次无用的遍历。
  *
- * Returns the modified qualification.
+ * 返回修改后的过滤条件。
  */
 Expr *
 canonicalize_qual(Expr *qual, bool is_check)
 {
 	Expr	   *newqual;
 
-	/* Quick exit for empty qual */
+	/* 空过滤条件的快速退出 */
 	if (qual == NULL)
 		return NULL;
 
-	/* This should not be invoked on quals in implicit-AND format */
+	/* 不应在隐式 AND 格式的过滤条件上调用此函数 */
 	Assert(!IsA(qual, List));
 
 	/*
-	 * Pull up redundant subclauses in OR-of-AND trees.  We do this only
-	 * within the top-level AND/OR structure; there's no point in looking
-	 * deeper.  Also remove any NULL constants in the top-level structure.
+	 * 在 OR-of-AND 树中上拉冗余子句。我们仅在顶层 AND/OR 结构内执行此操作；
+	 * 没有必要往更深处查找。同时移除顶层结构中的任何 NULL 常量。
 	 */
 	newqual = find_duplicate_ors(qual, is_check);
 
@@ -314,10 +294,10 @@ canonicalize_qual(Expr *qual, bool is_check)
 
 /*
  * pull_ands
- *	  Recursively flatten nested AND clauses into a single and-clause list.
+ * 	  递归地将嵌套的 AND 子句展平为单个 AND 子句列表。
  *
- * Input is the arglist of an AND clause.
- * Returns the rebuilt arglist (note original list structure is not touched).
+ * 输入是一个 AND 子句的参数列表。
+ * 返回重建后的参数列表（注意不改动原始列表结构）。
  */
 static List *
 pull_ands(List *andlist)
@@ -340,10 +320,10 @@ pull_ands(List *andlist)
 
 /*
  * pull_ors
- *	  Recursively flatten nested OR clauses into a single or-clause list.
+ * 	  递归地将嵌套的 OR 子句展平为单个 OR 子句列表。
  *
- * Input is the arglist of an OR clause.
- * Returns the rebuilt arglist (note original list structure is not touched).
+ * 输入是一个 OR 子句的参数列表。
+ * 返回重建后的参数列表（注意不改动原始列表结构）。
  */
 static List *
 pull_ors(List *orlist)
@@ -366,41 +346,34 @@ pull_ors(List *orlist)
 
 
 /*--------------------
- * The following code attempts to apply the inverse OR distributive law:
- *		((A AND B) OR (A AND C))  =>  (A AND (B OR C))
- * That is, locate OR clauses in which every subclause contains an
- * identical term, and pull out the duplicated terms.
+ * 以下代码尝试应用反向 OR 分配律：
+ * 		((A AND B) OR (A AND C))  =>  (A AND (B OR C))
+ * 即定位每个子句中都包含相同项的 OR 子句，并将重复项提取出来。
  *
- * This may seem like a fairly useless activity, but it turns out to be
- * applicable to many machine-generated queries, and there are also queries
- * in some of the TPC benchmarks that need it.  This was in fact almost the
- * sole useful side-effect of the old prepqual code that tried to force
- * the query into canonical AND-of-ORs form: the canonical equivalent of
- *		((A AND B) OR (A AND C))
- * is
- *		((A OR A) AND (A OR C) AND (B OR A) AND (B OR C))
- * which the code was able to simplify to
- *		(A AND (A OR C) AND (B OR A) AND (B OR C))
- * thus successfully extracting the common condition A --- but at the cost
- * of cluttering the qual with many redundant clauses.
- *--------------------
+ * 这看起来似乎没什么用，但实际上适用于许多机器生成的查询，而且部分 TPC
+ * 基准测试中也有查询需要它。事实上，这几乎是旧 prepqual 代码试图将查询
+ * 强制转换为规范 AND-of-ORs 形式时唯一有用的副作用：
+ * 		((A AND B) OR (A AND C))
+ * 的规范等价形式是
+ * 		((A OR A) AND (A OR C) AND (B OR A) AND (B OR C))
+ * 代码能够将其简化为
+ * 		(A AND (A OR C) AND (B OR A) AND (B OR C))
+ * 从而成功提取出公共条件 A --- 但代价是在过滤条件中塞满了许多冗余子句。
+ * --------------------
  */
 
 /*
  * find_duplicate_ors
- *	  Given a qualification tree with the NOTs pushed down, search for
- *	  OR clauses to which the inverse OR distributive law might apply.
- *	  Only the top-level AND/OR structure is searched.
+ * 	  给定一棵已将 NOT 下推的过滤条件树，搜索可能适用反向 OR 分配律的 OR
+ * 	  子句。仅搜索顶层 AND/OR 结构。
  *
- * While at it, we remove any NULL constants within the top-level AND/OR
- * structure, eg in a WHERE clause, "x OR NULL::boolean" is reduced to "x".
- * In general that would change the result, so eval_const_expressions can't
- * do it; but at top level of WHERE, we don't need to distinguish between
- * FALSE and NULL results, so it's valid to treat NULL::boolean the same
- * as FALSE and then simplify AND/OR accordingly.  Conversely, in a top-level
- * CHECK constraint, we may treat a NULL the same as TRUE.
+ * 顺便，我们移除顶层 AND/OR 结构中的所有 NULL 常量，例如在 WHERE 子句中，
+ * "x OR NULL::boolean" 被简化为 "x"。一般来说那会改变结果，因此
+ * eval_const_expressions 不能这样做；但在 WHERE 顶层，我们不需要区分
+ * FALSE 和 NULL 结果，因此可以将 NULL::boolean 视同 FALSE 并相应地简化
+ * AND/OR。相反，在顶层 CHECK 约束中，我们可以将 NULL 视同 TRUE。
  *
- * Returns the modified qualification.  AND/OR flatness is preserved.
+ * 返回修改后的过滤条件。保持 AND/OR 展平性。
  */
 static Expr *
 find_duplicate_ors(Expr *qual, bool is_check)
@@ -417,25 +390,25 @@ find_duplicate_ors(Expr *qual, bool is_check)
 
 			arg = find_duplicate_ors(arg, is_check);
 
-			/* Get rid of any constant inputs */
+			/* 清除所有常量输入 */
 			if (arg && IsA(arg, Const))
 			{
 				Const	   *carg = (Const *) arg;
 
 				if (is_check)
 				{
-					/* Within OR in CHECK, drop constant FALSE */
+					/* 在 CHECK 中的 OR 内，丢弃常量 FALSE */
 					if (!carg->constisnull && !DatumGetBool(carg->constvalue))
 						continue;
-					/* Constant TRUE or NULL, so OR reduces to TRUE */
+					/* 常量 TRUE 或 NULL，因此 OR 简化为 TRUE */
 					return (Expr *) makeBoolConst(true, false);
 				}
 				else
 				{
-					/* Within OR in WHERE, drop constant FALSE or NULL */
+					/* 在 WHERE 中的 OR 内，丢弃常量 FALSE 或 NULL */
 					if (carg->constisnull || !DatumGetBool(carg->constvalue))
 						continue;
-					/* Constant TRUE, so OR reduces to TRUE */
+					/* 常量 TRUE，因此 OR 简化为 TRUE */
 					return arg;
 				}
 			}
@@ -443,10 +416,10 @@ find_duplicate_ors(Expr *qual, bool is_check)
 			orlist = lappend(orlist, arg);
 		}
 
-		/* Flatten any ORs pulled up to just below here */
+		/* 展平任何被上拉到此处正下方的 OR */
 		orlist = pull_ors(orlist);
 
-		/* Now we can look for duplicate ORs */
+		/* 现在可以查找重复的 OR 了 */
 		return process_duplicate_ors(orlist);
 	}
 	else if (is_andclause(qual))
@@ -461,25 +434,25 @@ find_duplicate_ors(Expr *qual, bool is_check)
 
 			arg = find_duplicate_ors(arg, is_check);
 
-			/* Get rid of any constant inputs */
+			/* 清除所有常量输入 */
 			if (arg && IsA(arg, Const))
 			{
 				Const	   *carg = (Const *) arg;
 
 				if (is_check)
 				{
-					/* Within AND in CHECK, drop constant TRUE or NULL */
+					/* 在 CHECK 中的 AND 内，丢弃常量 TRUE 或 NULL */
 					if (carg->constisnull || DatumGetBool(carg->constvalue))
 						continue;
-					/* Constant FALSE, so AND reduces to FALSE */
+					/* 常量 FALSE，因此 AND 简化为 FALSE */
 					return arg;
 				}
 				else
 				{
-					/* Within AND in WHERE, drop constant TRUE */
+					/* 在 WHERE 中的 AND 内，丢弃常量 TRUE */
 					if (!carg->constisnull && DatumGetBool(carg->constvalue))
 						continue;
-					/* Constant FALSE or NULL, so AND reduces to FALSE */
+					/* 常量 FALSE 或 NULL，因此 AND 简化为 FALSE */
 					return (Expr *) makeBoolConst(false, false);
 				}
 			}
@@ -487,18 +460,18 @@ find_duplicate_ors(Expr *qual, bool is_check)
 			andlist = lappend(andlist, arg);
 		}
 
-		/* Flatten any ANDs introduced just below here */
+		/* 展平任何在此处正下方引入的 AND */
 		andlist = pull_ands(andlist);
 
-		/* AND of no inputs reduces to TRUE */
+		/* 无输入的 AND 简化为 TRUE */
 		if (andlist == NIL)
 			return (Expr *) makeBoolConst(true, false);
 
-		/* Single-expression AND just reduces to that expression */
+		/* 单表达式的 AND 直接简化为该表达式 */
 		if (list_length(andlist) == 1)
 			return (Expr *) linitial(andlist);
 
-		/* Else we still need an AND node */
+		/* 否则仍需要一个 AND 节点 */
 		return make_andclause(andlist);
 	}
 	else
@@ -507,11 +480,9 @@ find_duplicate_ors(Expr *qual, bool is_check)
 
 /*
  * process_duplicate_ors
- *	  Given a list of exprs which are ORed together, try to apply
- *	  the inverse OR distributive law.
+ * 	  给定一组以 OR 连接的表达式列表，尝试应用反向 OR 分配律。
  *
- * Returns the resulting expression (could be an AND clause, an OR
- * clause, or maybe even a single subexpression).
+ * 返回结果表达式（可能是 AND 子句、OR 子句，甚至单个子表达式）。
  */
 static Expr *
 process_duplicate_ors(List *orlist)
@@ -522,19 +493,18 @@ process_duplicate_ors(List *orlist)
 	List	   *neworlist;
 	ListCell   *temp;
 
-	/* OR of no inputs reduces to FALSE */
+	/* 无输入的 OR 简化为 FALSE */
 	if (orlist == NIL)
 		return (Expr *) makeBoolConst(false, false);
 
-	/* Single-expression OR just reduces to that expression */
+	/* 单表达式的 OR 直接简化为该表达式 */
 	if (list_length(orlist) == 1)
 		return (Expr *) linitial(orlist);
 
 	/*
-	 * Choose the shortest AND clause as the reference list --- obviously, any
-	 * subclause not in this clause isn't in all the clauses. If we find a
-	 * clause that's not an AND, we can treat it as a one-element AND clause,
-	 * which necessarily wins as shortest.
+	 * 选择最短的 AND 子句作为参考列表 --- 显然，不在此子句中的任何子子句
+	 * 肯定不会出现在所有子句中。如果我们发现一个不是 AND 的子句，可以将其
+	 * 视作单元素 AND 子句，它必然是最短的。
 	 */
 	foreach(temp, orlist)
 	{
@@ -559,13 +529,13 @@ process_duplicate_ors(List *orlist)
 	}
 
 	/*
-	 * Just in case, eliminate any duplicates in the reference list.
+	 * 为防万一，消除参考列表中的任何重复项。
 	 */
 	reference = list_union(NIL, reference);
 
 	/*
-	 * Check each element of the reference list to see if it's in all the OR
-	 * clauses.  Build a new list of winning clauses.
+	 * 检查参考列表中的每个元素，看它是否出现在所有 OR 子句中。构建包含胜出
+	 * 子句的新列表。
 	 */
 	winners = NIL;
 	foreach(temp, reference)
@@ -601,20 +571,19 @@ process_duplicate_ors(List *orlist)
 	}
 
 	/*
-	 * If no winners, we can't transform the OR
+	 * 如果没有胜出子句，就无法变换该 OR
 	 */
 	if (winners == NIL)
 		return make_orclause(orlist);
 
 	/*
-	 * Generate new OR list consisting of the remaining sub-clauses.
+	 * 生成由剩余子子句组成的新 OR 列表。
 	 *
-	 * If any clause degenerates to empty, then we have a situation like (A
-	 * AND B) OR (A), which can be reduced to just A --- that is, the
-	 * additional conditions in other arms of the OR are irrelevant.
+	 * 如果任何子句退化为空，那么我们面对的就是类似 (A AND B) OR (A) 的情况，
+	 * 可以简化为 A --- 即 OR 的其他分支中的附加条件无关紧要。
 	 *
-	 * Note that because we use list_difference, any multiple occurrences of a
-	 * winning clause in an AND sub-clause will be removed automatically.
+	 * 注意由于我们使用了 list_difference，某个胜出子句在 AND 子子句中的多次
+	 * 出现会被自动移除。
 	 */
 	neworlist = NIL;
 	foreach(temp, orlist)
@@ -635,7 +604,7 @@ process_duplicate_ors(List *orlist)
 			}
 			else
 			{
-				neworlist = NIL;	/* degenerate case, see above */
+				neworlist = NIL;	/* 退化情况，见上文 */
 				break;
 			}
 		}
@@ -645,17 +614,16 @@ process_duplicate_ors(List *orlist)
 				neworlist = lappend(neworlist, clause);
 			else
 			{
-				neworlist = NIL;	/* degenerate case, see above */
+				neworlist = NIL;	/* 退化情况，见上文 */
 				break;
 			}
 		}
 	}
 
 	/*
-	 * Append reduced OR to the winners list, if it's not degenerate, handling
-	 * the special case of one element correctly (can that really happen?).
-	 * Also be careful to maintain AND/OR flatness in case we pulled up a
-	 * sub-sub-OR-clause.
+	 * 如果简化后的 OR 未退化，则将其追加到胜出列表，同时正确处理单元素的特殊
+	 * 情况（真的可能发生吗？）。还要小心维持 AND/OR 展平性，以防我们上拉了
+	 * 一个次级子 OR 子句。
 	 */
 	if (neworlist != NIL)
 	{
@@ -666,8 +634,7 @@ process_duplicate_ors(List *orlist)
 	}
 
 	/*
-	 * And return the constructed AND clause, again being wary of a single
-	 * element and AND/OR flatness.
+	 * 返回构建好的 AND 节点，同样要留意单元素情况以及 AND/OR 展平性。
 	 */
 	if (list_length(winners) == 1)
 		return (Expr *) linitial(winners);

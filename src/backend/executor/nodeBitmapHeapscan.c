@@ -1,19 +1,15 @@
 /*-------------------------------------------------------------------------
  *
  * nodeBitmapHeapscan.c
- *	  Routines to support bitmapped scans of relations
+ * 	  支持对关系进行位图扫描的例程
  *
- * NOTE: it is critical that this plan type only be used with MVCC-compliant
- * snapshots (ie, regular snapshots, not SnapshotAny or one of the other
- * special snapshots).  The reason is that since index and heap scans are
- * decoupled, there can be no assurance that the index tuple prompting a
- * visit to a particular heap TID still exists when the visit is made.
- * Therefore the tuple might not exist anymore either (which is OK because
- * heap_fetch will cope) --- but worse, the tuple slot could have been
- * re-used for a newer tuple.  With an MVCC snapshot the newer tuple is
- * certain to fail the time qual and so it will not be mistakenly returned,
- * but with anything else we might return a tuple that doesn't meet the
- * required index qual conditions.
+ * 注意：极其重要的是，此计划类型只能与兼容 MVCC 的快照一起使用
+ * （即常规快照，而不是 SnapshotAny 或其他特殊快照）。原因在于索引扫描
+ * 与堆扫描是解耦的，无法保证促使访问某个堆 TID 的索引元组在实际访问时
+ * 仍然存在。因此，该堆元组也可能已不存在（这没关系，因为 heap_fetch
+ * 能够应付）--- 但更糟的是，该元组槽位可能已被重用于更新的元组。使用
+ * MVCC 快照时，更新的元组肯定无法通过时间限定条件检查，因而不会被错误
+ * 返回；但若使用其他快照，我们可能会返回不满足所需索引限定条件的元组。
  *
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
@@ -26,12 +22,12 @@
  *-------------------------------------------------------------------------
  */
 /*
- * INTERFACE ROUTINES
- *		ExecBitmapHeapScan			scans a relation using bitmap info
- *		ExecBitmapHeapNext			workhorse for above
- *		ExecInitBitmapHeapScan		creates and initializes state info.
- *		ExecReScanBitmapHeapScan	prepares to rescan the plan.
- *		ExecEndBitmapHeapScan		releases all storage.
+ * 接口例程
+ * 		ExecBitmapHeapScan			使用位图信息扫描关系
+ * 		ExecBitmapHeapNext			上述函数的核心执行逻辑
+ * 		ExecInitBitmapHeapScan		创建并初始化状态信息。
+ * 		ExecReScanBitmapHeapScan	准备重新扫描该计划。
+ * 		ExecEndBitmapHeapScan		释放所有存储空间。
  */
 #include "postgres.h"
 
@@ -57,16 +53,14 @@ static bool BitmapShouldInitializeSharedState(ParallelBitmapHeapState *pstate);
 
 
 /* ----------------
- *	 SharedBitmapState information
+ * 	 SharedBitmapState 信息
  *
- *		BM_INITIAL		TIDBitmap creation is not yet started, so first worker
- *						to see this state will set the state to BM_INPROGRESS
- *						and that process will be responsible for creating
- *						TIDBitmap.
- *		BM_INPROGRESS	TIDBitmap creation is in progress; workers need to
- *						sleep until it's finished.
- *		BM_FINISHED		TIDBitmap creation is done, so now all workers can
- *						proceed to iterate over TIDBitmap.
+ * 		BM_INITIAL		TIDBitmap 创建尚未开始，因此第一个看到该状态的
+ * 						工作进程会将其设为 BM_INPROGRESS，并负责创建
+ * 						TIDBitmap。
+ * 		BM_INPROGRESS	TIDBitmap 创建正在进行中；工作进程需要睡眠等待其完成。
+ * 		BM_FINISHED		TIDBitmap 创建已完成，现在所有工作进程都可以继续遍历
+ * 						TIDBitmap。
  * ----------------
  */
 typedef enum
@@ -77,11 +71,11 @@ typedef enum
 } SharedBitmapState;
 
 /* ----------------
- *	 ParallelBitmapHeapState information
- *		tbmiterator				iterator for scanning current pages
- *		mutex					mutual exclusion for state
- *		state					current state of the TIDBitmap
- *		cv						conditional wait variable
+ * 	 ParallelBitmapHeapState 信息
+ * 		tbmiterator				用于扫描当前页的迭代器
+ * 		mutex					用于 state 的互斥锁
+ * 		state					TIDBitmap 的当前状态
+ * 		cv						条件等待变量
  * ----------------
  */
 typedef struct ParallelBitmapHeapState
@@ -94,9 +88,8 @@ typedef struct ParallelBitmapHeapState
 
 
 /*
- * Do the underlying index scan, build the bitmap, set up the parallel state
- * needed for parallel workers to iterate through the bitmap, and set up the
- * underlying table scan descriptor.
+ * 执行底层索引扫描，构建位图，设置并行工作进程遍历位图所需的并行状态，
+ * 并设置底层表扫描描述符。
  */
 static void
 BitmapTableScanSetup(BitmapHeapScanState *node)
@@ -115,21 +108,19 @@ BitmapTableScanSetup(BitmapHeapScanState *node)
 	else if (BitmapShouldInitializeSharedState(pstate))
 	{
 		/*
-		 * The leader will immediately come out of the function, but others
-		 * will be blocked until leader populates the TBM and wakes them up.
+		 * 领导进程将立即从该函数返回，但其他工作进程会阻塞，直到领导进程填充
+		 * TBM 并唤醒它们。
 		 */
 		node->tbm = (TIDBitmap *) MultiExecProcNode(outerPlanState(node));
 		if (!node->tbm || !IsA(node->tbm, TIDBitmap))
 			elog(ERROR, "unrecognized result from subplan");
 
 		/*
-		 * Prepare to iterate over the TBM. This will return the dsa_pointer
-		 * of the iterator state which will be used by multiple processes to
-		 * iterate jointly.
+		 * 准备遍历 TBM。这将返回迭代器状态的 dsa_pointer，供多个进程联合遍历。
 		 */
 		pstate->tbmiterator = tbm_prepare_shared_iterate(node->tbm);
 
-		/* We have initialized the shared state so wake up others. */
+		/* 我们已初始化共享状态，因此唤醒其他进程。 */
 		BitmapDoneInitializingSharedState(pstate);
 	}
 
@@ -139,8 +130,7 @@ BitmapTableScanSetup(BitmapHeapScanState *node)
 									InvalidDsaPointer);
 
 	/*
-	 * If this is the first scan of the underlying table, create the table
-	 * scan descriptor and begin the scan.
+	 * 如果这是底层表的首次扫描，则创建表扫描描述符并开始扫描。
 	 */
 	if (!node->ss.ss_currentScanDesc)
 	{
@@ -165,9 +155,9 @@ BitmapTableScanSetup(BitmapHeapScanState *node)
 }
 
 /* ----------------------------------------------------------------
- *		BitmapHeapNext
+ * 		BitmapHeapNext
  *
- *		Retrieve next tuple from the BitmapHeapScan node's currentRelation
+ * 		从 BitmapHeapScan 节点的 currentRelation 中检索下一个元组
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -177,8 +167,7 @@ BitmapHeapNext(BitmapHeapScanState *node)
 	TupleTableSlot *slot = node->ss.ss_ScanTupleSlot;
 
 	/*
-	 * If we haven't yet performed the underlying index scan, do it, and begin
-	 * the iteration over the bitmap.
+	 * 如果我们尚未执行底层索引扫描，则执行之，并开始遍历位图。
 	 */
 	if (!node->initialized)
 		BitmapTableScanSetup(node);
@@ -189,41 +178,39 @@ BitmapHeapNext(BitmapHeapScanState *node)
 										&node->stats.exact_pages))
 	{
 		/*
-		 * Continuing in previously obtained page.
+		 * 在先前获取的页中继续扫描。
 		 */
 		CHECK_FOR_INTERRUPTS();
 
 		/*
-		 * If we are using lossy info, we have to recheck the qual conditions
-		 * at every tuple.
+		 * 如果正在使用有损（lossy）位图信息，我们必须对每个元组重新检查限定条件（qual）。
 		 */
 		if (node->recheck)
 		{
 			econtext->ecxt_scantuple = slot;
 			if (!ExecQualAndReset(node->bitmapqualorig, econtext))
 			{
-				/* Fails recheck, so drop it and loop back for another */
+				/* 未通过重检，丢弃并循环获取下一个元组 */
 				InstrCountFiltered2(node, 1);
 				ExecClearTuple(slot);
 				continue;
 			}
 		}
 
-		/* OK to return this tuple */
+		/* 可以返回此元组 */
 		return slot;
 	}
 
 	/*
-	 * if we get here it means we are at the end of the scan..
+	 * 如果执行到这里，说明已到达扫描末尾...
 	 */
 	return ExecClearTuple(slot);
 }
 
 /*
- *	BitmapDoneInitializingSharedState - Shared state is initialized
+ * 	BitmapDoneInitializingSharedState - 共享状态已初始化
  *
- *	By this time the leader has already populated the TBM and initialized the
- *	shared state so wake up other processes.
+ * 	此时领导进程已填充 TBM 并初始化共享状态，因此唤醒其他进程。
  */
 static inline void
 BitmapDoneInitializingSharedState(ParallelBitmapHeapState *pstate)
@@ -235,7 +222,7 @@ BitmapDoneInitializingSharedState(ParallelBitmapHeapState *pstate)
 }
 
 /*
- * BitmapHeapRecheck -- access method routine to recheck a tuple in EvalPlanQual
+ * BitmapHeapRecheck -- 用于在 EvalPlanQual 中重新检查元组的访问方法例程
  */
 static bool
 BitmapHeapRecheck(BitmapHeapScanState *node, TupleTableSlot *slot)
@@ -243,17 +230,17 @@ BitmapHeapRecheck(BitmapHeapScanState *node, TupleTableSlot *slot)
 	ExprContext *econtext;
 
 	/*
-	 * extract necessary information from index scan node
+	 * 从索引扫描节点提取必要信息
 	 */
 	econtext = node->ss.ps.ps_ExprContext;
 
-	/* Does the tuple meet the original qual conditions? */
+	/* 该元组是否满足原始限定条件（qual）？ */
 	econtext->ecxt_scantuple = slot;
 	return ExecQualAndReset(node->bitmapqualorig, econtext);
 }
 
 /* ----------------------------------------------------------------
- *		ExecBitmapHeapScan(node)
+ * 		ExecBitmapHeapScan(node) -- 执行位图堆扫描
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -267,7 +254,7 @@ ExecBitmapHeapScan(PlanState *pstate)
 }
 
 /* ----------------------------------------------------------------
- *		ExecReScanBitmapHeapScan(node)
+ * 		ExecReScanBitmapHeapScan(node) -- 重新扫描位图堆扫描节点
  * ----------------------------------------------------------------
  */
 void
@@ -280,17 +267,16 @@ ExecReScanBitmapHeapScan(BitmapHeapScanState *node)
 	if (scan)
 	{
 		/*
-		 * End iteration on iterators saved in scan descriptor if they have
-		 * not already been cleaned up.
+		 * 如果保存在扫描描述符中的迭代器尚未被清理，则结束对它们的遍历。
 		 */
 		if (!tbm_exhausted(&scan->st.rs_tbmiterator))
 			tbm_end_iterate(&scan->st.rs_tbmiterator);
 
-		/* rescan to release any page pin */
+		/* 重新扫描以释放任何页钉住（pin） */
 		table_rescan(node->ss.ss_currentScanDesc, NULL);
 	}
 
-	/* release bitmaps and buffers if any */
+	/* 释放位图和缓冲区（如果有） */
 	if (node->tbm)
 		tbm_free(node->tbm);
 	node->tbm = NULL;
@@ -300,15 +286,14 @@ ExecReScanBitmapHeapScan(BitmapHeapScanState *node)
 	ExecScanReScan(&node->ss);
 
 	/*
-	 * if chgParam of subnode is not null then plan will be re-scanned by
-	 * first ExecProcNode.
+	 * 如果子节点的 chgParam 不为 NULL，那么计划将在首次 ExecProcNode 时被重新扫描。
 	 */
 	if (outerPlan->chgParam == NULL)
 		ExecReScan(outerPlan);
 }
 
 /* ----------------------------------------------------------------
- *		ExecEndBitmapHeapScan
+ * 		ExecEndBitmapHeapScan -- 结束位图堆扫描
  * ----------------------------------------------------------------
  */
 void
@@ -317,9 +302,8 @@ ExecEndBitmapHeapScan(BitmapHeapScanState *node)
 	TableScanDesc scanDesc;
 
 	/*
-	 * When ending a parallel worker, copy the statistics gathered by the
-	 * worker back into shared memory so that it can be picked up by the main
-	 * process to report in EXPLAIN ANALYZE.
+	 * 结束并行工作进程时，将该工作进程收集的统计信息拷贝回共享内存，
+	 * 以便主进程提取并在 EXPLAIN ANALYZE 中报告。
 	 */
 	if (node->sinstrument != NULL && IsParallelWorker())
 	{
@@ -329,16 +313,15 @@ ExecEndBitmapHeapScan(BitmapHeapScanState *node)
 		si = &node->sinstrument->sinstrument[ParallelWorkerNumber];
 
 		/*
-		 * Here we accumulate the stats rather than performing memcpy on
-		 * node->stats into si.  When a Gather/GatherMerge node finishes it
-		 * will perform planner shutdown on the workers.  On rescan it will
-		 * spin up new workers which will have a new BitmapHeapScanState and
-		 * zeroed stats.
+		 * 这里我们累加统计信息，而不是将 node->stats 通过 memcpy 覆盖到 si 中。
+		 * 当 Gather/GatherMerge 节点完成时，它会关闭工作进程上的规划器状态。
+		 * 在重新扫描时，它会启动新的工作进程，这些新进程会有全新的
+		 * BitmapHeapScanState 和清零的统计信息。
 		 */
 		si->exact_pages += node->stats.exact_pages;
 		si->lossy_pages += node->stats.lossy_pages;
 
-		/* collect I/O instrumentation for this process */
+		/* 收集本进程的 I/O 仪表监控信息 */
 		if (node->ss.ss_currentScanDesc &&
 			node->ss.ss_currentScanDesc->rs_instrument)
 		{
@@ -348,41 +331,40 @@ ExecEndBitmapHeapScan(BitmapHeapScanState *node)
 	}
 
 	/*
-	 * extract information from the node
+	 * 从节点提取信息
 	 */
 	scanDesc = node->ss.ss_currentScanDesc;
 
 	/*
-	 * close down subplans
+	 * 关闭子计划
 	 */
 	ExecEndNode(outerPlanState(node));
 
 	if (scanDesc)
 	{
 		/*
-		 * End iteration on iterators saved in scan descriptor if they have
-		 * not already been cleaned up.
+		 * 如果保存在扫描描述符中的迭代器尚未被清理，则结束对它们的遍历。
 		 */
 		if (!tbm_exhausted(&scanDesc->st.rs_tbmiterator))
 			tbm_end_iterate(&scanDesc->st.rs_tbmiterator);
 
 		/*
-		 * close table scan
+		 * 关闭表扫描
 		 */
 		table_endscan(scanDesc);
 	}
 
 	/*
-	 * release bitmaps and buffers if any
+	 * 释放位图和缓冲区（如果有）
 	 */
 	if (node->tbm)
 		tbm_free(node->tbm);
 }
 
 /* ----------------------------------------------------------------
- *		ExecInitBitmapHeapScan
+ * 		ExecInitBitmapHeapScan
  *
- *		Initializes the scan's state information.
+ * 		初始化扫描的状态信息。
  * ----------------------------------------------------------------
  */
 BitmapHeapScanState *
@@ -391,17 +373,16 @@ ExecInitBitmapHeapScan(BitmapHeapScan *node, EState *estate, int eflags)
 	BitmapHeapScanState *scanstate;
 	Relation	currentRelation;
 
-	/* check for unsupported flags */
+	/* 检查不支持的标志 */
 	Assert(!(eflags & (EXEC_FLAG_BACKWARD | EXEC_FLAG_MARK)));
 
 	/*
-	 * Assert caller didn't ask for an unsafe snapshot --- see comments at
-	 * head of file.
+	 * 断言调用方没有请求不安全的快照 --- 参见文件头部的注释。
 	 */
 	Assert(IsMVCCSnapshot(estate->es_snapshot));
 
 	/*
-	 * create state structure
+	 * 创建状态结构体
 	 */
 	scanstate = makeNode(BitmapHeapScanState);
 	scanstate->ss.ps.plan = (Plan *) node;
@@ -410,7 +391,7 @@ ExecInitBitmapHeapScan(BitmapHeapScan *node, EState *estate, int eflags)
 
 	scanstate->tbm = NULL;
 
-	/* Zero the statistics counters */
+	/* 将统计计数器清零 */
 	memset(&scanstate->stats, 0, sizeof(BitmapHeapScanInstrumentation));
 
 	scanstate->initialized = false;
@@ -418,24 +399,24 @@ ExecInitBitmapHeapScan(BitmapHeapScan *node, EState *estate, int eflags)
 	scanstate->recheck = true;
 
 	/*
-	 * Miscellaneous initialization
+	 * 杂项初始化
 	 *
-	 * create expression context for node
+	 * 为节点创建表达式上下文
 	 */
 	ExecAssignExprContext(estate, &scanstate->ss.ps);
 
 	/*
-	 * open the scan relation
+	 * 打开要扫描的关系
 	 */
 	currentRelation = ExecOpenScanRelation(estate, node->scan.scanrelid, eflags);
 
 	/*
-	 * initialize child nodes
+	 * 初始化子节点
 	 */
 	outerPlanState(scanstate) = ExecInitNode(outerPlan(node), estate, eflags);
 
 	/*
-	 * get the scan type from the relation descriptor.
+	 * 从关系描述符获取扫描元组类型。
 	 */
 	ExecInitScanTupleSlot(estate, &scanstate->ss,
 						  RelationGetDescr(currentRelation),
@@ -443,13 +424,13 @@ ExecInitBitmapHeapScan(BitmapHeapScan *node, EState *estate, int eflags)
 						  TTS_FLAG_OBEYS_NOT_NULL_CONSTRAINTS);
 
 	/*
-	 * Initialize result type and projection.
+	 * 初始化结果类型和投影。
 	 */
 	ExecInitResultTypeTL(&scanstate->ss.ps);
 	ExecAssignScanProjectionInfo(&scanstate->ss);
 
 	/*
-	 * initialize child expressions
+	 * 初始化子表达式
 	 */
 	scanstate->ss.ps.qual =
 		ExecInitQual(node->scan.plan.qual, (PlanState *) scanstate);
@@ -459,18 +440,17 @@ ExecInitBitmapHeapScan(BitmapHeapScan *node, EState *estate, int eflags)
 	scanstate->ss.ss_currentRelation = currentRelation;
 
 	/*
-	 * all done.
+	 * 全部完成。
 	 */
 	return scanstate;
 }
 
 /*----------------
- *		BitmapShouldInitializeSharedState
+ * 		BitmapShouldInitializeSharedState
  *
- *		The first process to come here and see the state to the BM_INITIAL
- *		will become the leader for the parallel bitmap scan and will be
- *		responsible for populating the TIDBitmap.  The other processes will
- *		be blocked by the condition variable until the leader wakes them up.
+ * 		第一个来到这里并看到状态为 BM_INITIAL 的进程将成为并行位图扫描的
+ * 		领导进程，并负责填充 TIDBitmap。其他进程将被条件变量阻塞，
+ * 		直到领导进程唤醒它们。
  * ---------------
  */
 static bool
@@ -486,11 +466,11 @@ BitmapShouldInitializeSharedState(ParallelBitmapHeapState *pstate)
 			pstate->state = BM_INPROGRESS;
 		SpinLockRelease(&pstate->mutex);
 
-		/* Exit if bitmap is done, or if we're the leader. */
+		/* 如果位图已完成，或者我们就是领导进程，则退出。 */
 		if (state != BM_INPROGRESS)
 			break;
 
-		/* Wait for the leader to wake us up. */
+		/* 等待领导进程唤醒我们。 */
 		ConditionVariableSleep(&pstate->cv, WAIT_EVENT_PARALLEL_BITMAP_SCAN);
 	}
 
@@ -500,10 +480,9 @@ BitmapShouldInitializeSharedState(ParallelBitmapHeapState *pstate)
 }
 
 /* ----------------------------------------------------------------
- *		ExecBitmapHeapEstimate
+ * 		ExecBitmapHeapEstimate
  *
- *		Compute the amount of space we'll need in the parallel
- *		query DSM, and inform pcxt->estimator about our needs.
+ * 		计算我们在并行查询 DSM 中所需的空间大小，并将需求通知 pcxt->estimator。
  * ----------------------------------------------------------------
  */
 void
@@ -516,9 +495,9 @@ ExecBitmapHeapEstimate(BitmapHeapScanState *node,
 }
 
 /* ----------------------------------------------------------------
- *		ExecBitmapHeapInitializeDSM
+ * 		ExecBitmapHeapInitializeDSM
  *
- *		Set up a parallel bitmap heap scan descriptor.
+ * 		设置并行位图堆扫描描述符。
  * ----------------------------------------------------------------
  */
 void
@@ -528,7 +507,7 @@ ExecBitmapHeapInitializeDSM(BitmapHeapScanState *node,
 	ParallelBitmapHeapState *pstate;
 	dsa_area   *dsa = node->ss.ps.state->es_query_dsa;
 
-	/* If there's no DSA, there are no workers; initialize nothing. */
+	/* 如果没有 DSA，就没有工作进程；不初始化任何内容。 */
 	if (dsa == NULL)
 		return;
 
@@ -538,7 +517,7 @@ ExecBitmapHeapInitializeDSM(BitmapHeapScanState *node,
 
 	pstate->tbmiterator = 0;
 
-	/* Initialize the mutex */
+	/* 初始化互斥锁 */
 	SpinLockInit(&pstate->mutex);
 	pstate->state = BM_INITIAL;
 
@@ -549,9 +528,9 @@ ExecBitmapHeapInitializeDSM(BitmapHeapScanState *node,
 }
 
 /* ----------------------------------------------------------------
- *		ExecBitmapHeapReInitializeDSM
+ * 		ExecBitmapHeapReInitializeDSM
  *
- *		Reset shared state before beginning a fresh scan.
+ * 		在开始新一轮扫描之前重置共享状态。
  * ----------------------------------------------------------------
  */
 void
@@ -561,7 +540,7 @@ ExecBitmapHeapReInitializeDSM(BitmapHeapScanState *node,
 	ParallelBitmapHeapState *pstate = node->pstate;
 	dsa_area   *dsa = node->ss.ps.state->es_query_dsa;
 
-	/* If there's no DSA, there are no workers; do nothing. */
+	/* 如果没有 DSA，就没有工作进程；什么也不做。 */
 	if (dsa == NULL)
 		return;
 
@@ -574,9 +553,9 @@ ExecBitmapHeapReInitializeDSM(BitmapHeapScanState *node,
 }
 
 /* ----------------------------------------------------------------
- *		ExecBitmapHeapInitializeWorker
+ * 		ExecBitmapHeapInitializeWorker
  *
- *		Copy relevant information from TOC into planstate.
+ * 		将相关信息从 TOC 拷贝到 planstate。
  * ----------------------------------------------------------------
  */
 void
@@ -590,8 +569,7 @@ ExecBitmapHeapInitializeWorker(BitmapHeapScanState *node,
 }
 
 /*
- * Compute the amount of space we'll need for the shared instrumentation and
- * inform pcxt->estimator.
+ * 计算共享仪表监控信息所需的空间大小，并通知 pcxt->estimator。
  */
 void
 ExecBitmapHeapInstrumentEstimate(BitmapHeapScanState *node,
@@ -609,7 +587,7 @@ ExecBitmapHeapInstrumentEstimate(BitmapHeapScanState *node,
 }
 
 /*
- * Set up parallel bitmap heap scan instrumentation.
+ * 设置并行位图堆扫描的仪表监控信息。
  */
 void
 ExecBitmapHeapInstrumentInitDSM(BitmapHeapScanState *node,
@@ -625,7 +603,7 @@ ExecBitmapHeapInstrumentInitDSM(BitmapHeapScanState *node,
 	node->sinstrument =
 		(SharedBitmapHeapInstrumentation *) shm_toc_allocate(pcxt->toc, size);
 
-	/* Each per-worker area must start out as zeroes */
+	/* 每个工作进程的区域必须从全零开始 */
 	memset(node->sinstrument, 0, size);
 	node->sinstrument->num_workers = pcxt->nworkers;
 	shm_toc_insert(pcxt->toc,
@@ -635,7 +613,7 @@ ExecBitmapHeapInstrumentInitDSM(BitmapHeapScanState *node,
 }
 
 /*
- * Look up and save the location of the shared instrumentation.
+ * 查找并保存共享仪表监控信息的位置。
  */
 void
 ExecBitmapHeapInstrumentInitWorker(BitmapHeapScanState *node,
@@ -652,9 +630,9 @@ ExecBitmapHeapInstrumentInitWorker(BitmapHeapScanState *node,
 }
 
 /* ----------------------------------------------------------------
- *		ExecBitmapHeapRetrieveInstrumentation
+ * 		ExecBitmapHeapRetrieveInstrumentation
  *
- *		Transfer bitmap heap scan statistics from DSM to private memory.
+ * 		将位图堆扫描统计信息从 DSM 传输到私有内存。
  * ----------------------------------------------------------------
  */
 void

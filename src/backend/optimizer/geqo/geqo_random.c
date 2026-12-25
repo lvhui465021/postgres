@@ -1,7 +1,7 @@
 /*------------------------------------------------------------------------
  *
  * geqo_random.c
- *	   random number generator
+ * 	   随机数生成器
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -37,8 +37,8 @@ geqo_randint(PlannerInfo *root, int upper, int lower)
 	GeqoPrivateData *private = GetGeqoPrivateData(root);
 
 	/*
-	 * In current usage, "lower" is never negative so we can just use
-	 * pg_prng_uint64_range directly.
+	 * 在当前用法中，"lower" 绝不会为负数，因此可以直接使用
+	 * pg_prng_uint64_range。
 	 */
 	return (int) pg_prng_uint64_range(&private->random_state, lower, upper);
 }

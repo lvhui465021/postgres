@@ -1,10 +1,9 @@
 /*-------------------------------------------------------------------------
  *
  * pathkeys.c
- *	  Utilities for matching and building path keys
+ * 	  用于匹配和构建路径键（PathKey）的工具函数
  *
- * See src/backend/optimizer/README for a great deal of information about
- * the nature and use of path keys.
+ * 关于路径键的性质和用途，参见 src/backend/optimizer/README 中的大量说明。
  *
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
@@ -28,7 +27,7 @@
 #include "rewrite/rewriteManip.h"
 #include "utils/lsyscache.h"
 
-/* Consider reordering of GROUP BY keys? */
+/* 是否考虑对 GROUP BY 键重新排序？ */
 bool		enable_group_by_reordering = true;
 
 static bool pathkey_is_redundant(PathKey *new_pathkey, List *pathkeys);
@@ -40,17 +39,15 @@ static bool right_merge_direction(PlannerInfo *root, PathKey *pathkey);
 
 
 /****************************************************************************
- *		PATHKEY CONSTRUCTION AND REDUNDANCY TESTING
+ * 		路径键构建与冗余检测
  ****************************************************************************/
 
 /*
  * make_canonical_pathkey
- *	  Given the parameters for a PathKey, find any pre-existing matching
- *	  pathkey in the query's list of "canonical" pathkeys.  Make a new
- *	  entry if there's not one already.
+ * 	  根据给定 PathKey 参数，在查询的"规范"（canonical）路径键列表中查找任何
+ * 	  预先存在的匹配路径键。如果尚不存在，则创建一个新项。
  *
- * Note that this function must not be used until after we have completed
- * merging EquivalenceClasses.
+ * 注意：在完成 EquivalenceClass 合并之前，不得调用此函数。
  */
 PathKey *
 make_canonical_pathkey(PlannerInfo *root,
@@ -61,11 +58,11 @@ make_canonical_pathkey(PlannerInfo *root,
 	ListCell   *lc;
 	MemoryContext oldcontext;
 
-	/* Can't make canonical pathkeys if the set of ECs might still change */
+	/* 如果等价类（EC）集合仍可能变化，则无法生成规范路径键 */
 	if (!root->ec_merging_done)
 		elog(ERROR, "too soon to build canonical pathkeys");
 
-	/* The passed eclass might be non-canonical, so chase up to the top */
+	/* 传入的 eclass 可能不是规范的，因此沿着合并链向上找到顶层 */
 	while (eclass->ec_merged)
 		eclass = eclass->ec_merged;
 
@@ -80,8 +77,8 @@ make_canonical_pathkey(PlannerInfo *root,
 	}
 
 	/*
-	 * Be sure canonical pathkeys are allocated in the main planning context.
-	 * Not an issue in normal planning, but it is for GEQO.
+	 * 确保规范路径键在主规划上下文中分配。
+	 * 在常规规划中这不是问题，但在 GEQO 中则是必需的。
 	 */
 	oldcontext = MemoryContextSwitchTo(root->planner_cxt);
 
@@ -100,8 +97,8 @@ make_canonical_pathkey(PlannerInfo *root,
 
 /*
  * append_pathkeys
- *		Append all non-redundant PathKeys in 'source' onto 'target' and
- *		returns the updated 'target' list.
+ * 		将 "source" 中所有非冗余的 PathKey 追加到 "target" 末尾，
+ * 		并返回更新后的 "target" 列表。
  */
 List *
 append_pathkeys(List *target, List *source)
@@ -122,38 +119,33 @@ append_pathkeys(List *target, List *source)
 
 /*
  * pathkey_is_redundant
- *	   Is a pathkey redundant with one already in the given list?
+ * 	   判断某个路径键相对于给定列表中已有的路径键是否冗余？
  *
- * We detect two cases:
+ * 我们检测两种情形：
  *
- * 1. If the new pathkey's equivalence class contains a constant, and isn't
- * below an outer join, then we can disregard it as a sort key.  An example:
- *			SELECT ... WHERE x = 42 ORDER BY x, y;
- * We may as well just sort by y.  Note that because of opfamily matching,
- * this is semantically correct: we know that the equality constraint is one
- * that actually binds the variable to a single value in the terms of any
- * ordering operator that might go with the eclass.  This rule not only lets
- * us simplify (or even skip) explicit sorts, but also allows matching index
- * sort orders to a query when there are don't-care index columns.
+ * 1. 如果新路径键的等价类包含常量，并且不位于外连接之下，那么可以忽略它，
+ * 不作为排序键。示例：
+ * 			SELECT ... WHERE x = 42 ORDER BY x, y;
+ * 我们不妨直接按 y 排序。注意，由于操作符族匹配，这在语义上是正确的：
+ * 我们知道该等值约束确实会在可能与该等价类配合的任何排序操作符的意义下，
+ * 将变量绑定到单一值。这一规则不仅允许我们简化（甚至跳过）显式排序，
+ * 而且还能在存在无关紧要的索引列时，将索引排序顺序匹配到查询上。
  *
- * 2. If the new pathkey's equivalence class is the same as that of any
- * existing member of the pathkey list, then it is redundant.  Some examples:
- *			SELECT ... ORDER BY x, x;
- *			SELECT ... ORDER BY x, x DESC;
- *			SELECT ... WHERE x = y ORDER BY x, y;
- * In all these cases the second sort key cannot distinguish values that are
- * considered equal by the first, and so there's no point in using it.
- * Note in particular that we need not compare opfamily (all the opfamilies
- * of the EC have the same notion of equality) nor sort direction.
+ * 2. 如果新路径键的等价类与路径键列表中任何现有成员的等价类相同，
+ * 那么它是冗余的。示例：
+ * 			SELECT ... ORDER BY x, x;
+ * 			SELECT ... ORDER BY x, x DESC;
+ * 			SELECT ... WHERE x = y ORDER BY x, y;
+ * 在所有这些情形中，第二个排序键都无法区分被第一个排序键视为相等的值，
+ * 因此没有必要使用它。特别注意，我们不需要比较操作符族（该等价类的所有
+ * 操作符族对相等具有相同概念），也不需要比较排序方向。
  *
- * Both the given pathkey and the list members must be canonical for this
- * to work properly, but that's okay since we no longer ever construct any
- * non-canonical pathkeys.  (Note: the notion of a pathkey *list* being
- * canonical includes the additional requirement of no redundant entries,
- * which is exactly what we are checking for here.)
+ * 给定的路径键和列表成员都必须是规范的，此机制才能正常工作，但这没关系，
+ * 因为我们不再构建任何非规范路径键。（注意：路径键*列表*为规范的概念
+ * 还包含"没有冗余项"这一额外要求，这正是我们在此处检查的内容。）
  *
- * Because the equivclass.c machinery forms only one copy of any EC per query,
- * pointer comparison is enough to decide whether canonical ECs are the same.
+ * 因为 equivclass.c 机制对每个查询中的任意等价类只形成一份副本，
+ * 所以指针比较就足以判断两个规范等价类是否相同。
  */
 static bool
 pathkey_is_redundant(PathKey *new_pathkey, List *pathkeys)
@@ -161,11 +153,11 @@ pathkey_is_redundant(PathKey *new_pathkey, List *pathkeys)
 	EquivalenceClass *new_ec = new_pathkey->pk_eclass;
 	ListCell   *lc;
 
-	/* Check for EC containing a constant --- unconditionally redundant */
+	/* 检查等价类（EC）是否包含常量 --- 若是则无条件冗余 */
 	if (EC_MUST_BE_REDUNDANT(new_ec))
 		return true;
 
-	/* If same EC already used in list, then redundant */
+	/* 如果列表中已使用相同的等价类（EC），则冗余 */
 	foreach(lc, pathkeys)
 	{
 		PathKey    *old_pathkey = (PathKey *) lfirst(lc);
@@ -179,20 +171,18 @@ pathkey_is_redundant(PathKey *new_pathkey, List *pathkeys)
 
 /*
  * make_pathkey_from_sortinfo
- *	  Given an expression and sort-order information, create a PathKey.
- *	  The result is always a "canonical" PathKey, but it might be redundant.
+ * 	  根据给定表达式与排序顺序信息创建一个 PathKey。
+ * 	  结果始终是一个"规范"PathKey，但可能是冗余的。
  *
- * If the PathKey is being generated from a SortGroupClause, sortref should be
- * the SortGroupClause's SortGroupRef; otherwise zero.
+ * 如果该 PathKey 是由 SortGroupClause 生成的，sortref 应为该 SortGroupClause
+ * 的 SortGroupRef；否则为零。
  *
- * If rel is not NULL, it identifies a specific relation we're considering
- * a path for, and indicates that child EC members for that relation can be
- * considered.  Otherwise child members are ignored.  (See the comments for
- * get_eclass_for_sort_expr.)
+ * 如果 rel 不为 NULL，它标识我们正在为其考虑路径的特定关系，并表示可以考虑
+ * 该关系的子等价类成员。否则忽略子成员。（参见 get_eclass_for_sort_expr
+ * 的注释。）
  *
- * create_it is true if we should create any missing EquivalenceClass
- * needed to represent the sort key.  If it's false, we return NULL if the
- * sort key isn't already present in any EquivalenceClass.
+ * 如果为表示排序键需要创建缺失的 EquivalenceClass，则 create_it 为 true。
+ * 如果为 false，则在排序键尚不存在于任何 EquivalenceClass 时返回 NULL。
  */
 static PathKey *
 make_pathkey_from_sortinfo(PlannerInfo *root,
@@ -214,43 +204,41 @@ make_pathkey_from_sortinfo(PlannerInfo *root,
 	cmptype = reverse_sort ? COMPARE_GT : COMPARE_LT;
 
 	/*
-	 * EquivalenceClasses need to contain opfamily lists based on the family
-	 * membership of mergejoinable equality operators, which could belong to
-	 * more than one opfamily.  So we have to look up the opfamily's equality
-	 * operator and get its membership.
+	 * EquivalenceClass 需要包含基于可归并连接（mergejoinable）等值操作符的
+	 * 操作符族成员资格的操作符族列表，而这些操作符可能属于不止一个操作符族。
+	 * 因此我们必须查找该操作符族的等值操作符并获取其成员资格。
 	 */
 	equality_op = get_opfamily_member_for_cmptype(opfamily,
 												  opcintype,
 												  opcintype,
 												  COMPARE_EQ);
-	if (!OidIsValid(equality_op))	/* shouldn't happen */
+	if (!OidIsValid(equality_op))	/* 不应发生 */
 		elog(ERROR, "missing operator %d(%u,%u) in opfamily %u",
 			 COMPARE_EQ, opcintype, opcintype, opfamily);
 	opfamilies = get_mergejoin_opfamilies(equality_op);
-	if (!opfamilies)			/* certainly should find some */
+	if (!opfamilies)			/* 必然应该能找到一些 */
 		elog(ERROR, "could not find opfamilies for equality operator %u",
 			 equality_op);
 
-	/* Now find or (optionally) create a matching EquivalenceClass */
+	/* 现在查找或（可选地）创建匹配的 EquivalenceClass */
 	eclass = get_eclass_for_sort_expr(root, expr,
 									  opfamilies, opcintype, collation,
 									  sortref, rel, create_it);
 
-	/* Fail if no EC and !create_it */
+	/* 如果无等价类且 !create_it，则失败返回 */
 	if (!eclass)
 		return NULL;
 
-	/* And finally we can find or create a PathKey node */
+	/* 最后，我们可以查找或创建一个 PathKey 节点 */
 	return make_canonical_pathkey(root, eclass, opfamily,
 								  cmptype, nulls_first);
 }
 
 /*
  * make_pathkey_from_sortop
- *	  Like make_pathkey_from_sortinfo, but work from a sort operator.
+ * 	  类似于 make_pathkey_from_sortinfo，但基于排序操作符进行工作。
  *
- * This should eventually go away, but we need to restructure SortGroupClause
- * first.
+ * 此函数最终应该移除，不过我们需要先重构 SortGroupClause。
  */
 static PathKey *
 make_pathkey_from_sortop(PlannerInfo *root,
@@ -266,13 +254,13 @@ make_pathkey_from_sortop(PlannerInfo *root,
 				collation;
 	CompareType cmptype;
 
-	/* Find the operator in pg_amop --- failure shouldn't happen */
+	/* 在 pg_amop 中查找操作符 --- 不应失败 */
 	if (!get_ordering_op_properties(ordering_op,
 									&opfamily, &opcintype, &cmptype))
 		elog(ERROR, "operator %u is not a valid ordering operator",
 			 ordering_op);
 
-	/* Because SortGroupClause doesn't carry collation, consult the expr */
+	/* 由于 SortGroupClause 不携带排序规则，因此查询 expr */
 	collation = exprCollation((Node *) expr);
 
 	return make_pathkey_from_sortinfo(root,
@@ -289,16 +277,15 @@ make_pathkey_from_sortop(PlannerInfo *root,
 
 
 /****************************************************************************
- *		PATHKEY COMPARISONS
+ * 		路径键比较
  ****************************************************************************/
 
 /*
  * compare_pathkeys
- *	  Compare two pathkeys to see if they are equivalent, and if not whether
- *	  one is "better" than the other.
+ * 	  比较两个路径键列表以查看它们是否等价，如果不等价则判断
+ * 	  其中一个是否"优于"另一个。
  *
- *	  We assume the pathkeys are canonical, and so they can be checked for
- *	  equality by simple pointer comparison.
+ * 	  我们假设路径键是规范的，因此可以通过简单的指针比较来检查是否相等。
  */
 PathKeysComparison
 compare_pathkeys(List *keys1, List *keys2)
@@ -307,9 +294,8 @@ compare_pathkeys(List *keys1, List *keys2)
 			   *key2;
 
 	/*
-	 * Fall out quickly if we are passed two identical lists.  This mostly
-	 * catches the case where both are NIL, but that's common enough to
-	 * warrant the test.
+	 * 如果传入的是两个完全相同的列表，则快速退出。这主要捕获两者均为 NIL
+	 * 的情形，但该情形足够常见，值得做此检查。
 	 */
 	if (keys1 == keys2)
 		return PATHKEYS_EQUAL;
@@ -320,24 +306,24 @@ compare_pathkeys(List *keys1, List *keys2)
 		PathKey    *pathkey2 = (PathKey *) lfirst(key2);
 
 		if (pathkey1 != pathkey2)
-			return PATHKEYS_DIFFERENT;	/* no need to keep looking */
+			return PATHKEYS_DIFFERENT;	/* 无需继续查找 */
 	}
 
 	/*
-	 * If we reached the end of only one list, the other is longer and
-	 * therefore not a subset.
+	 * 如果我们只到达了其中一个列表的末尾，那么另一个列表更长，
+	 * 因此不是子集。
 	 */
 	if (key1 != NULL)
-		return PATHKEYS_BETTER1;	/* key1 is longer */
+		return PATHKEYS_BETTER1;	/* keys1 更长 */
 	if (key2 != NULL)
-		return PATHKEYS_BETTER2;	/* key2 is longer */
+		return PATHKEYS_BETTER2;	/* keys2 更长 */
 	return PATHKEYS_EQUAL;
 }
 
 /*
  * pathkeys_contained_in
- *	  Common special case of compare_pathkeys: we just want to know
- *	  if keys2 are at least as well sorted as keys1.
+ * 	  compare_pathkeys 的常见特例：我们只想知道 keys2 是否
+ * 	  至少与 keys1 一样有序。
  */
 bool
 pathkeys_contained_in(List *keys1, List *keys2)
@@ -355,16 +341,15 @@ pathkeys_contained_in(List *keys1, List *keys2)
 
 /*
  * group_keys_reorder_by_pathkeys
- *		Reorder GROUP BY pathkeys and clauses to match the input pathkeys.
+ * 		重新排序 GROUP BY 路径键与子句，以匹配输入路径键。
  *
- * 'pathkeys' is an input list of pathkeys
- * '*group_pathkeys' and '*group_clauses' are pathkeys and clauses lists to
- *		reorder.  The pointers are redirected to new lists, original lists
- *		stay untouched.
- * 'num_groupby_pathkeys' is the number of first '*group_pathkeys' items to
- *		search matching pathkeys.
+ * "pathkeys" 是输入路径键列表
+ * "*group_pathkeys" 和 "*group_clauses" 是需要重排的路径键和子句列表。
+ * 		指针会重定向到新列表，原列表保持不变。
+ * "num_groupby_pathkeys" 是要在 "*group_pathkeys" 前多少项中查找
+ * 		匹配路径键的数量。
  *
- * Returns the number of GROUP BY keys with a matching pathkey.
+ * 返回具有匹配路径键的 GROUP BY 键数量。
  */
 static int
 group_keys_reorder_by_pathkeys(List *pathkeys, List **group_pathkeys,
@@ -381,24 +366,21 @@ group_keys_reorder_by_pathkeys(List *pathkeys, List **group_pathkeys,
 		return 0;
 
 	/*
-	 * We're going to search within just the first num_groupby_pathkeys of
-	 * *group_pathkeys.  The thing is that root->group_pathkeys is passed as
-	 * *group_pathkeys containing grouping pathkeys altogether with aggregate
-	 * pathkeys.  If we process aggregate pathkeys we could get an invalid
-	 * result of get_sortgroupref_clause_noerr(), because their
-	 * pathkey->pk_eclass->ec_sortref doesn't reference query targetlist.  So,
-	 * we allocate a separate list of pathkeys for lookups.
+	 * 我们将只在 *group_pathkeys 的前 num_groupby_pathkeys 项内搜索。
+	 * 原因是作为 *group_pathkeys 传入的 root->group_pathkeys 同时包含了
+	 * 分组路径键和聚合路径键。如果处理聚合路径键，调用
+	 * get_sortgroupref_clause_noerr() 可能会得到无效结果，因为它们的
+	 * pathkey->pk_eclass->ec_sortref 并不引用查询的目标列表。
+	 * 因此，我们为查找操作单独分配一个路径键列表。
 	 */
 	grouping_pathkeys = list_copy_head(*group_pathkeys, num_groupby_pathkeys);
 
 	/*
-	 * Walk the pathkeys (determining ordering of the input path) and see if
-	 * there's a matching GROUP BY key. If we find one, we append it to the
-	 * list, and do the same for the clauses.
+	 * 遍历 pathkeys（它决定了输入路径的顺序），查看是否存在匹配的 GROUP BY 键。
+	 * 如果找到一个，就将其追加到列表中，并对子句执行同样操作。
 	 *
-	 * Once we find the first pathkey without a matching GROUP BY key, the
-	 * rest of the pathkeys are useless and can't be used to evaluate the
-	 * grouping, so we abort the loop and ignore the remaining pathkeys.
+	 * 一旦遇到第一个没有匹配 GROUP BY 键的路径键，其余路径键就都无用，
+	 * 无法用于执行分组，因此我们中止循环并忽略剩余路径键。
 	 */
 	foreach(lc, pathkeys)
 	{
@@ -406,9 +388,9 @@ group_keys_reorder_by_pathkeys(List *pathkeys, List **group_pathkeys,
 		SortGroupClause *sgc;
 
 		/*
-		 * Pathkeys are built in a way that allows simply comparing pointers.
-		 * Give up if we can't find the matching pointer.  Also give up if
-		 * there is no sortclause reference for some reason.
+		 * 路径键的构建方式允许直接通过指针比较进行匹配。
+		 * 如果找不到匹配的指针，则放弃。如果出于某种原因不存在排序子句引用，
+		 * 也同样放弃。
 		 */
 		if (foreach_current_index(lc) >= num_groupby_pathkeys ||
 			!list_member_ptr(grouping_pathkeys, pathkey) ||
@@ -416,19 +398,17 @@ group_keys_reorder_by_pathkeys(List *pathkeys, List **group_pathkeys,
 			break;
 
 		/*
-		 * Since 1349d27 pathkey coming from underlying node can be in the
-		 * root->group_pathkeys but not in the processed_groupClause. So, we
-		 * should be careful here.
+		 * 自提交 1349d27 起，来自底层节点的路径键可能存在于 root->group_pathkeys
+		 * 中，但不在 processed_groupClause 中。因此此处必须小心处理。
 		 */
 		sgc = get_sortgroupref_clause_noerr(pathkey->pk_eclass->ec_sortref,
 											*group_clauses);
 		if (!sgc)
-			/* The grouping clause does not cover this pathkey */
+			/* 分组子句不覆盖此路径键 */
 			break;
 
 		/*
-		 * Sort group clause should have an ordering operator as long as there
-		 * is an associated pathkey.
+		 * 只要存在关联的路径键，排序分组子句就应具有排序操作符。
 		 */
 		Assert(OidIsValid(sgc->sortop));
 
@@ -436,10 +416,10 @@ group_keys_reorder_by_pathkeys(List *pathkeys, List **group_pathkeys,
 		new_group_clauses = lappend(new_group_clauses, sgc);
 	}
 
-	/* remember the number of pathkeys with a matching GROUP BY key */
+	/* 记录具有匹配 GROUP BY 键的路径键数量 */
 	n = list_length(new_group_pathkeys);
 
-	/* append the remaining group pathkeys (will be treated as not sorted) */
+	/* 追加剩余的分组路径键（将被视为未排序） */
 	*group_pathkeys = list_concat_unique_ptr(new_group_pathkeys,
 											 *group_pathkeys);
 	*group_clauses = list_concat_unique_ptr(new_group_clauses,
@@ -451,17 +431,16 @@ group_keys_reorder_by_pathkeys(List *pathkeys, List **group_pathkeys,
 
 /*
  * get_useful_group_keys_orderings
- *		Determine which orderings of GROUP BY keys are potentially interesting.
+ * 		确定 GROUP BY 键的哪些排序顺序可能值得关注。
  *
- * Returns a list of GroupByOrdering items, each representing an interesting
- * ordering of GROUP BY keys.  Each item stores pathkeys and clauses in the
- * matching order.
+ * 返回一个 GroupByOrdering 项的列表，每一项表示 GROUP BY 键的一种
+ * 值得关注的顺序。每一项按匹配顺序保存路径键和子句。
  *
- * The function considers (and keeps) following GROUP BY orderings:
+ * 函数考虑（并保留）以下 GROUP BY 排序顺序：
  *
- * - GROUP BY keys as ordered by preprocess_groupclause() to match target
- *   ORDER BY clause (as much as possible),
- * - GROUP BY keys reordered to match 'path' ordering (as much as possible).
+ * - 由 preprocess_groupclause() 排好序的 GROUP BY 键，以尽可能匹配目标
+ *   ORDER BY 子句；
+ * - 重新排序后的 GROUP BY 键，以尽可能匹配 "path" 的排序顺序。
  */
 List *
 get_useful_group_keys_orderings(PlannerInfo *root, Path *path)
@@ -473,30 +452,28 @@ get_useful_group_keys_orderings(PlannerInfo *root, Path *path)
 	List	   *pathkeys = root->group_pathkeys;
 	List	   *clauses = root->processed_groupClause;
 
-	/* always return at least the original pathkeys/clauses */
+	/* 始终至少返回原始的路径键/子句 */
 	info = makeNode(GroupByOrdering);
 	info->pathkeys = pathkeys;
 	info->clauses = clauses;
 	infos = lappend(infos, info);
 
 	/*
-	 * Should we try generating alternative orderings of the group keys? If
-	 * not, we produce only the order specified in the query, i.e. the
-	 * optimization is effectively disabled.
+	 * 是否应尝试为分组键生成替代排序顺序？如果不尝试，则只产生查询中
+	 * 指定的顺序，即该优化实际上被禁用。
 	 */
 	if (!enable_group_by_reordering)
 		return infos;
 
 	/*
-	 * Grouping sets have own and more complex logic to decide the ordering.
+	 * 分组集（grouping sets）有其自身且更复杂的逻辑来决定排序顺序。
 	 */
 	if (parse->groupingSets)
 		return infos;
 
 	/*
-	 * If the path is sorted in some way, try reordering the group keys to
-	 * match the path as much of the ordering as possible.  Then thanks to
-	 * incremental sort we would get this sort as cheap as possible.
+	 * 如果路径以某种方式排了序，则尝试重新排列分组键，以尽可能多地匹配
+	 * 该路径的顺序。这样借助增量排序，就能以尽可能低的代价获得此排序。
 	 */
 	if (path->pathkeys &&
 		!pathkeys_contained_in(path->pathkeys, root->group_pathkeys))
@@ -523,7 +500,7 @@ get_useful_group_keys_orderings(PlannerInfo *root, Path *path)
 		GroupByOrdering *pinfo = linitial_node(GroupByOrdering, infos);
 		ListCell   *lc;
 
-		/* Test consistency of info structures */
+		/* 测试各 info 结构体的一致性 */
 		for_each_from(lc, infos, 1)
 		{
 			ListCell   *lc1,
@@ -551,8 +528,8 @@ get_useful_group_keys_orderings(PlannerInfo *root, Path *path)
 
 /*
  * pathkeys_count_contained_in
- *    Same as pathkeys_contained_in, but also sets length of longest
- *    common prefix of keys1 and keys2.
+ *    与 pathkeys_contained_in 相同，但还会设置 keys1 与 keys2 最长
+ *    公共前缀的长度。
  */
 bool
 pathkeys_count_contained_in(List *keys1, List *keys2, int *n_common)
@@ -562,8 +539,8 @@ pathkeys_count_contained_in(List *keys1, List *keys2, int *n_common)
 			   *key2;
 
 	/*
-	 * See if we can avoiding looping through both lists. This optimization
-	 * gains us several percent in planning time in a worst-case test.
+	 * 看是否可以避免遍历两个列表。在最坏情况测试中，该优化可为规划时间
+	 * 节省数个百分点。
 	 */
 	if (keys1 == keys2)
 	{
@@ -582,8 +559,7 @@ pathkeys_count_contained_in(List *keys1, List *keys2, int *n_common)
 	}
 
 	/*
-	 * If both lists are non-empty, iterate through both to find out how many
-	 * items are shared.
+	 * 如果两个列表均非空，则同时遍历两者以找出共有多少个元素。
 	 */
 	forboth(key1, keys1, key2, keys2)
 	{
@@ -598,23 +574,22 @@ pathkeys_count_contained_in(List *keys1, List *keys2, int *n_common)
 		n++;
 	}
 
-	/* If we ended with a null value, then we've processed the whole list. */
+	/* 如果结束时为空值，则说明我们已处理完整个列表。 */
 	*n_common = n;
 	return (key1 == NULL);
 }
 
 /*
  * get_cheapest_path_for_pathkeys
- *	  Find the cheapest path (according to the specified criterion) that
- *	  satisfies the given pathkeys and parameterization, and is parallel-safe
- *	  if required.
- *	  Return NULL if no such path.
+ * 	  查找满足给定路径键与参数化条件，并且在需要时具备并行安全性的
+ * 	  代价最低路径（按指定准则）。
+ * 	  如果没有此类路径，则返回 NULL。
  *
- * 'paths' is a list of possible paths that all generate the same relation
- * 'pathkeys' represents a required ordering (in canonical form!)
- * 'required_outer' denotes allowable outer relations for parameterized paths
- * 'cost_criterion' is STARTUP_COST or TOTAL_COST
- * 'require_parallel_safe' causes us to consider only parallel-safe paths
+ * "paths" 是全部生成同一关系的候选路径列表
+ * "pathkeys" 表示要求的排序顺序（规范形式！）
+ * "required_outer" 表示参数化路径允许的外层关系
+ * "cost_criterion" 为 STARTUP_COST 或 TOTAL_COST
+ * "require_parallel_safe" 使我们仅考虑并行安全路径
  */
 Path *
 get_cheapest_path_for_pathkeys(List *paths, List *pathkeys,
@@ -629,13 +604,13 @@ get_cheapest_path_for_pathkeys(List *paths, List *pathkeys,
 	{
 		Path	   *path = (Path *) lfirst(l);
 
-		/* If required, reject paths that are not parallel-safe */
+		/* 如果需要，拒绝非并行安全的路径 */
 		if (require_parallel_safe && !path->parallel_safe)
 			continue;
 
 		/*
-		 * Since cost comparison is a lot cheaper than pathkey comparison, do
-		 * that first.  (XXX is that still true?)
+		 * 由于代价比较比路径键比较便宜得多，因此先做代价比较。
+		 * （XXX 这点现在还成立吗？）
 		 */
 		if (matched_path != NULL &&
 			compare_path_costs(matched_path, path, cost_criterion) <= 0)
@@ -650,17 +625,16 @@ get_cheapest_path_for_pathkeys(List *paths, List *pathkeys,
 
 /*
  * get_cheapest_fractional_path_for_pathkeys
- *	  Find the cheapest path (for retrieving a specified fraction of all
- *	  the tuples) that satisfies the given pathkeys and parameterization.
- *	  Return NULL if no such path.
+ * 	  查找满足给定路径键与参数化条件的（用于检索全部元组中指定比例的）
+ * 	  代价最低路径。
+ * 	  如果没有此类路径，则返回 NULL。
  *
- * See compare_fractional_path_costs() for the interpretation of the fraction
- * parameter.
+ * 关于 fraction 参数的含义，参见 compare_fractional_path_costs()。
  *
- * 'paths' is a list of possible paths that all generate the same relation
- * 'pathkeys' represents a required ordering (in canonical form!)
- * 'required_outer' denotes allowable outer relations for parameterized paths
- * 'fraction' is the fraction of the total tuples expected to be retrieved
+ * "paths" 是全部生成同一关系的候选路径列表
+ * "pathkeys" 表示要求的排序顺序（规范形式！）
+ * "required_outer" 表示参数化路径允许的外层关系
+ * "fraction" 是预期检索的总元组比例
  */
 Path *
 get_cheapest_fractional_path_for_pathkeys(List *paths,
@@ -676,8 +650,8 @@ get_cheapest_fractional_path_for_pathkeys(List *paths,
 		Path	   *path = (Path *) lfirst(l);
 
 		/*
-		 * Since cost comparison is a lot cheaper than pathkey comparison, do
-		 * that first.  (XXX is that still true?)
+		 * 由于代价比较比路径键比较便宜得多，因此先做代价比较。
+		 * （XXX 这点现在还成立吗？）
 		 */
 		if (matched_path != NULL &&
 			compare_fractional_path_costs(matched_path, path, fraction) <= 0)
@@ -693,7 +667,7 @@ get_cheapest_fractional_path_for_pathkeys(List *paths,
 
 /*
  * get_cheapest_parallel_safe_total_inner
- *	  Find the unparameterized parallel-safe path with the least total cost.
+ * 	  查找总代价最低的无参数化并行安全路径。
  */
 Path *
 get_cheapest_parallel_safe_total_inner(List *paths)
@@ -713,28 +687,23 @@ get_cheapest_parallel_safe_total_inner(List *paths)
 }
 
 /****************************************************************************
- *		NEW PATHKEY FORMATION
+ * 		新路径键构建
  ****************************************************************************/
 
 /*
  * build_index_pathkeys
- *	  Build a pathkeys list that describes the ordering induced by an index
- *	  scan using the given index.  (Note that an unordered index doesn't
- *	  induce any ordering, so we return NIL.)
+ * 	  构建描述使用给定索引进行索引扫描时所产生排序顺序的路径键列表。
+ * 	  （注意，无序索引不会产生任何排序顺序，因此返回 NIL。）
  *
- * If 'scandir' is BackwardScanDirection, build pathkeys representing a
- * backwards scan of the index.
+ * 如果 "scandir" 为 BackwardScanDirection，则构建表示反向扫描该索引的路径键。
  *
- * We iterate only key columns of covering indexes, since non-key columns
- * don't influence index ordering.  The result is canonical, meaning that
- * redundant pathkeys are removed; it may therefore have fewer entries than
- * there are key columns in the index.
+ * 我们仅遍历覆盖索引的键列，因为非键列不影响索引排序。结果是规范的，
+ * 即已移除冗余路径键；因此结果中的项数可能少于索引的键列数。
  *
- * Another reason for stopping early is that we may be able to tell that
- * an index column's sort order is uninteresting for this query.  However,
- * that test is just based on the existence of an EquivalenceClass and not
- * on position in pathkey lists, so it's not complete.  Caller should call
- * truncate_useless_pathkeys() to possibly remove more pathkeys.
+ * 提前停止的另一个原因是我们可能能够判断出某个索引列的排序顺序对当前查询
+ * 没有意义。不过，该测试仅基于 EquivalenceClass 是否存在，而不基于在路径键
+ * 列表中的位置，因此并不完整。调用者应调用 truncate_useless_pathkeys() 以
+ * 进一步移除可能无用的路径键。
  */
 List *
 build_index_pathkeys(PlannerInfo *root,
@@ -746,7 +715,7 @@ build_index_pathkeys(PlannerInfo *root,
 	int			i;
 
 	if (index->sortopfamily == NULL)
-		return NIL;				/* non-orderable index */
+		return NIL;				/* 不可排序索引 */
 
 	i = 0;
 	foreach(lc, index->indextlist)
@@ -758,13 +727,12 @@ build_index_pathkeys(PlannerInfo *root,
 		PathKey    *cpathkey;
 
 		/*
-		 * INCLUDE columns are stored in index unordered, so they don't
-		 * support ordered index scan.
+		 * INCLUDE 列在索引中无序存储，因此不支持有序索引扫描。
 		 */
 		if (i >= index->nkeycolumns)
 			break;
 
-		/* We assume we don't need to make a copy of the tlist item */
+		/* 我们假设无需对目标列表项做拷贝 */
 		indexkey = indextle->expr;
 
 		if (ScanDirectionIsBackward(scandir))
@@ -779,7 +747,7 @@ build_index_pathkeys(PlannerInfo *root,
 		}
 
 		/*
-		 * OK, try to make a canonical pathkey for this sort key.
+		 * 好的，尝试为此排序键构建规范路径键。
 		 */
 		cpathkey = make_pathkey_from_sortinfo(root,
 											  indexkey,
@@ -795,8 +763,8 @@ build_index_pathkeys(PlannerInfo *root,
 		if (cpathkey)
 		{
 			/*
-			 * We found the sort key in an EquivalenceClass, so it's relevant
-			 * for this query.  Add it to list, unless it's redundant.
+			 * 我们在某个 EquivalenceClass 中找到了该排序键，因此它与当前查询相关。
+			 * 除非它是冗余的，否则将其添加到列表中。
 			 */
 			if (!pathkey_is_redundant(cpathkey, retval))
 				retval = lappend(retval, cpathkey);
@@ -804,14 +772,11 @@ build_index_pathkeys(PlannerInfo *root,
 		else
 		{
 			/*
-			 * Boolean index keys might be redundant even if they do not
-			 * appear in an EquivalenceClass, because of our special treatment
-			 * of boolean equality conditions --- see the comment for
-			 * indexcol_is_bool_constant_for_query().  If that applies, we can
-			 * continue to examine lower-order index columns.  Otherwise, the
-			 * sort key is not an interesting sort order for this query, so we
-			 * should stop considering index columns; any lower-order sort
-			 * keys won't be useful either.
+			 * 即使布尔索引键未出现在 EquivalenceClass 中，它们也可能是冗余的，
+			 * 因为我们对布尔等值条件做了特殊处理 --- 参见
+			 * indexcol_is_bool_constant_for_query() 的注释。如果适用该情况，
+			 * 我们可以继续检查低序索引列。否则，该排序键对当前查询不是值得关注的
+			 * 排序顺序，因此我们应停止考虑索引列；任何低序排序键也不会有用。
 			 */
 			if (!indexcol_is_bool_constant_for_query(root, index, i))
 				break;
@@ -826,19 +791,14 @@ build_index_pathkeys(PlannerInfo *root,
 /*
  * partkey_is_bool_constant_for_query
  *
- * If a partition key column is constrained to have a constant value by the
- * query's WHERE conditions, then it's irrelevant for sort-order
- * considerations.  Usually that means we have a restriction clause
- * WHERE partkeycol = constant, which gets turned into an EquivalenceClass
- * containing a constant, which is recognized as redundant by
- * build_partition_pathkeys().  But if the partition key column is a
- * boolean variable (or expression), then we are not going to see such a
- * WHERE clause, because expression preprocessing will have simplified it
- * to "WHERE partkeycol" or "WHERE NOT partkeycol".  So we are not going
- * to have a matching EquivalenceClass (unless the query also contains
- * "ORDER BY partkeycol").  To allow such cases to work the same as they would
- * for non-boolean values, this function is provided to detect whether the
- * specified partition key column matches a boolean restriction clause.
+ * 如果某个分区键列被查询的 WHERE 条件约束为常量值，那么它在排序顺序
+ * 考量中无关紧要。通常这意味着我们有约束子句 WHERE partkeycol = constant，
+ * 它会转化为包含常量的 EquivalenceClass，并被 build_partition_pathkeys()
+ * 识别为冗余。但如果分区键列是布尔变量（或表达式），我们就不会看到这样的
+ * WHERE 子句，因为表达式预处理会将其简化为 "WHERE partkeycol" 或
+ * "WHERE NOT partkeycol"。因此我们不会有匹配的 EquivalenceClass（除非查询
+ * 还包含 "ORDER BY partkeycol"）。为了让此类情形与非布尔值表现一致，
+ * 提供此函数来检测指定的分区键列是否匹配某个布尔约束子句。
  */
 static bool
 partkey_is_bool_constant_for_query(RelOptInfo *partrel, int partkeycol)
@@ -847,24 +807,23 @@ partkey_is_bool_constant_for_query(RelOptInfo *partrel, int partkeycol)
 	ListCell   *lc;
 
 	/*
-	 * If the partkey isn't boolean, we can't possibly get a match.
+	 * 如果分区键不是布尔类型，则不可能匹配。
 	 *
-	 * Partitioning currently can only use built-in AMs, so checking for
-	 * built-in boolean opfamilies is good enough.
+	 * 分区目前只能使用内置访问方法（AM），因此检查内置布尔操作符族就足够了。
 	 */
 	if (!IsBuiltinBooleanOpfamily(partscheme->partopfamily[partkeycol]))
 		return false;
 
-	/* Check each restriction clause for the partitioned rel */
+	/* 检查分区关系的每条约束子句 */
 	foreach(lc, partrel->baserestrictinfo)
 	{
 		RestrictInfo *rinfo = (RestrictInfo *) lfirst(lc);
 
-		/* Ignore pseudoconstant quals, they won't match */
+		/* 忽略伪常量限定条件，它们不会匹配 */
 		if (rinfo->pseudoconstant)
 			continue;
 
-		/* See if we can match the clause's expression to the partkey column */
+		/* 查看是否能将该子句的表达式匹配到分区键列 */
 		if (matches_boolean_partition_clause(rinfo, partrel, partkeycol))
 			return true;
 	}
@@ -874,11 +833,11 @@ partkey_is_bool_constant_for_query(RelOptInfo *partrel, int partkeycol)
 
 /*
  * matches_boolean_partition_clause
- *		Determine if the boolean clause described by rinfo matches
- *		partrel's partkeycol-th partition key column.
+ * 		判断 rinfo 描述的布尔子句是否匹配 partrel 的第 partkeycol 个
+ * 		分区键列。
  *
- * "Matches" can be either an exact match (equivalent to partkey = true),
- * or a NOT above an exact match (equivalent to partkey = false).
+ * "匹配"既可以是精确匹配（等价于 partkey = true），
+ * 也可以是精确匹配外层的 NOT（等价于 partkey = false）。
  */
 static bool
 matches_boolean_partition_clause(RestrictInfo *rinfo,
@@ -887,10 +846,10 @@ matches_boolean_partition_clause(RestrictInfo *rinfo,
 	Node	   *clause = (Node *) rinfo->clause;
 	Node	   *partexpr = (Node *) linitial(partrel->partexprs[partkeycol]);
 
-	/* Direct match? */
+	/* 直接匹配？ */
 	if (equal(partexpr, clause))
 		return true;
-	/* NOT clause? */
+	/* NOT 子句？ */
 	else if (is_notclause(clause))
 	{
 		Node	   *arg = (Node *) get_notclausearg((Expr *) clause);
@@ -904,16 +863,13 @@ matches_boolean_partition_clause(RestrictInfo *rinfo,
 
 /*
  * build_partition_pathkeys
- *	  Build a pathkeys list that describes the ordering induced by the
- *	  partitions of partrel, under either forward or backward scan
- *	  as per scandir.
+ * 	  构建路径键列表，描述 partrel 的分区在按 scandir 指定的正向或
+ * 	  反向扫描下所产生的排序顺序。
  *
- * Caller must have checked that the partitions are properly ordered,
- * as detected by partitions_are_ordered().
+ * 调用者必须已检查过分区是否恰当有序（由 partitions_are_ordered() 检测）。
  *
- * Sets *partialkeys to true if pathkeys were only built for a prefix of the
- * partition key, or false if the pathkeys include all columns of the
- * partition key.
+ * 如果仅针对分区键的某个前缀构建了路径键，则将 *partialkeys 设为 true；
+ * 如果路径键包含分区键的所有列，则设为 false。
  */
 List *
 build_partition_pathkeys(PlannerInfo *root, RelOptInfo *partrel,
@@ -925,7 +881,7 @@ build_partition_pathkeys(PlannerInfo *root, RelOptInfo *partrel,
 
 	Assert(partscheme != NULL);
 	Assert(partitions_are_ordered(partrel->boundinfo, partrel->live_parts));
-	/* For now, we can only cope with baserels */
+	/* 目前，我们只能处理基关系（baserel） */
 	Assert(IS_SIMPLE_REL(partrel));
 
 	for (i = 0; i < partscheme->partnatts; i++)
@@ -934,11 +890,10 @@ build_partition_pathkeys(PlannerInfo *root, RelOptInfo *partrel,
 		Expr	   *keyCol = (Expr *) linitial(partrel->partexprs[i]);
 
 		/*
-		 * Try to make a canonical pathkey for this partkey.
+		 * 尝试为此分区键构建规范路径键。
 		 *
-		 * We assume the PartitionDesc lists any NULL partition last, so we
-		 * treat the scan like a NULLS LAST index: we have nulls_first for
-		 * backwards scan only.
+		 * 我们假设 PartitionDesc 将任何 NULL 分区列在最后，因此我们把该扫描
+		 * 视为类似 NULLS LAST 索引：仅在反向扫描时设置 nulls_first。
 		 */
 		cpathkey = make_pathkey_from_sortinfo(root,
 											  keyCol,
@@ -955,8 +910,8 @@ build_partition_pathkeys(PlannerInfo *root, RelOptInfo *partrel,
 		if (cpathkey)
 		{
 			/*
-			 * We found the sort key in an EquivalenceClass, so it's relevant
-			 * for this query.  Add it to list, unless it's redundant.
+			 * 我们在某个 EquivalenceClass 中找到了该排序键，因此它与当前查询相关。
+			 * 除非它是冗余的，否则将其添加到列表中。
 			 */
 			if (!pathkey_is_redundant(cpathkey, retval))
 				retval = lappend(retval, cpathkey);
@@ -964,14 +919,11 @@ build_partition_pathkeys(PlannerInfo *root, RelOptInfo *partrel,
 		else
 		{
 			/*
-			 * Boolean partition keys might be redundant even if they do not
-			 * appear in an EquivalenceClass, because of our special treatment
-			 * of boolean equality conditions --- see the comment for
-			 * partkey_is_bool_constant_for_query().  If that applies, we can
-			 * continue to examine lower-order partition keys.  Otherwise, the
-			 * sort key is not an interesting sort order for this query, so we
-			 * should stop considering partition columns; any lower-order sort
-			 * keys won't be useful either.
+			 * 即使布尔分区键未出现在 EquivalenceClass 中，它们也可能是冗余的，
+			 * 因为我们对布尔等值条件做了特殊处理 --- 参见
+			 * partkey_is_bool_constant_for_query() 的注释。如果适用该情况，
+			 * 我们可以继续检查低序分区键。否则，该排序键对当前查询不是值得关注的
+			 * 排序顺序，因此我们应停止考虑分区列；任何低序排序键也不会有用。
 			 */
 			if (!partkey_is_bool_constant_for_query(partrel, i))
 			{
@@ -987,14 +939,13 @@ build_partition_pathkeys(PlannerInfo *root, RelOptInfo *partrel,
 
 /*
  * build_expression_pathkey
- *	  Build a pathkeys list that describes an ordering by a single expression
- *	  using the given sort operator.
+ * 	  构建描述使用给定排序操作符按单个表达式排序的路径键列表。
  *
- * expr and rel are as for make_pathkey_from_sortinfo.
- * We induce the other arguments assuming default sort order for the operator.
+ * expr 和 rel 的含义与 make_pathkey_from_sortinfo 相同。
+ * 我们假设采用该操作符的默认排序顺序来推导其他参数。
  *
- * Similarly to make_pathkey_from_sortinfo, the result is NIL if create_it
- * is false and the expression isn't already in some EquivalenceClass.
+ * 与 make_pathkey_from_sortinfo 类似，如果 create_it 为 false 且表达式
+ * 尚未出现在任何 EquivalenceClass 中，则结果为 NIL。
  */
 List *
 build_expression_pathkey(PlannerInfo *root,
@@ -1009,7 +960,7 @@ build_expression_pathkey(PlannerInfo *root,
 	CompareType cmptype;
 	PathKey    *cpathkey;
 
-	/* Find the operator in pg_amop --- failure shouldn't happen */
+	/* 在 pg_amop 中查找操作符 --- 不应失败 */
 	if (!get_ordering_op_properties(opno,
 									&opfamily, &opcintype, &cmptype))
 		elog(ERROR, "operator %u is not a valid ordering operator",
@@ -1036,19 +987,17 @@ build_expression_pathkey(PlannerInfo *root,
 
 /*
  * convert_subquery_pathkeys
- *	  Build a pathkeys list that describes the ordering of a subquery's
- *	  result, in the terms of the outer query.  This is essentially a
- *	  task of conversion.
+ * 	  构建路径键列表，以外层查询的术语描述子查询结果的排序顺序。
+ * 	  这本质上是一项转换任务。
  *
- * 'rel': outer query's RelOptInfo for the subquery relation.
- * 'subquery_pathkeys': the subquery's output pathkeys, in its terms.
- * 'subquery_tlist': the subquery's output targetlist, in its terms.
+ * "rel"：外层查询中对应子查询关系的 RelOptInfo。
+ * "subquery_pathkeys"：子查询的输出路径键（以子查询自身术语表示）。
+ * "subquery_tlist"：子查询的输出目标列表（以子查询自身术语表示）。
  *
- * We intentionally don't do truncate_useless_pathkeys() here, because there
- * are situations where seeing the raw ordering of the subquery is helpful.
- * For example, if it returns ORDER BY x DESC, that may prompt us to
- * construct a mergejoin using DESC order rather than ASC order; but the
- * right_merge_direction heuristic would have us throw the knowledge away.
+ * 我们有意不在此处调用 truncate_useless_pathkeys()，因为在有些情况下
+ * 看到子查询的原始顺序是有帮助的。例如，如果它返回 ORDER BY x DESC，
+ * 这可能促使我们构建使用 DESC 顺序而非 ASC 顺序的归并连接；而
+ * right_merge_direction 启发式规则会把这些信息丢弃掉。
  */
 List *
 convert_subquery_pathkeys(PlannerInfo *root, RelOptInfo *rel,
@@ -1069,22 +1018,21 @@ convert_subquery_pathkeys(PlannerInfo *root, RelOptInfo *rel,
 		if (sub_eclass->ec_has_volatile)
 		{
 			/*
-			 * If the sub_pathkey's EquivalenceClass is volatile, then it must
-			 * have come from an ORDER BY clause, and we have to match it to
-			 * that same targetlist entry.
+			 * 如果 sub_pathkey 的 EquivalenceClass 是易失的（volatile），那么它一定
+			 * 来自 ORDER BY 子句，我们必须将其匹配到同一个目标列表项。
 			 */
 			TargetEntry *tle;
 			Var		   *outer_var;
 
-			if (sub_eclass->ec_sortref == 0)	/* can't happen */
+			if (sub_eclass->ec_sortref == 0)	/* 不可能发生 */
 				elog(ERROR, "volatile EquivalenceClass has no sortref");
 			tle = get_sortgroupref_tle(sub_eclass->ec_sortref, subquery_tlist);
 			Assert(tle);
-			/* Is TLE actually available to the outer query? */
+			/* 该目标列表项（TLE）对外层查询是否实际可见？ */
 			outer_var = find_var_for_subquery_tle(rel, tle);
 			if (outer_var)
 			{
-				/* We can represent this sub_pathkey */
+				/* 我们可以表示此 sub_pathkey */
 				EquivalenceMember *sub_member;
 				EquivalenceClass *outer_ec;
 
@@ -1092,12 +1040,9 @@ convert_subquery_pathkeys(PlannerInfo *root, RelOptInfo *rel,
 				sub_member = (EquivalenceMember *) linitial(sub_eclass->ec_members);
 
 				/*
-				 * Note: it might look funny to be setting sortref = 0 for a
-				 * reference to a volatile sub_eclass.  However, the
-				 * expression is *not* volatile in the outer query: it's just
-				 * a Var referencing whatever the subquery emitted. (IOW, the
-				 * outer query isn't going to re-execute the volatile
-				 * expression itself.)	So this is okay.
+				 * 注意：引用易失子等价类时将 sortref 设为 0 看起来可能有点奇怪。
+				 * 不过，该表达式在外层查询中*并非*易失的：它只是一个引用子查询所输出值的
+				 * Var。（换言之，外层查询本身不会重新执行该易失表达式。）因此这样做是安全的。
 				 */
 				outer_ec =
 					get_eclass_for_sort_expr(root,
@@ -1110,8 +1055,7 @@ convert_subquery_pathkeys(PlannerInfo *root, RelOptInfo *rel,
 											 false);
 
 				/*
-				 * If we don't find a matching EC, sub-pathkey isn't
-				 * interesting to the outer query
+				 * 如果我们找不到匹配的等价类（EC），则该子路径键对外层查询不值得关注
 				 */
 				if (outer_ec)
 					best_pathkey =
@@ -1125,25 +1069,19 @@ convert_subquery_pathkeys(PlannerInfo *root, RelOptInfo *rel,
 		else
 		{
 			/*
-			 * Otherwise, the sub_pathkey's EquivalenceClass could contain
-			 * multiple elements (representing knowledge that multiple items
-			 * are effectively equal).  Each element might match none, one, or
-			 * more of the output columns that are visible to the outer query.
-			 * This means we may have multiple possible representations of the
-			 * sub_pathkey in the context of the outer query.  Ideally we
-			 * would generate them all and put them all into an EC of the
-			 * outer query, thereby propagating equality knowledge up to the
-			 * outer query.  Right now we cannot do so, because the outer
-			 * query's EquivalenceClasses are already frozen when this is
-			 * called. Instead we prefer the one that has the highest "score"
-			 * (number of EC peers, plus one if it matches the outer
-			 * query_pathkeys). This is the most likely to be useful in the
-			 * outer query.
+			 * 否则，sub_pathkey 的 EquivalenceClass 可能包含多个元素（表示已知多个项
+			 * 实际上相等）。每个元素可能匹配零个、一个或多个对外层查询可见的输出列。
+			 * 这意味着在外层查询上下文中，该 sub_pathkey 可能有多种表示方式。
+			 * 理想情况下，我们会生成全部表示并将它们都放入外层查询的一个等价类（EC）中，
+			 * 从而将等值知识向上传播到外层查询。目前我们还不能这样做，因为调用此处时
+			 * 外层查询的 EquivalenceClass 已经冻结。作为替代，我们优先选择"得分"最高
+			 * 的那个（等价类对等成员数量，如果匹配外层 query_pathkeys 则再加一）。
+			 * 它最有可能在外层查询中派上用场。
 			 */
 			int			best_score = -1;
 			ListCell   *j;
 
-			/* Ignore children here */
+			/* 此处忽略子成员 */
 			foreach(j, sub_eclass->ec_members)
 			{
 				EquivalenceMember *sub_member = (EquivalenceMember *) lfirst(j);
@@ -1152,7 +1090,7 @@ convert_subquery_pathkeys(PlannerInfo *root, RelOptInfo *rel,
 				Oid			sub_expr_coll = sub_eclass->ec_collation;
 				ListCell   *k;
 
-				/* Child members should not exist in ec_members */
+				/* ec_members 中不应存在子成员 */
 				Assert(!sub_member->em_is_child);
 
 				foreach(k, subquery_tlist)
@@ -1164,16 +1102,14 @@ convert_subquery_pathkeys(PlannerInfo *root, RelOptInfo *rel,
 					PathKey    *outer_pk;
 					int			score;
 
-					/* Is TLE actually available to the outer query? */
+					/* 该目标列表项（TLE）对外层查询是否实际可见？ */
 					outer_var = find_var_for_subquery_tle(rel, tle);
 					if (!outer_var)
 						continue;
 
 					/*
-					 * The targetlist entry is considered to match if it
-					 * matches after sort-key canonicalization.  That is
-					 * needed since the sub_expr has been through the same
-					 * process.
+					 * 如果目标列表项在经过排序键规范化后匹配，即视为匹配。
+					 * 这是必需的，因为 sub_expr 也经历过相同的处理过程。
 					 */
 					tle_expr = canonicalize_ec_expression(tle->expr,
 														  sub_expr_type,
@@ -1181,7 +1117,7 @@ convert_subquery_pathkeys(PlannerInfo *root, RelOptInfo *rel,
 					if (!equal(tle_expr, sub_expr))
 						continue;
 
-					/* See if we have a matching EC for the TLE */
+					/* 查看该 TLE 是否有匹配的等价类（EC） */
 					outer_ec = get_eclass_for_sort_expr(root,
 														(Expr *) outer_var,
 														sub_eclass->ec_opfamilies,
@@ -1192,8 +1128,7 @@ convert_subquery_pathkeys(PlannerInfo *root, RelOptInfo *rel,
 														false);
 
 					/*
-					 * If we don't find a matching EC, this sub-pathkey isn't
-					 * interesting to the outer query
+					 * 如果我们找不到匹配的等价类（EC），则此子路径键对外层查询不值得关注
 					 */
 					if (!outer_ec)
 						continue;
@@ -1203,9 +1138,9 @@ convert_subquery_pathkeys(PlannerInfo *root, RelOptInfo *rel,
 													  sub_pathkey->pk_opfamily,
 													  sub_pathkey->pk_cmptype,
 													  sub_pathkey->pk_nulls_first);
-					/* score = # of equivalence peers */
+					/* score = 等价类对等成员的数量 */
 					score = list_length(outer_ec->ec_members) - 1;
-					/* +1 if it matches the proper query_pathkeys item */
+					/* 如果匹配对应的 query_pathkeys 项，则 +1 */
 					if (retvallen < outer_query_keys &&
 						list_nth(root->query_pathkeys, retvallen) == outer_pk)
 						score++;
@@ -1219,15 +1154,14 @@ convert_subquery_pathkeys(PlannerInfo *root, RelOptInfo *rel,
 		}
 
 		/*
-		 * If we couldn't find a representation of this sub_pathkey, we're
-		 * done (we can't use the ones to its right, either).
+		 * 如果我们找不到该 sub_pathkey 的表示方式，就结束了
+		 * （它右侧的那些也无法使用）。
 		 */
 		if (!best_pathkey)
 			break;
 
 		/*
-		 * Eliminate redundant ordering info; could happen if outer query
-		 * equivalences subquery keys...
+		 * 消除冗余排序信息；如果外层查询将子查询键等价起来，就可能发生这种情况...
 		 */
 		if (!pathkey_is_redundant(best_pathkey, retval))
 		{
@@ -1242,54 +1176,53 @@ convert_subquery_pathkeys(PlannerInfo *root, RelOptInfo *rel,
 /*
  * find_var_for_subquery_tle
  *
- * If the given subquery tlist entry is due to be emitted by the subquery's
- * scan node, return a Var for it, else return NULL.
+ * 如果给定的子查询目标列表项将由该子查询的扫描节点输出，则返回一个引用它的
+ * Var，否则返回 NULL。
  *
- * We need this to ensure that we don't return pathkeys describing values
- * that are unavailable above the level of the subquery scan.
+ * 我们需要此函数以确保不返回描述在子查询扫描层之上不可用值的路径键。
  */
 static Var *
 find_var_for_subquery_tle(RelOptInfo *rel, TargetEntry *tle)
 {
 	ListCell   *lc;
 
-	/* If the TLE is resjunk, it's certainly not visible to the outer query */
+	/* 如果 TLE 是 resjunk，它显然对外层查询不可见 */
 	if (tle->resjunk)
 		return NULL;
 
-	/* Search the rel's targetlist to see what it will return */
+	/* 搜索关系的目标列表以查看它将返回什么 */
 	foreach(lc, rel->reltarget->exprs)
 	{
 		Var		   *var = (Var *) lfirst(lc);
 
-		/* Ignore placeholders */
+		/* 忽略占位符 */
 		if (!IsA(var, Var))
 			continue;
 		Assert(var->varno == rel->relid);
 
-		/* If we find a Var referencing this TLE, we're good */
+		/* 如果找到引用此 TLE 的 Var，就可以返回 */
 		if (var->varattno == tle->resno)
-			return copyObject(var); /* Make a copy for safety */
+			return copyObject(var); /* 为安全起见做一个拷贝 */
 	}
 	return NULL;
 }
 
 /*
  * build_join_pathkeys
- *	  Build the path keys for a join relation constructed by mergejoin or
- *	  nestloop join.  This is normally the same as the outer path's keys.
+ * 	  构建由归并连接或嵌套循环连接构造的连接关系的路径键。
+ * 	  这通常与外层路径的路径键相同。
  *
- *	  EXCEPTION: in a FULL, RIGHT or RIGHT_ANTI join, we cannot treat the
- *	  result as having the outer path's path keys, because null lefthand rows
- *	  may be inserted at random points.  It must be treated as unsorted.
+ * 	  例外：在 FULL、RIGHT 或 RIGHT_ANTI 连接中，我们不能把结果视为
+ * 	  拥有外层路径的路径键，因为空值左侧行可能在随机位置插入。
+ * 	  必须将其视为未排序。
  *
- *	  We truncate away any pathkeys that are uninteresting for higher joins.
+ * 	  我们会截断掉对更高层连接无意义的任何路径键。
  *
- * 'joinrel' is the join relation that paths are being formed for
- * 'jointype' is the join type (inner, left, full, etc)
- * 'outer_pathkeys' is the list of the current outer path's path keys
+ * "joinrel" 是正在为其形成路径的连接关系
+ * "jointype" 是连接类型（inner、left、full 等）
+ * "outer_pathkeys" 是当前外层路径的路径键列表
  *
- * Returns the list of new path keys.
+ * 返回新路径键列表。
  */
 List *
 build_join_pathkeys(PlannerInfo *root,
@@ -1297,7 +1230,7 @@ build_join_pathkeys(PlannerInfo *root,
 					JoinType jointype,
 					List *outer_pathkeys)
 {
-	/* RIGHT_SEMI should not come here */
+	/* RIGHT_SEMI 不应进入此处 */
 	Assert(jointype != JOIN_RIGHT_SEMI);
 
 	if (jointype == JOIN_FULL ||
@@ -1306,31 +1239,28 @@ build_join_pathkeys(PlannerInfo *root,
 		return NIL;
 
 	/*
-	 * This used to be quite a complex bit of code, but now that all pathkey
-	 * sublists start out life canonicalized, we don't have to do a darn thing
-	 * here!
+	 * 这段代码过去相当复杂，但现在所有路径键子列表在创建时就已是规范化的，
+	 * 我们在这里什么也不用做了！
 	 *
-	 * We do, however, need to truncate the pathkeys list, since it may
-	 * contain pathkeys that were useful for forming this joinrel but are
-	 * uninteresting to higher levels.
+	 * 不过，我们确实需要截断路径键列表，因为它可能包含对形成当前 joinrel
+	 * 有用但对更高层没有意义的路径键。
 	 */
 	return truncate_useless_pathkeys(root, joinrel, outer_pathkeys);
 }
 
 /****************************************************************************
- *		PATHKEYS AND SORT CLAUSES
+ * 		路径键与排序子句
  ****************************************************************************/
 
 /*
  * make_pathkeys_for_sortclauses
- *		Generate a pathkeys list that represents the sort order specified
- *		by a list of SortGroupClauses
+ * 		生成一个路径键列表，表示由一组 SortGroupClause 指定的排序顺序
  *
- * The resulting PathKeys are always in canonical form.  (Actually, there
- * is no longer any code anywhere that creates non-canonical PathKeys.)
+ * 得到的 PathKey 始终处于规范形式。（实际上，现在已没有任何代码会创建
+ * 非规范 PathKey 了。）
  *
- * 'sortclauses' is a list of SortGroupClause nodes
- * 'tlist' is the targetlist to find the referenced tlist entries in
+ * "sortclauses" 是 SortGroupClause 节点列表
+ * "tlist" 是用于查找所引用目标列表项的目标列表
  */
 List *
 make_pathkeys_for_sortclauses(PlannerInfo *root,
@@ -1347,35 +1277,31 @@ make_pathkeys_for_sortclauses(PlannerInfo *root,
 													false,
 													&sortable,
 													false);
-	/* It's caller error if not all clauses were sortable */
+	/* 并非所有子句都可排序属于调用者错误 */
 	Assert(sortable);
 	return result;
 }
 
 /*
  * make_pathkeys_for_sortclauses_extended
- *		Generate a pathkeys list that represents the sort order specified
- *		by a list of SortGroupClauses
+ * 		生成一个路径键列表，表示由一组 SortGroupClause 指定的排序顺序
  *
- * The comments for make_pathkeys_for_sortclauses apply here too. In addition:
+ * make_pathkeys_for_sortclauses 的注释在这里同样适用。此外：
  *
- * If remove_redundant is true, then any sort clauses that are found to
- * give rise to redundant pathkeys are removed from the sortclauses list
- * (which therefore must be pass-by-reference in this version).
+ * 如果 remove_redundant 为 true，则任何被发现会产生冗余路径键的排序子句
+ * 都会从 sortclauses 列表中移除（因此在此版本中必须按引用传递）。
  *
- * If remove_group_rtindex is true, then we need to remove the RT index of the
- * grouping step from the sort expressions before we make PathKeys for them.
+ * 如果 remove_group_rtindex 为 true，则我们需要在为排序表达式生成 PathKey
+ * 之前移除其中分组步骤的 RT 索引。
  *
- * *sortable is set to true if all the sort clauses are in fact sortable.
- * If any are not, they are ignored except for setting *sortable false.
- * (In that case, the output pathkey list isn't really useful.  However,
- * we process the whole sortclauses list anyway, because it's still valid
- * to remove any clauses that can be proven redundant via the eclass logic.
- * Even though we'll have to hash in that case, we might as well not hash
- * redundant columns.)
+ * 如果所有排序子句实际上都可排序，则 *sortable 被设为 true。如果有任何子句
+ * 不可排序，则除将 *sortable 设为 false 外将其忽略。（在这种情况下，输出的
+ * 路径键列表其实并不有用。不过我们仍然会处理整个 sortclauses 列表，因为移除
+ * 任何可通过等价类逻辑证明为冗余的子句仍然是有效的。即使这种情况下我们必须
+ * 使用哈希，也不妨避免对冗余列做哈希。）
  *
- * If set_ec_sortref is true then sets the value of the pathkey's
- * EquivalenceClass unless it's already initialized.
+ * 如果 set_ec_sortref 为 true，则在路径键的 EquivalenceClass 尚未初始化时
+ * 设置其 ec_sortref 值。
  */
 List *
 make_pathkeys_for_sortclauses_extended(PlannerInfo *root,
@@ -1420,14 +1346,13 @@ make_pathkeys_for_sortclauses_extended(PlannerInfo *root,
 		if (pathkey->pk_eclass->ec_sortref == 0 && set_ec_sortref)
 		{
 			/*
-			 * Copy the sortref if it hasn't been set yet.  That may happen if
-			 * the EquivalenceClass was constructed from a WHERE clause, i.e.
-			 * it doesn't have a target reference at all.
+			 * 如果 sortref 尚未设置，则将其拷贝进去。当该 EquivalenceClass 是从
+			 * WHERE 子句构造而来时（即它根本没有目标列表引用），可能出现这种情况。
 			 */
 			pathkey->pk_eclass->ec_sortref = sortcl->tleSortGroupRef;
 		}
 
-		/* Canonical form eliminates redundant ordering keys */
+		/* 规范形式会消除冗余的排序键 */
 		if (!pathkey_is_redundant(pathkey, pathkeys))
 			pathkeys = lappend(pathkeys, pathkey);
 		else if (remove_redundant)
@@ -1437,27 +1362,23 @@ make_pathkeys_for_sortclauses_extended(PlannerInfo *root,
 }
 
 /****************************************************************************
- *		PATHKEYS AND MERGECLAUSES
+ * 		路径键与归并子句
  ****************************************************************************/
 
 /*
  * initialize_mergeclause_eclasses
- *		Set the EquivalenceClass links in a mergeclause restrictinfo.
+ * 		在归并子句的 RestrictInfo 中设置 EquivalenceClass 链接。
  *
- * RestrictInfo contains fields in which we may cache pointers to
- * EquivalenceClasses for the left and right inputs of the mergeclause.
- * (If the mergeclause is a true equivalence clause these will be the
- * same EquivalenceClass, otherwise not.)  If the mergeclause is either
- * used to generate an EquivalenceClass, or derived from an EquivalenceClass,
- * then it's easy to set up the left_ec and right_ec members --- otherwise,
- * this function should be called to set them up.  We will generate new
- * EquivalenceClauses if necessary to represent the mergeclause's left and
- * right sides.
+ * RestrictInfo 包含一些字段，我们可以在其中缓存指向归并子句左右输入
+ * EquivalenceClass 的指针。（如果归并子句是真正的等价子句，两者将是同一个
+ * EquivalenceClass；否则不是。）如果该归并子句既用于生成 EquivalenceClass，
+ * 或者派生自 EquivalenceClass，那么设置 left_ec 和 right_ec 成员很容易 ---
+ * 否则应调用此函数来设置它们。必要时我们将创建新的 EquivalenceClass 来表示
+ * 归并子句的左右两侧。
  *
- * Note this is called before EC merging is complete, so the links won't
- * necessarily point to canonical ECs.  Before they are actually used for
- * anything, update_mergeclause_eclasses must be called to ensure that
- * they've been updated to point to canonical ECs.
+ * 注意此函数在等价类（EC）合并完成之前调用，因此链接不一定指向规范 EC。
+ * 在真正使用这些链接之前，必须调用 update_mergeclause_eclasses 以确保它们
+ * 已更新为指向规范 EC。
  */
 void
 initialize_mergeclause_eclasses(PlannerInfo *root, RestrictInfo *restrictinfo)
@@ -1466,16 +1387,16 @@ initialize_mergeclause_eclasses(PlannerInfo *root, RestrictInfo *restrictinfo)
 	Oid			lefttype,
 				righttype;
 
-	/* Should be a mergeclause ... */
+	/* 应该是归并子句 ... */
 	Assert(restrictinfo->mergeopfamilies != NIL);
-	/* ... with links not yet set */
+	/* ... 且链接尚未设置 */
 	Assert(restrictinfo->left_ec == NULL);
 	Assert(restrictinfo->right_ec == NULL);
 
-	/* Need the declared input types of the operator */
+	/* 需要操作符声明的输入类型 */
 	op_input_types(((OpExpr *) clause)->opno, &lefttype, &righttype);
 
-	/* Find or create a matching EquivalenceClass for each side */
+	/* 为每一侧查找或创建匹配的 EquivalenceClass */
 	restrictinfo->left_ec =
 		get_eclass_for_sort_expr(root,
 								 (Expr *) get_leftop(clause),
@@ -1498,24 +1419,22 @@ initialize_mergeclause_eclasses(PlannerInfo *root, RestrictInfo *restrictinfo)
 
 /*
  * update_mergeclause_eclasses
- *		Make the cached EquivalenceClass links valid in a mergeclause
- *		restrictinfo.
+ * 		使归并子句 RestrictInfo 中缓存的 EquivalenceClass 链接生效。
  *
- * These pointers should have been set by process_equivalence or
- * initialize_mergeclause_eclasses, but they might have been set to
- * non-canonical ECs that got merged later.  Chase up to the canonical
- * merged parent if so.
+ * 这些指针应该已由 process_equivalence 或 initialize_mergeclause_eclasses
+ * 设置，但它们可能指向了后来发生合并的非规范 EC。若是如此，则沿合并链向上
+ * 追踪至规范合并父节点。
  */
 void
 update_mergeclause_eclasses(PlannerInfo *root, RestrictInfo *restrictinfo)
 {
-	/* Should be a merge clause ... */
+	/* 应该是归并子句 ... */
 	Assert(restrictinfo->mergeopfamilies != NIL);
-	/* ... with pointers already set */
+	/* ... 且指针已设置 */
 	Assert(restrictinfo->left_ec != NULL);
 	Assert(restrictinfo->right_ec != NULL);
 
-	/* Chase up to the top as needed */
+	/* 根据需要沿链向上追踪至顶层 */
 	while (restrictinfo->left_ec->ec_merged)
 		restrictinfo->left_ec = restrictinfo->left_ec->ec_merged;
 	while (restrictinfo->right_ec->ec_merged)
@@ -1524,21 +1443,18 @@ update_mergeclause_eclasses(PlannerInfo *root, RestrictInfo *restrictinfo)
 
 /*
  * find_mergeclauses_for_outer_pathkeys
- *	  This routine attempts to find a list of mergeclauses that can be
- *	  used with a specified ordering for the join's outer relation.
- *	  If successful, it returns a list of mergeclauses.
+ * 	  此例程尝试查找可与连接外层关系的指定排序顺序配合使用的归并子句列表。
+ * 	  如果成功，则返回一个归并子句列表。
  *
- * 'pathkeys' is a pathkeys list showing the ordering of an outer-rel path.
- * 'restrictinfos' is a list of mergejoinable restriction clauses for the
- *			join relation being formed, in no particular order.
+ * "pathkeys" 是显示外层关系路径排序顺序的路径键列表。
+ * "restrictinfos" 是待形成连接关系的可归并连接约束子句列表，没有特定顺序。
  *
- * The restrictinfos must be marked (via outer_is_left) to show which side
- * of each clause is associated with the current outer path.  (See
- * select_mergejoin_clauses())
+ * 必须（通过 outer_is_left）标记这些 restrictinfos，以指明每条子句的哪一侧
+ * 与当前外层路径相关联。（参见 select_mergejoin_clauses()）
  *
- * The result is NIL if no merge can be done, else a maximal list of
- * usable mergeclauses (represented as a list of their restrictinfo nodes).
- * The list is ordered to match the pathkeys, as required for execution.
+ * 如果无法执行归并，则结果为 NIL；否则为可用的最大归并子句列表
+ * （表示为其 RestrictInfo 节点列表）。
+ * 列表按执行要求排好序以匹配路径键。
  */
 List *
 find_mergeclauses_for_outer_pathkeys(PlannerInfo *root,
@@ -1548,7 +1464,7 @@ find_mergeclauses_for_outer_pathkeys(PlannerInfo *root,
 	List	   *mergeclauses = NIL;
 	ListCell   *i;
 
-	/* make sure we have eclasses cached in the clauses */
+	/* 确保已在子句中缓存了等价类 */
 	foreach(i, restrictinfos)
 	{
 		RestrictInfo *rinfo = (RestrictInfo *) lfirst(i);
@@ -1564,41 +1480,31 @@ find_mergeclauses_for_outer_pathkeys(PlannerInfo *root,
 		ListCell   *j;
 
 		/*----------
-		 * A mergejoin clause matches a pathkey if it has the same EC.
-		 * If there are multiple matching clauses, take them all.  In plain
-		 * inner-join scenarios we expect only one match, because
-		 * equivalence-class processing will have removed any redundant
-		 * mergeclauses.  However, in outer-join scenarios there might be
-		 * multiple matches.  An example is
+		 * 如果归并连接子句具有相同的 EC，则它与某个路径键匹配。
+		 * 如果有多个匹配子句，则全部取用。在普通内连接场景中，我们预期只有一个
+		 * 匹配项，因为等价类处理会移除所有冗余的归并子句。但在外连接场景中，可能
+		 * 有多个匹配项。示例：
 		 *
-		 *	select * from a full join b
-		 *		on a.v1 = b.v1 and a.v2 = b.v2 and a.v1 = b.v2;
+		 * 	select * from a full join b
+		 * 		on a.v1 = b.v1 and a.v2 = b.v2 and a.v1 = b.v2;
 		 *
-		 * Given the pathkeys ({a.v1}, {a.v2}) it is okay to return all three
-		 * clauses (in the order a.v1=b.v1, a.v1=b.v2, a.v2=b.v2) and indeed
-		 * we *must* do so or we will be unable to form a valid plan.
+		 * 给定路径键 ({a.v1}, {a.v2})，可以返回全部三条子句（顺序为 a.v1=b.v1、
+		 * a.v1=b.v2、a.v2=b.v2），而且实际上我们*必须*这样做，否则将无法形成
+		 * 有效计划。
 		 *
-		 * We expect that the given pathkeys list is canonical, which means
-		 * no two members have the same EC, so it's not possible for this
-		 * code to enter the same mergeclause into the result list twice.
+		 * 我们预期给定的路径键列表是规范的，这意味着没有两个成员具有相同的 EC，
+		 * 因此这段代码不可能将同一条归并子句两次放入结果列表。
 		 *
-		 * It's possible that multiple matching clauses might have different
-		 * ECs on the other side, in which case the order we put them into our
-		 * result makes a difference in the pathkeys required for the inner
-		 * input rel.  However this routine hasn't got any info about which
-		 * order would be best, so we don't worry about that.
+		 * 多个匹配子句在内侧可能具有不同的 EC，这种情况下我们将它们放入结果的顺序
+		 * 会影响内层输入关系所要求的路径键。不过，此例程没有任何关于哪种顺序最佳的
+		 * 信息，所以我们不为此操心。
 		 *
-		 * It's also possible that the selected mergejoin clauses produce
-		 * a noncanonical ordering of pathkeys for the inner side, ie, we
-		 * might select clauses that reference b.v1, b.v2, b.v1 in that
-		 * order.  This is not harmful in itself, though it suggests that
-		 * the clauses are partially redundant.  Since the alternative is
-		 * to omit mergejoin clauses and thereby possibly fail to generate a
-		 * plan altogether, we live with it.  make_inner_pathkeys_for_merge()
-		 * has to delete duplicates when it constructs the inner pathkeys
-		 * list, and we also have to deal with such cases specially in
-		 * create_mergejoin_plan().
-		 *----------
+		 * 所选的归并连接子句也可能为内侧产生非规范的路径键顺序，即我们可能选到按
+		 * b.v1、b.v2、b.v1 顺序引用的子句。这本身并无害，尽管它表明这些子句存在
+		 * 部分冗余。由于替代方案是省略归并连接子句并因此可能完全无法生成计划，
+		 * 我们接受这一现象。make_inner_pathkeys_for_merge() 在构建内层路径键列表时
+		 * 必须删除重复项，而且在 create_mergejoin_plan() 中也必须专门处理这类情况。
+		 * ----------
 		 */
 		foreach(j, restrictinfos)
 		{
@@ -1612,16 +1518,14 @@ find_mergeclauses_for_outer_pathkeys(PlannerInfo *root,
 		}
 
 		/*
-		 * If we didn't find a mergeclause, we're done --- any additional
-		 * sort-key positions in the pathkeys are useless.  (But we can still
-		 * mergejoin if we found at least one mergeclause.)
+		 * 如果我们没有找到归并子句，就结束了 --- 路径键中的任何附加排序键位置
+		 * 都无用。（不过，只要我们至少找到了一条归并子句，仍然可以进行归并连接。）
 		 */
 		if (matched_restrictinfos == NIL)
 			break;
 
 		/*
-		 * If we did find usable mergeclause(s) for this sort-key position,
-		 * add them to result list.
+		 * 如果确实找到了适用于此排序键位置的归并子句，则将其添加到结果列表。
 		 */
 		mergeclauses = list_concat(mergeclauses, matched_restrictinfos);
 	}
@@ -1631,29 +1535,23 @@ find_mergeclauses_for_outer_pathkeys(PlannerInfo *root,
 
 /*
  * select_outer_pathkeys_for_merge
- *	  Builds a pathkey list representing a possible sort ordering
- *	  that can be used with the given mergeclauses.
+ * 	  构建表示可与给定归并子句配合使用的可能排序顺序的路径键列表。
  *
- * 'mergeclauses' is a list of RestrictInfos for mergejoin clauses
- *			that will be used in a merge join.
- * 'joinrel' is the join relation we are trying to construct.
+ * "mergeclauses" 是将在归并连接中使用的归并连接子句 RestrictInfo 列表。
+ * "joinrel" 是我们尝试构建的连接关系。
  *
- * The restrictinfos must be marked (via outer_is_left) to show which side
- * of each clause is associated with the current outer path.  (See
- * select_mergejoin_clauses())
+ * 必须（通过 outer_is_left）标记这些 restrictinfos，以指明每条子句的哪一侧
+ * 与当前外层路径相关联。（参见 select_mergejoin_clauses()）
  *
- * Returns a pathkeys list that can be applied to the outer relation.
+ * 返回可应用于外层关系的路径键列表。
  *
- * Since we assume here that a sort is required, there is no particular use
- * in matching any available ordering of the outerrel.  (joinpath.c has an
- * entirely separate code path for considering sort-free mergejoins.)  Rather,
- * it's interesting to try to match, or match a prefix of the requested
- * query_pathkeys so that a second output sort may be avoided or an
- * incremental sort may be done instead.  We can get away with just a prefix
- * of the query_pathkeys when that prefix covers the entire join condition.
- * Failing that, we try to list "more popular" keys  (those with the most
- * unmatched EquivalenceClass peers) earlier, in hopes of making the resulting
- * ordering useful for as many higher-level mergejoins as possible.
+ * 由于这里假设需要排序，因此匹配 outerrel 的任何已有顺序没有特别意义。
+ * （joinpath.c 有一条完全独立的代码路径来考虑免排序归并连接。）相反，
+ * 尝试匹配所请求的 query_pathkeys 或其前缀更有价值，这样可以避免二次输出
+ * 排序，或者改用增量排序。只要 query_pathkeys 的某个前缀覆盖了整个连接条件，
+ * 就可以仅使用该前缀。如果做不到这一点，我们会尝试把"更热门"的键（即具有最多
+ * 未匹配 EquivalenceClass 对等成员的键）排在前面，以期使生成的排序顺序能用于
+ * 尽可能多的更高层归并连接。
  */
 List *
 select_outer_pathkeys_for_merge(PlannerInfo *root,
@@ -1668,13 +1566,12 @@ select_outer_pathkeys_for_merge(PlannerInfo *root,
 	ListCell   *lc;
 	int			j;
 
-	/* Might have no mergeclauses */
+	/* 可能没有归并子句 */
 	if (nClauses == 0)
 		return NIL;
 
 	/*
-	 * Make arrays of the ECs used by the mergeclauses (dropping any
-	 * duplicates) and their "popularity" scores.
+	 * 构造归并子句所使用 EC 的数组（丢弃重复项）及其"热门度"得分数组。
 	 */
 	ecs = (EquivalenceClass **) palloc(nClauses * sizeof(EquivalenceClass *));
 	scores = (int *) palloc(nClauses * sizeof(int));
@@ -1687,7 +1584,7 @@ select_outer_pathkeys_for_merge(PlannerInfo *root,
 		int			score;
 		ListCell   *lc2;
 
-		/* get the outer eclass */
+		/* 获取外层等价类 */
 		update_mergeclause_eclasses(root, rinfo);
 
 		if (rinfo->outer_is_left)
@@ -1695,7 +1592,7 @@ select_outer_pathkeys_for_merge(PlannerInfo *root,
 		else
 			oeclass = rinfo->right_ec;
 
-		/* reject duplicates */
+		/* 剔除重复项 */
 		for (j = 0; j < necs; j++)
 		{
 			if (ecs[j] == oeclass)
@@ -1704,16 +1601,16 @@ select_outer_pathkeys_for_merge(PlannerInfo *root,
 		if (j < necs)
 			continue;
 
-		/* compute score */
+		/* 计算得分 */
 		score = 0;
 		foreach(lc2, oeclass->ec_members)
 		{
 			EquivalenceMember *em = (EquivalenceMember *) lfirst(lc2);
 
-			/* Child members should not exist in ec_members */
+			/* ec_members 中不应存在子成员 */
 			Assert(!em->em_is_child);
 
-			/* Potential future join partner? */
+			/* 潜在的未来连接伙伴？ */
 			if (!em->em_is_const &&
 				!bms_overlap(em->em_relids, joinrel->relids))
 				score++;
@@ -1725,12 +1622,10 @@ select_outer_pathkeys_for_merge(PlannerInfo *root,
 	}
 
 	/*
-	 * Find out if we have all the ECs mentioned in query_pathkeys; if so we
-	 * can generate a sort order that's also useful for final output. If we
-	 * only have a prefix of the query_pathkeys, and that prefix is the entire
-	 * join condition, then it's useful to use the prefix as the pathkeys as
-	 * this increases the chances that an incremental sort will be able to be
-	 * used by the upper planner.
+	 * 检查我们是否拥有 query_pathkeys 中提及的所有 EC；如果有，就能生成一个
+	 * 对最终输出同样有用的排序顺序。如果我们只拥有 query_pathkeys 的某个前缀，
+	 * 且该前缀就是整个连接条件，那么将该前缀用作路径键同样有用，因为这增加了
+	 * 上层规划器使用增量排序的机会。
 	 */
 	if (root->query_pathkeys)
 	{
@@ -1744,19 +1639,19 @@ select_outer_pathkeys_for_merge(PlannerInfo *root,
 			for (j = 0; j < necs; j++)
 			{
 				if (ecs[j] == query_ec)
-					break;		/* found match */
+					break;		/* 找到匹配 */
 			}
 			if (j >= necs)
-				break;			/* didn't find match */
+				break;			/* 未找到匹配 */
 
 			matches++;
 		}
-		/* if we got to the end of the list, we have them all */
+		/* 如果到达了列表末尾，说明我们已全部拥有 */
 		if (lc == NULL)
 		{
-			/* copy query_pathkeys as starting point for our output */
+			/* 拷贝 query_pathkeys 作为输出的起点 */
 			pathkeys = list_copy(root->query_pathkeys);
-			/* mark their ECs as already-emitted */
+			/* 将其 EC 标记为已输出 */
 			foreach(lc, root->query_pathkeys)
 			{
 				PathKey    *query_pathkey = (PathKey *) lfirst(lc);
@@ -1774,16 +1669,15 @@ select_outer_pathkeys_for_merge(PlannerInfo *root,
 		}
 
 		/*
-		 * If we didn't match to all of the query_pathkeys, but did match to
-		 * all of the join clauses then we'll make use of these as partially
-		 * sorted input is better than nothing for the upper planner as it may
-		 * lead to incremental sorts instead of full sorts.
+		 * 如果我们没有匹配到所有 query_pathkeys，但确实匹配到了所有连接子句，
+		 * 那么我们也会利用这些前缀，因为部分排序的输入对上层规划器而言总比没有好，
+		 * 它可能会促成增量排序而非完全排序。
 		 */
 		else if (matches == nClauses)
 		{
 			pathkeys = list_copy_head(root->query_pathkeys, matches);
 
-			/* we have all of the join pathkeys, so nothing more to do */
+			/* 我们已拥有所有连接路径键，因此无需再做处理 */
 			pfree(ecs);
 			pfree(scores);
 
@@ -1792,9 +1686,8 @@ select_outer_pathkeys_for_merge(PlannerInfo *root,
 	}
 
 	/*
-	 * Add remaining ECs to the list in popularity order, using a default sort
-	 * ordering.  (We could use qsort() here, but the list length is usually
-	 * so small it's not worth it.)
+	 * 按热门度顺序将剩余 EC 添加到列表中，并使用默认排序顺序。（这里本来可以用
+	 * qsort()，但列表长度通常很小，不值得这么做。）
 	 */
 	for (;;)
 	{
@@ -1814,7 +1707,7 @@ select_outer_pathkeys_for_merge(PlannerInfo *root,
 			}
 		}
 		if (best_score < 0)
-			break;				/* all done */
+			break;				/* 全部完成 */
 		ec = ecs[best_j];
 		scores[best_j] = -1;
 		pathkey = make_canonical_pathkey(root,
@@ -1822,7 +1715,7 @@ select_outer_pathkeys_for_merge(PlannerInfo *root,
 										 linitial_oid(ec->ec_opfamilies),
 										 COMPARE_LT,
 										 false);
-		/* can't be redundant because no duplicate ECs */
+		/* 不可能冗余，因为没有重复的 EC */
 		Assert(!pathkey_is_redundant(pathkey, pathkeys));
 		pathkeys = lappend(pathkeys, pathkey);
 	}
@@ -1835,24 +1728,19 @@ select_outer_pathkeys_for_merge(PlannerInfo *root,
 
 /*
  * make_inner_pathkeys_for_merge
- *	  Builds a pathkey list representing the explicit sort order that
- *	  must be applied to an inner path to make it usable with the
- *	  given mergeclauses.
+ * 	  构建路径键列表，表示必须应用于内层路径以使其能与给定归并子句配合使用的
+ * 	  显式排序顺序。
  *
- * 'mergeclauses' is a list of RestrictInfos for the mergejoin clauses
- *			that will be used in a merge join, in order.
- * 'outer_pathkeys' are the already-known canonical pathkeys for the outer
- *			side of the join.
+ * "mergeclauses" 是将在归并连接中按顺序使用的归并连接子句 RestrictInfo 列表。
+ * "outer_pathkeys" 是连接外侧已知的规范路径键。
  *
- * The restrictinfos must be marked (via outer_is_left) to show which side
- * of each clause is associated with the current outer path.  (See
- * select_mergejoin_clauses())
+ * 必须（通过 outer_is_left）标记这些 restrictinfos，以指明每条子句的哪一侧
+ * 与当前外层路径相关联。（参见 select_mergejoin_clauses()）
  *
- * Returns a pathkeys list that can be applied to the inner relation.
+ * 返回可应用于内层关系的路径键列表。
  *
- * Note that it is not this routine's job to decide whether sorting is
- * actually needed for a particular input path.  Assume a sort is necessary;
- * just make the keys, eh?
+ * 注意，决定特定输入路径是否实际需要排序并不是此例程的工作。
+ * 只需假设必须排序，生成路径键就行了。
  */
 List *
 make_inner_pathkeys_for_merge(PlannerInfo *root,
@@ -1889,8 +1777,8 @@ make_inner_pathkeys_for_merge(PlannerInfo *root,
 			ieclass = rinfo->left_ec;
 		}
 
-		/* outer eclass should match current or next pathkeys */
-		/* we check this carefully for debugging reasons */
+		/* 外层等价类应匹配当前或下一个路径键 */
+		/* 出于调试原因，我们仔细检查这一点 */
 		if (oeclass != lastoeclass)
 		{
 			if (!lop)
@@ -1903,9 +1791,8 @@ make_inner_pathkeys_for_merge(PlannerInfo *root,
 		}
 
 		/*
-		 * Often, we'll have same EC on both sides, in which case the outer
-		 * pathkey is also canonical for the inner side, and we can skip a
-		 * useless search.
+		 * 通常两侧会有相同的 EC，此时外层路径键对内侧也是规范的，
+		 * 我们可以跳过无意义的搜索。
 		 */
 		if (ieclass == oeclass)
 			pathkey = opathkey;
@@ -1917,13 +1804,11 @@ make_inner_pathkeys_for_merge(PlannerInfo *root,
 											 opathkey->pk_nulls_first);
 
 		/*
-		 * Don't generate redundant pathkeys (which can happen if multiple
-		 * mergeclauses refer to the same EC).  Because we do this, the output
-		 * pathkey list isn't necessarily ordered like the mergeclauses, which
-		 * complicates life for create_mergejoin_plan().  But if we didn't,
-		 * we'd have a noncanonical sort key list, which would be bad; for one
-		 * reason, it certainly wouldn't match any available sort order for
-		 * the input relation.
+		 * 不要生成冗余路径键（如果多个归并子句引用同一个 EC，就可能发生这种情况）。
+		 * 正因为如此，输出路径键列表的顺序不一定与归并子句一致，这使
+		 * create_mergejoin_plan() 的工作变复杂了。但如果我们不这么做，就会得到
+		 * 非规范的排序键列表，那将非常糟糕；其中一个原因是它肯定无法匹配输入关系
+		 * 的任何已有排序顺序。
 		 */
 		if (!pathkey_is_redundant(pathkey, pathkeys))
 			pathkeys = lappend(pathkeys, pathkey);
@@ -1934,28 +1819,23 @@ make_inner_pathkeys_for_merge(PlannerInfo *root,
 
 /*
  * trim_mergeclauses_for_inner_pathkeys
- *	  This routine trims a list of mergeclauses to include just those that
- *	  work with a specified ordering for the join's inner relation.
+ * 	  此例程裁剪归并子句列表，使其仅包含适用于连接内层关系指定排序顺序的
+ * 	  那些子句。
  *
- * 'mergeclauses' is a list of RestrictInfos for mergejoin clauses for the
- *			join relation being formed, in an order known to work for the
- *			currently-considered sort ordering of the join's outer rel.
- * 'pathkeys' is a pathkeys list showing the ordering of an inner-rel path;
- *			it should be equal to, or a truncation of, the result of
- *			make_inner_pathkeys_for_merge for these mergeclauses.
+ * "mergeclauses" 是待形成连接关系的归并连接子句 RestrictInfo 列表，其顺序
+ * 			已知适用于连接外层关系当前考虑的排序顺序。
+ * "pathkeys" 是显示内层关系路径排序顺序的路径键列表；它应等于或为
+ * 			make_inner_pathkeys_for_merge 对这些归并子句返回结果的截断。
  *
- * What we return will be a prefix of the given mergeclauses list.
+ * 我们返回的结果将是给定 mergeclauses 列表的一个前缀。
  *
- * We need this logic because make_inner_pathkeys_for_merge's result isn't
- * necessarily in the same order as the mergeclauses.  That means that if we
- * consider an inner-rel pathkey list that is a truncation of that result,
- * we might need to drop mergeclauses even though they match a surviving inner
- * pathkey.  This happens when they are to the right of a mergeclause that
- * matches a removed inner pathkey.
+ * 我们需要这一逻辑，是因为 make_inner_pathkeys_for_merge 的结果顺序不一定
+ * 与 mergeclauses 相同。这意味着如果我们考虑的内层关系路径键列表是该结果的
+ * 截断，即使某些归并子句匹配了保留下来的内层路径键，我们仍可能需要丢弃它们。
+ * 这种情况发生在它们位于匹配被移除内层路径键的归并子句右侧之时。
  *
- * The mergeclauses must be marked (via outer_is_left) to show which side
- * of each clause is associated with the current outer path.  (See
- * select_mergejoin_clauses())
+ * 必须（通过 outer_is_left）标记这些 mergeclauses，以指明每条子句的哪一侧
+ * 与当前外层路径相关联。（参见 select_mergejoin_clauses()）
  */
 List *
 trim_mergeclauses_for_inner_pathkeys(PlannerInfo *root,
@@ -1969,36 +1849,36 @@ trim_mergeclauses_for_inner_pathkeys(PlannerInfo *root,
 	ListCell   *lip;
 	ListCell   *i;
 
-	/* No pathkeys => no mergeclauses (though we don't expect this case) */
+	/* 无路径键 => 无归并子句（不过我们不预期出现此情形） */
 	if (pathkeys == NIL)
 		return NIL;
-	/* Initialize to consider first pathkey */
+	/* 初始化以考虑第一个路径键 */
 	lip = list_head(pathkeys);
 	pathkey = (PathKey *) lfirst(lip);
 	pathkey_ec = pathkey->pk_eclass;
 	lip = lnext(pathkeys, lip);
 	matched_pathkey = false;
 
-	/* Scan mergeclauses to see how many we can use */
+	/* 扫描 mergeclauses 以查看可使用多少条 */
 	foreach(i, mergeclauses)
 	{
 		RestrictInfo *rinfo = (RestrictInfo *) lfirst(i);
 		EquivalenceClass *clause_ec;
 
-		/* Assume we needn't do update_mergeclause_eclasses again here */
+		/* 假设此处无需再次调用 update_mergeclause_eclasses */
 
-		/* Check clause's inner-rel EC against current pathkey */
+		/* 对照当前路径键检查子句的内层关系 EC */
 		clause_ec = rinfo->outer_is_left ?
 			rinfo->right_ec : rinfo->left_ec;
 
-		/* If we don't have a match, attempt to advance to next pathkey */
+		/* 如果不匹配，尝试前进到下一个路径键 */
 		if (clause_ec != pathkey_ec)
 		{
-			/* If we had no clauses matching this inner pathkey, must stop */
+			/* 如果没有匹配当前内层路径键的子句，必须停止 */
 			if (!matched_pathkey)
 				break;
 
-			/* Advance to next inner pathkey, if any */
+			/* 如果还有下一个内层路径键，则前进到下一个 */
 			if (lip == NULL)
 				break;
 			pathkey = (PathKey *) lfirst(lip);
@@ -2007,7 +1887,7 @@ trim_mergeclauses_for_inner_pathkeys(PlannerInfo *root,
 			matched_pathkey = false;
 		}
 
-		/* If mergeclause matches current inner pathkey, we can use it */
+		/* 如果归并子句匹配当前内层路径键，就可以使用它 */
 		if (clause_ec == pathkey_ec)
 		{
 			new_mergeclauses = lappend(new_mergeclauses, rinfo);
@@ -2015,7 +1895,7 @@ trim_mergeclauses_for_inner_pathkeys(PlannerInfo *root,
 		}
 		else
 		{
-			/* Else, no hope of adding any more mergeclauses */
+			/* 否则，无法再添加更多归并子句 */
 			break;
 		}
 	}
@@ -2025,32 +1905,26 @@ trim_mergeclauses_for_inner_pathkeys(PlannerInfo *root,
 
 
 /****************************************************************************
- *		PATHKEY USEFULNESS CHECKS
+ * 		路径键有用性检查
  *
- * We only want to remember as many of the pathkeys of a path as have some
- * potential use, either for subsequent mergejoins or for meeting the query's
- * requested output ordering.  This ensures that add_path() won't consider
- * a path to have a usefully different ordering unless it really is useful.
- * These routines check for usefulness of given pathkeys.
+ * 我们只想保留一条路径中那些具有某种潜在用途的路径键，无论是用于后续的
+ * 归并连接，还是用于满足查询所请求的输出排序顺序。这确保了 add_path() 不会
+ * 将某条路径视为具有实质不同的排序顺序，除非它真的有用。这些例程用于检查
+ * 给定路径键的有用性。
  ****************************************************************************/
 
 /*
  * pathkeys_useful_for_merging
- *		Count the number of pathkeys that may be useful for mergejoins
- *		above the given relation.
+ * 		统计可能对给定关系之上的归并连接有用的路径键数量。
  *
- * We consider a pathkey potentially useful if it corresponds to the merge
- * ordering of either side of any joinclause for the rel.  This might be
- * overoptimistic, since joinclauses that require different other relations
- * might never be usable at the same time, but trying to be exact is likely
- * to be more trouble than it's worth.
+ * 如果某个路径键对应于该关系任何连接子句任一侧的归并顺序，我们就认为它
+ * 可能有用。这可能过于乐观，因为需要不同其他关系的连接子句可能永远无法
+ * 同时使用，但试图做到精确可能得不偿失。
  *
- * To avoid doubling the number of mergejoin paths considered, we would like
- * to consider only one of the two scan directions (ASC or DESC) as useful
- * for merging for any given target column.  The choice is arbitrary unless
- * one of the directions happens to match an ORDER BY key, in which case
- * that direction should be preferred, in hopes of avoiding a final sort step.
- * right_merge_direction() implements this heuristic.
+ * 为避免让所考虑的归并连接路径数量翻倍，对于任意给定目标列，我们希望只把
+ * 两个扫描方向（ASC 或 DESC）之一视为对归并有用。除非其中一个方向恰好匹配
+ * 某个 ORDER BY 键，否则这种选择是任意的；若匹配，则应优先选择该方向，
+ * 以期避免最终的排序步骤。right_merge_direction() 实现了这一启发式规则。
  */
 static int
 pathkeys_useful_for_merging(PlannerInfo *root, RelOptInfo *rel, List *pathkeys)
@@ -2064,14 +1938,13 @@ pathkeys_useful_for_merging(PlannerInfo *root, RelOptInfo *rel, List *pathkeys)
 		bool		matched = false;
 		ListCell   *j;
 
-		/* If "wrong" direction, not useful for merging */
+		/* 如果方向"错误"，则对归并无用 */
 		if (!right_merge_direction(root, pathkey))
 			break;
 
 		/*
-		 * First look into the EquivalenceClass of the pathkey, to see if
-		 * there are any members not yet joined to the rel.  If so, it's
-		 * surely possible to generate a mergejoin clause using them.
+		 * 首先查看该路径键的 EquivalenceClass，检查是否还有尚未连接到当前关系的
+		 * 成员。如果有，肯定可以使用它们生成归并连接子句。
 		 */
 		if (rel->has_eclass_joins &&
 			eclass_useful_for_merging(root, pathkey->pk_eclass, rel))
@@ -2079,9 +1952,8 @@ pathkeys_useful_for_merging(PlannerInfo *root, RelOptInfo *rel, List *pathkeys)
 		else
 		{
 			/*
-			 * Otherwise search the rel's joininfo list, which contains
-			 * non-EquivalenceClass-derivable join clauses that might
-			 * nonetheless be mergejoinable.
+			 * 否则搜索该关系的 joininfo 列表，其中包含无法从 EquivalenceClass 派生的
+			 * 连接子句，但它们仍可能是可归并连接的。
 			 */
 			foreach(j, rel->joininfo)
 			{
@@ -2101,9 +1973,8 @@ pathkeys_useful_for_merging(PlannerInfo *root, RelOptInfo *rel, List *pathkeys)
 		}
 
 		/*
-		 * If we didn't find a mergeclause, we're done --- any additional
-		 * sort-key positions in the pathkeys are useless.  (But we can still
-		 * mergejoin if we found at least one mergeclause.)
+		 * 如果我们没有找到归并子句，就结束了 --- 路径键中的任何附加排序键位置
+		 * 都无用。（不过，只要我们至少找到了一条归并子句，仍然可以进行归并连接。）
 		 */
 		if (matched)
 			useful++;
@@ -2116,8 +1987,7 @@ pathkeys_useful_for_merging(PlannerInfo *root, RelOptInfo *rel, List *pathkeys)
 
 /*
  * right_merge_direction
- *		Check whether the pathkey embodies the preferred sort direction
- *		for merging its target column.
+ * 		检查该路径键是否体现了归并其目标列时偏好的排序方向。
  */
 static bool
 right_merge_direction(PlannerInfo *root, PathKey *pathkey)
@@ -2132,23 +2002,21 @@ right_merge_direction(PlannerInfo *root, PathKey *pathkey)
 			pathkey->pk_opfamily == query_pathkey->pk_opfamily)
 		{
 			/*
-			 * Found a matching query sort column.  Prefer this pathkey's
-			 * direction iff it matches.  Note that we ignore pk_nulls_first,
-			 * which means that a sort might be needed anyway ... but we still
-			 * want to prefer only one of the two possible directions, and we
-			 * might as well use this one.
+			 * 找到了匹配的查询排序列。当且仅当方向匹配时，偏好此路径键的方向。
+			 * 注意我们忽略了 pk_nulls_first，这意味着无论如何都可能需要排序...
+			 * 但我们仍然只想偏好两个可能方向之一，不妨就用这一个。
 			 */
 			return (pathkey->pk_cmptype == query_pathkey->pk_cmptype);
 		}
 	}
 
-	/* If no matching ORDER BY request, prefer the ASC direction */
+	/* 如果没有匹配的 ORDER BY 请求，偏好 ASC 方向 */
 	return (pathkey->pk_cmptype == COMPARE_LT);
 }
 
 /*
  * count_common_leading_pathkeys_ordered
- *		Returns the number of leading pathkeys which both lists have in common
+ * 		返回两个列表共有的前导路径键数量
  */
 static int
 count_common_leading_pathkeys_ordered(List *keys1, List *keys2)
@@ -2162,24 +2030,22 @@ count_common_leading_pathkeys_ordered(List *keys1, List *keys2)
 
 /*
  * count_common_leading_pathkeys_unordered
- *		Returns the number of leading PathKeys in 'keys2' which exist in
- *		'keys1'.
+ * 		返回 "keys2" 中存在于 "keys1" 里的前导 PathKey 数量。
  */
 static int
 count_common_leading_pathkeys_unordered(List *keys1, List *keys2)
 {
 	int			ncommon = 0;
 
-	/* No point in searching keys2 when keys1 is empty */
+	/* 当 keys1 为空时没有必要搜索 keys2 */
 	if (keys1 == NIL)
 		return 0;
 
-	/* walk keys2 and search for matching PathKeys in keys1 */
+	/* 遍历 keys2 并在 keys1 中搜索匹配的 PathKey */
 	foreach_node(PathKey, pathkey, keys2)
 	{
 		/*
-		 * return the number of matches so far as soon as keys1 doesn't
-		 * contain the given keys2 key.
+		 * 一旦 keys1 不包含给定的 keys2 键，立即返回迄今为止的匹配数量。
 		 */
 		if (!list_member_ptr(keys1, pathkey))
 			break;
@@ -2192,9 +2058,8 @@ count_common_leading_pathkeys_unordered(List *keys1, List *keys2)
 
 /*
  * truncate_useless_pathkeys
- *		Shorten the given PathKey List to just the useful PathKeys.  If all
- *		PathKeys are useful, return the input List, otherwise return a new
- *		List containing only the useful PathKeys.
+ * 		将给定的 PathKey 列表缩短为仅包含有用的 PathKey。如果所有 PathKey
+ * 		都有用，则返回输入列表；否则返回仅包含有用 PathKey 的新列表。
  */
 List *
 truncate_useless_pathkeys(PlannerInfo *root,
@@ -2206,18 +2071,16 @@ truncate_useless_pathkeys(PlannerInfo *root,
 	int			ntotal = list_length(pathkeys);
 
 	/*
-	 * Here we determine how many items in 'pathkeys' might be useful for
-	 * various Path sort ordering requirements the planner has.  Operations
-	 * such as ORDER BY require a Path's pathkeys to match the PathKeys of the
-	 * ORDER BY in the same order, however operations such as GROUP BY and
-	 * DISTINCT are less critical as a Unique or GroupAggregate only need to
-	 * care that all PathKeys exist in their subpath, and don't need to care
-	 * if they're in the same order as the clause in the query.
+	 * 在这里我们确定 "pathkeys" 中有多少项可能对规划器所具有的各种路径排序
+	 * 要求有用。像 ORDER BY 这样的操作要求路径的 pathkeys 以相同顺序匹配
+	 * ORDER BY 的 PathKey，而 GROUP BY 和 DISTINCT 等操作则没那么严格，
+	 * 因为 Unique 或 GroupAggregate 只需关心所有 PathKey 都存在于其子路径中，
+	 * 而不必关心它们是否与查询子句中的顺序相同。
 	 */
 	nuseful = count_common_leading_pathkeys_ordered(root->sort_pathkeys,
 													pathkeys);
 
-	/* Short-circuit at any point we discover *all* pathkeys are useful */
+	/* 一旦发现*全部*路径键都有用，就在任意点短路返回 */
 	if (nuseful == ntotal)
 		return pathkeys;
 
@@ -2235,10 +2098,9 @@ truncate_useless_pathkeys(PlannerInfo *root,
 	nuseful = Max(nuseful, nuseful2);
 
 	/*
-	 * Check if these pathkeys are useful for GROUP BY or DISTINCT.  The order
-	 * of the pathkeys does not matter here as Unique and GroupAggregate for
-	 * these operations can take advantage of Paths presorted by any of the
-	 * GROUP BY/DISTINCT pathkeys.
+	 * 检查这些路径键是否对 GROUP BY 或 DISTINCT 有用。这里的路径键顺序
+	 * 无关紧要，因为用于这些操作的 Unique 和 GroupAggregate 可以利用按
+	 * 任意 GROUP BY/DISTINCT 路径键预排序的路径。
 	 */
 	nuseful2 = count_common_leading_pathkeys_unordered(root->group_pathkeys,
 													   pathkeys);
@@ -2255,16 +2117,15 @@ truncate_useless_pathkeys(PlannerInfo *root,
 	nuseful = Max(nuseful, nuseful2);
 
 	/*
-	 * Finally, check how many PathKeys might be useful for Merge Joins.  This
-	 * is a bit more expensive, so do it last and only if we've not figured
-	 * out that all the pathkeys are useful already.
+	 * 最后，检查有多少 PathKey 可能对归并连接有用。这一步开销稍大，
+	 * 因此放在最后，并且仅在我们尚未认定全部路径键都有用时才执行。
 	 */
 	nuseful2 = pathkeys_useful_for_merging(root, rel, pathkeys);
 	nuseful = Max(nuseful, nuseful2);
 
 	/*
-	 * Note: not safe to modify input list destructively, but we can avoid
-	 * copying the list if we're not actually going to change it
+	 * 注意：破坏性地修改输入列表是不安全的，但如果我们实际上不打算修改它，
+	 * 就可以避免拷贝列表
 	 */
 	if (nuseful == ntotal)
 		return pathkeys;
@@ -2274,26 +2135,24 @@ truncate_useless_pathkeys(PlannerInfo *root,
 
 /*
  * has_useful_pathkeys
- *		Detect whether the specified rel could have any pathkeys that are
- *		useful according to truncate_useless_pathkeys().
+ * 		检测根据 truncate_useless_pathkeys()，指定关系是否可能拥有任何
+ * 		有用的路径键。
  *
- * This is a cheap test that lets us skip building pathkeys at all in very
- * simple queries.  It's OK to err in the direction of returning "true" when
- * there really aren't any usable pathkeys, but erring in the other direction
- * is bad --- so keep this in sync with the routines above!
+ * 这是一项廉价测试，使我们在非常简单的查询中可以完全跳过构建路径键。
+ * 在实际上没有可用路径键时误返回 "true" 是可以接受的，但反向误判则很糟糕
+ * --- 因此请使此函数与上述例程保持同步！
  *
- * We could make the test more complex, for example checking to see if any of
- * the joinclauses are really mergejoinable, but that likely wouldn't win
- * often enough to repay the extra cycles.  Queries with neither a join nor
- * a sort are reasonably common, though, so this much work seems worthwhile.
+ * 我们可以让这个测试更复杂，例如检查是否真有任何连接子句可归并连接，
+ * 但这很可能不足以赢回额外消耗的 CPU 周期。不过既无连接也无排序的查询
+ * 相当常见，因此做这么多工作似乎是值得的。
  */
 bool
 has_useful_pathkeys(PlannerInfo *root, RelOptInfo *rel)
 {
 	if (rel->joininfo != NIL || rel->has_eclass_joins)
-		return true;			/* might be able to use pathkeys for merging */
+		return true;			/* 可能可以将路径键用于归并 */
 	if (root->query_pathkeys != NIL)
-		return true;			/* the upper planner might need them */
+		return true;			/* 上层规划器可能需要它们 */
 
-	return false;				/* definitely useless */
+	return false;				/* 肯定无用 */
 }

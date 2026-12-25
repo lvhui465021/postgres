@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * nodeBitmapIndexscan.c
- *	  Routines to support bitmapped index scans of relations
+ * 	  支持对关系进行位图索引扫描的例程
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -13,11 +13,11 @@
  *-------------------------------------------------------------------------
  */
 /*
- * INTERFACE ROUTINES
- *		MultiExecBitmapIndexScan	scans a relation using index.
- *		ExecInitBitmapIndexScan		creates and initializes state info.
- *		ExecReScanBitmapIndexScan	prepares to rescan the plan.
- *		ExecEndBitmapIndexScan		releases all storage.
+ * 接口例程
+ * 		MultiExecBitmapIndexScan	使用索引扫描关系。
+ * 		ExecInitBitmapIndexScan		创建并初始化状态信息。
+ * 		ExecReScanBitmapIndexScan	准备重新扫描计划。
+ * 		ExecEndBitmapIndexScan		释放所有存储。
  */
 #include "postgres.h"
 
@@ -31,9 +31,9 @@
 
 
 /* ----------------------------------------------------------------
- *		ExecBitmapIndexScan
+ * 		ExecBitmapIndexScan
  *
- *		stub for pro forma compliance
+ * 		用于形式合规的存根函数
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -44,7 +44,7 @@ ExecBitmapIndexScan(PlanState *pstate)
 }
 
 /* ----------------------------------------------------------------
- *		MultiExecBitmapIndexScan(node)
+ * 		函数：MultiExecBitmapIndexScan(node)
  * ----------------------------------------------------------------
  */
 Node *
@@ -55,20 +55,17 @@ MultiExecBitmapIndexScan(BitmapIndexScanState *node)
 	double		nTuples = 0;
 	bool		doscan;
 
-	/* must provide our own instrumentation support */
+	/* 必须提供我们自己的性能插桩支持 */
 	if (node->ss.ps.instrument)
 		InstrStartNode(node->ss.ps.instrument);
 
 	/*
-	 * extract necessary information from index scan node
+	 * 从索引扫描节点提取必要信息
 	 */
 	scandesc = node->biss_ScanDesc;
 
 	/*
-	 * If we have runtime keys and they've not already been set up, do it now.
-	 * Array keys are also treated as runtime keys; note that if ExecReScan
-	 * returns with biss_RuntimeKeysReady still false, then there is an empty
-	 * array key so we should do nothing.
+	 * 如果有运行期键且尚未设置，则现在设置。数组键也被视为运行期键；注意如果 ExecReScan 返回时 biss_RuntimeKeysReady 仍为 false，则说明存在空数组键，因此我们不应做任何事。
 	 */
 	if (!node->biss_RuntimeKeysReady &&
 		(node->biss_NumRuntimeKeys != 0 || node->biss_NumArrayKeys != 0))
@@ -80,26 +77,23 @@ MultiExecBitmapIndexScan(BitmapIndexScanState *node)
 		doscan = true;
 
 	/*
-	 * Prepare the result bitmap.  Normally we just create a new one to pass
-	 * back; however, our parent node is allowed to store a pre-made one into
-	 * node->biss_result, in which case we just OR our tuple IDs into the
-	 * existing bitmap.  (This saves needing explicit UNION steps.)
+	 * 准备结果位图。通常我们只是创建一个新的传回；不过，允许父节点将预先创建的位图存入 node->biss_result，此时我们只需将元组 ID 按位或（OR）合并到现有位图中。（这省去了显式的 UNION 步骤。）
 	 */
 	if (node->biss_result)
 	{
 		tbm = node->biss_result;
-		node->biss_result = NULL;	/* reset for next time */
+		node->biss_result = NULL;	/* 重置以备下次使用 */
 	}
 	else
 	{
-		/* XXX should we use less than work_mem for this? */
+		/* XXX 这里是否应该使用小于 work_mem 的值？ */
 		tbm = tbm_create(work_mem * (Size) 1024,
 						 ((BitmapIndexScan *) node->ss.ps.plan)->isshared ?
 						 node->ss.ps.state->es_query_dsa : NULL);
 	}
 
 	/*
-	 * Get TIDs from index and insert into bitmap
+	 * 从索引获取 TID 并插入位图
 	 */
 	while (doscan)
 	{
@@ -109,13 +103,13 @@ MultiExecBitmapIndexScan(BitmapIndexScanState *node)
 
 		doscan = ExecIndexAdvanceArrayKeys(node->biss_ArrayKeys,
 										   node->biss_NumArrayKeys);
-		if (doscan)				/* reset index scan */
+		if (doscan)				/* 重置索引扫描 */
 			index_rescan(node->biss_ScanDesc,
 						 node->biss_ScanKeys, node->biss_NumScanKeys,
 						 NULL, 0);
 	}
 
-	/* must provide our own instrumentation support */
+	/* 必须提供我们自己的性能插桩支持 */
 	if (node->ss.ps.instrument)
 		InstrStopNode(node->ss.ps.instrument, nTuples);
 
@@ -123,10 +117,9 @@ MultiExecBitmapIndexScan(BitmapIndexScanState *node)
 }
 
 /* ----------------------------------------------------------------
- *		ExecReScanBitmapIndexScan(node)
+ * 		ExecReScanBitmapIndexScan(node)
  *
- *		Recalculates the values of any scan keys whose value depends on
- *		information known at runtime, then rescans the indexed relation.
+ * 		重新计算任何其值依赖于运行期信息的扫描键的值，然后重新扫描被索引的关系。
  * ----------------------------------------------------------------
  */
 void
@@ -135,20 +128,15 @@ ExecReScanBitmapIndexScan(BitmapIndexScanState *node)
 	ExprContext *econtext = node->biss_RuntimeContext;
 
 	/*
-	 * Reset the runtime-key context so we don't leak memory as each outer
-	 * tuple is scanned.  Note this assumes that we will recalculate *all*
-	 * runtime keys on each call.
+	 * 重置运行期键上下文，以免在扫描每个外层元组时泄漏内存。注意：这假定我们在每次调用时都会重新计算*所有*运行期键。
 	 */
 	if (econtext)
 		ResetExprContext(econtext);
 
 	/*
-	 * If we are doing runtime key calculations (ie, any of the index key
-	 * values weren't simple Consts), compute the new key values.
+	 * 如果正在执行运行期键计算（即任何索引键值不是简单的 Const），则计算新的键值。
 	 *
-	 * Array keys are also treated as runtime keys; note that if we return
-	 * with biss_RuntimeKeysReady still false, then there is an empty array
-	 * key so no index scan is needed.
+	 * 数组键也被视为运行期键；注意如果返回时 biss_RuntimeKeysReady 仍为 false，则说明存在空数组键，因此不需要索引扫描。
 	 */
 	if (node->biss_NumRuntimeKeys != 0)
 		ExecIndexEvalRuntimeKeys(econtext,
@@ -162,7 +150,7 @@ ExecReScanBitmapIndexScan(BitmapIndexScanState *node)
 	else
 		node->biss_RuntimeKeysReady = true;
 
-	/* reset index scan */
+	/* 重置索引扫描 */
 	if (node->biss_RuntimeKeysReady)
 		index_rescan(node->biss_ScanDesc,
 					 node->biss_ScanKeys, node->biss_NumScanKeys,
@@ -170,7 +158,7 @@ ExecReScanBitmapIndexScan(BitmapIndexScanState *node)
 }
 
 /* ----------------------------------------------------------------
- *		ExecEndBitmapIndexScan
+ * 		ExecEndBitmapIndexScan
  * ----------------------------------------------------------------
  */
 void
@@ -180,15 +168,13 @@ ExecEndBitmapIndexScan(BitmapIndexScanState *node)
 	IndexScanDesc indexScanDesc;
 
 	/*
-	 * extract information from the node
+	 * 从节点提取信息
 	 */
 	indexRelationDesc = node->biss_RelationDesc;
 	indexScanDesc = node->biss_ScanDesc;
 
 	/*
-	 * When ending a parallel worker, copy the statistics gathered by the
-	 * worker back into shared memory so that it can be picked up by the main
-	 * process to report in EXPLAIN ANALYZE
+	 * 在结束并行工作进程时，将工作进程收集的统计信息复制回共享内存，以便主进程拾取并在 EXPLAIN ANALYZE 中报告
 	 */
 	if (node->biss_SharedInfo != NULL && IsParallelWorker())
 	{
@@ -198,16 +184,13 @@ ExecEndBitmapIndexScan(BitmapIndexScanState *node)
 		winstrument = &node->biss_SharedInfo->winstrument[ParallelWorkerNumber];
 
 		/*
-		 * We have to accumulate the stats rather than performing a memcpy.
-		 * When a Gather/GatherMerge node finishes it will perform planner
-		 * shutdown on the workers.  On rescan it will spin up new workers
-		 * which will have a new BitmapIndexScanState and zeroed stats.
+		 * 我们必须累加统计信息，而不是执行 memcpy。当 Gather/GatherMerge 节点完成时，它会关闭工作进程。在重新扫描时，它会启动新的工作进程，这些进程将拥有全新的 BitmapIndexScanState 和归零的统计信息。
 		 */
 		winstrument->nsearches += node->biss_Instrument->nsearches;
 	}
 
 	/*
-	 * close the index relation (no-op if we didn't open it)
+	 * 关闭索引关系（若未打开则为空操作）
 	 */
 	if (indexScanDesc)
 		index_endscan(indexScanDesc);
@@ -216,9 +199,9 @@ ExecEndBitmapIndexScan(BitmapIndexScanState *node)
 }
 
 /* ----------------------------------------------------------------
- *		ExecInitBitmapIndexScan
+ * 		ExecInitBitmapIndexScan
  *
- *		Initializes the index scan's state information.
+ * 		初始化索引扫描的状态信息。
  * ----------------------------------------------------------------
  */
 BitmapIndexScanState *
@@ -227,70 +210,64 @@ ExecInitBitmapIndexScan(BitmapIndexScan *node, EState *estate, int eflags)
 	BitmapIndexScanState *indexstate;
 	LOCKMODE	lockmode;
 
-	/* check for unsupported flags */
+	/* 检查不支持的标志 */
 	Assert(!(eflags & (EXEC_FLAG_BACKWARD | EXEC_FLAG_MARK)));
 
 	/*
-	 * create state structure
+	 * 创建状态结构体
 	 */
 	indexstate = makeNode(BitmapIndexScanState);
 	indexstate->ss.ps.plan = (Plan *) node;
 	indexstate->ss.ps.state = estate;
 	indexstate->ss.ps.ExecProcNode = ExecBitmapIndexScan;
 
-	/* normally we don't make the result bitmap till runtime */
+	/* 通常直到运行期才创建结果位图 */
 	indexstate->biss_result = NULL;
 
 	/*
-	 * We do not open or lock the base relation here.  We assume that an
-	 * ancestor BitmapHeapScan node is holding AccessShareLock (or better) on
-	 * the heap relation throughout the execution of the plan tree.
+	 * 我们不在这里打开或锁定基关系。我们假定某个祖先 BitmapHeapScan 节点在整个计划树执行期间都在堆关系上持有 AccessShareLock（或更强的锁）。
 	 */
 
 	indexstate->ss.ss_currentRelation = NULL;
 	indexstate->ss.ss_currentScanDesc = NULL;
 
 	/*
-	 * Miscellaneous initialization
+	 * 杂项初始化
 	 *
-	 * We do not need a standard exprcontext for this node, though we may
-	 * decide below to create a runtime-key exprcontext
+	 * 此节点不需要标准的 exprcontext，不过我们可能会在下方决定创建一个运行期键 exprcontext
 	 */
 
 	/*
-	 * initialize child expressions
+	 * 初始化子表达式
 	 *
-	 * We don't need to initialize targetlist or qual since neither are used.
+	 * 无需初始化 targetlist 或 qual，因为两者都不会被使用。
 	 *
-	 * Note: we don't initialize all of the indexqual expression, only the
-	 * sub-parts corresponding to runtime keys (see below).
+	 * 注意：我们不会初始化全部 indexqual 表达式，仅初始化对应于运行期键的子部分（见下文）。
 	 */
 
 	/*
-	 * If we are just doing EXPLAIN (ie, aren't going to run the plan), stop
-	 * here.  This allows an index-advisor plugin to EXPLAIN a plan containing
-	 * references to nonexistent indexes.
+	 * 如果只是执行 EXPLAIN（即不打算运行该计划），则在此停止。这允许索引顾问插件对包含不存在索引引用的计划执行 EXPLAIN。
 	 */
 	if (eflags & EXEC_FLAG_EXPLAIN_ONLY)
 		return indexstate;
 
-	/* Set up instrumentation of bitmap index scans if requested */
+	/* 如有请求，设置位图索引扫描的性能插桩 */
 	if (estate->es_instrument)
 		indexstate->biss_Instrument = palloc0_object(IndexScanInstrumentation);
 
-	/* Open the index relation. */
+	/* 打开索引关系。 */
 	lockmode = exec_rt_fetch(node->scan.scanrelid, estate)->rellockmode;
 	indexstate->biss_RelationDesc = index_open(node->indexid, lockmode);
 
 	/*
-	 * Initialize index-specific scan state
+	 * 初始化索引特定的扫描状态
 	 */
 	indexstate->biss_RuntimeKeysReady = false;
 	indexstate->biss_RuntimeKeys = NULL;
 	indexstate->biss_NumRuntimeKeys = 0;
 
 	/*
-	 * build the index scan keys from the index qualification
+	 * 根据索引过滤条件构建索引扫描键
 	 */
 	ExecIndexBuildScanKeys((PlanState *) indexstate,
 						   indexstate->biss_RelationDesc,
@@ -304,10 +281,7 @@ ExecInitBitmapIndexScan(BitmapIndexScan *node, EState *estate, int eflags)
 						   &indexstate->biss_NumArrayKeys);
 
 	/*
-	 * If we have runtime keys or array keys, we need an ExprContext to
-	 * evaluate them. We could just create a "standard" plan node exprcontext,
-	 * but to keep the code looking similar to nodeIndexscan.c, it seems
-	 * better to stick with the approach of using a separate ExprContext.
+	 * 如果存在运行期键或数组键，我们需要一个 ExprContext 来求值它们。我们本可以创建一个 "标准" 计划节点 exprcontext，但为了使代码与 nodeIndexscan.c 保持相似，似乎最好坚持使用单独 ExprContext 的方法。
 	 */
 	if (indexstate->biss_NumRuntimeKeys != 0 ||
 		indexstate->biss_NumArrayKeys != 0)
@@ -324,7 +298,7 @@ ExecInitBitmapIndexScan(BitmapIndexScan *node, EState *estate, int eflags)
 	}
 
 	/*
-	 * Initialize scan descriptor.
+	 * 初始化扫描描述符。
 	 */
 	indexstate->biss_ScanDesc =
 		index_beginscan_bitmap(indexstate->biss_RelationDesc,
@@ -333,8 +307,7 @@ ExecInitBitmapIndexScan(BitmapIndexScan *node, EState *estate, int eflags)
 							   indexstate->biss_NumScanKeys);
 
 	/*
-	 * If no run-time keys to calculate, go ahead and pass the scankeys to the
-	 * index AM.
+	 * 如果没有需要计算的运行期键，就直接将扫描键传递给索引访问方法（AM）。
 	 */
 	if (indexstate->biss_NumRuntimeKeys == 0 &&
 		indexstate->biss_NumArrayKeys == 0)
@@ -343,16 +316,15 @@ ExecInitBitmapIndexScan(BitmapIndexScan *node, EState *estate, int eflags)
 					 NULL, 0);
 
 	/*
-	 * all done.
+	 * 全部完成。
 	 */
 	return indexstate;
 }
 
 /* ----------------------------------------------------------------
- *		ExecBitmapIndexScanEstimate
+ * 		ExecBitmapIndexScanEstimate
  *
- *		Compute the amount of space we'll need in the parallel
- *		query DSM, and inform pcxt->estimator about our needs.
+ * 		计算我们在并行查询 DSM 中所需的空间大小，并将需求通知 pcxt->estimator。
  * ----------------------------------------------------------------
  */
 void
@@ -361,8 +333,7 @@ ExecBitmapIndexScanEstimate(BitmapIndexScanState *node, ParallelContext *pcxt)
 	Size		size;
 
 	/*
-	 * Parallel bitmap index scans are not supported, but we still need to
-	 * store the scan's instrumentation in DSM during parallel query
+	 * 不支持并行位图索引扫描，但我们仍需在并行查询期间将扫描的性能插桩信息存储在 DSM 中
 	 */
 	if (!node->ss.ps.instrument || pcxt->nworkers == 0)
 		return;
@@ -374,9 +345,9 @@ ExecBitmapIndexScanEstimate(BitmapIndexScanState *node, ParallelContext *pcxt)
 }
 
 /* ----------------------------------------------------------------
- *		ExecBitmapIndexScanInitializeDSM
+ * 		ExecBitmapIndexScanInitializeDSM
  *
- *		Set up bitmap index scan shared instrumentation.
+ * 		设置位图索引扫描的共享性能插桩信息。
  * ----------------------------------------------------------------
  */
 void
@@ -385,7 +356,7 @@ ExecBitmapIndexScanInitializeDSM(BitmapIndexScanState *node,
 {
 	Size		size;
 
-	/* don't need this if not instrumenting or no workers */
+	/* 如果没有插桩或没有工作进程则不需要此项 */
 	if (!node->ss.ps.instrument || pcxt->nworkers == 0)
 		return;
 
@@ -399,22 +370,22 @@ ExecBitmapIndexScanInitializeDSM(BitmapIndexScanState *node,
 				   PARALLEL_KEY_SCAN_INSTRUMENT_OFFSET,
 				   node->biss_SharedInfo);
 
-	/* Each per-worker area must start out as zeroes */
+	/* 每个工作进程区域初始必须全为零 */
 	memset(node->biss_SharedInfo, 0, size);
 	node->biss_SharedInfo->num_workers = pcxt->nworkers;
 }
 
 /* ----------------------------------------------------------------
- *		ExecBitmapIndexScanInitializeWorker
+ * 		ExecBitmapIndexScanInitializeWorker
  *
- *		Copy relevant information from TOC into planstate.
+ * 		将相关信息从 TOC 复制到 planstate。
  * ----------------------------------------------------------------
  */
 void
 ExecBitmapIndexScanInitializeWorker(BitmapIndexScanState *node,
 									ParallelWorkerContext *pwcxt)
 {
-	/* don't need this if not instrumenting */
+	/* 如果没有插桩则不需要此项 */
 	if (!node->ss.ps.instrument)
 		return;
 
@@ -428,7 +399,7 @@ ExecBitmapIndexScanInitializeWorker(BitmapIndexScanState *node,
 /* ----------------------------------------------------------------
  * ExecBitmapIndexScanRetrieveInstrumentation
  *
- *		Transfer bitmap index scan statistics from DSM to private memory.
+ * 		将位图索引扫描的统计信息从 DSM 传输到私有内存。
  * ----------------------------------------------------------------
  */
 void
@@ -440,7 +411,7 @@ ExecBitmapIndexScanRetrieveInstrumentation(BitmapIndexScanState *node)
 	if (SharedInfo == NULL)
 		return;
 
-	/* Create a copy of SharedInfo in backend-local memory */
+	/* 在后端本地内存中创建 SharedInfo 的副本 */
 	size = offsetof(SharedIndexScanInstrumentation, winstrument) +
 		SharedInfo->num_workers * sizeof(IndexScanInstrumentation);
 	node->biss_SharedInfo = palloc(size);

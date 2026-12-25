@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * restrictinfo.c
- *	  RestrictInfo node manipulation routines.
+ * 	  RestrictInfo 节点操作例程。
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -36,17 +36,15 @@ static Expr *make_sub_restrictinfos(PlannerInfo *root,
 /*
  * make_restrictinfo
  *
- * Build a RestrictInfo node containing the given subexpression.
+ * 构建一个包含给定子表达式的 RestrictInfo 节点。
  *
- * The is_pushed_down, has_clone, is_clone, and pseudoconstant flags for the
- * RestrictInfo must be supplied by the caller, as well as the correct values
- * for security_level, incompatible_relids, and outer_relids.
- * required_relids can be NULL, in which case it defaults to the actual clause
- * contents (i.e., clause_relids).
+ * RestrictInfo 的 is_pushed_down、has_clone、is_clone 和 pseudoconstant 标志
+ * 必须由调用者提供，同时还必须提供 security_level、incompatible_relids 和
+ * outer_relids 的正确值。required_relids 可以为 NULL，此时它默认等于实际子句
+ * 内容（即 clause_relids）。
  *
- * We initialize fields that depend only on the given subexpression, leaving
- * others that depend on context (or may never be needed at all) to be filled
- * later.
+ * 我们初始化仅依赖给定子表达式的字段，而将依赖上下文（或可能根本不会用到）的
+ * 其他字段留待稍后填充。
  */
 RestrictInfo *
 make_restrictinfo(PlannerInfo *root,
@@ -61,8 +59,8 @@ make_restrictinfo(PlannerInfo *root,
 				  Relids outer_relids)
 {
 	/*
-	 * If it's an OR clause, build a modified copy with RestrictInfos inserted
-	 * above each subclause of the top-level AND/OR structure.
+	 * 如果是 OR 子句，则构建一个修改后的副本，在顶层 AND/OR 结构的每个子句上方
+	 * 插入 RestrictInfo。
 	 */
 	if (is_orclause(clause))
 		return (RestrictInfo *) make_sub_restrictinfos(root,
@@ -76,7 +74,7 @@ make_restrictinfo(PlannerInfo *root,
 													   incompatible_relids,
 													   outer_relids);
 
-	/* Shouldn't be an AND clause, else AND/OR flattening messed up */
+	/* 不应是 AND 子句，否则说明 AND/OR 展平出了问题 */
 	Assert(!is_andclause(clause));
 
 	return make_plain_restrictinfo(root,
@@ -95,9 +93,8 @@ make_restrictinfo(PlannerInfo *root,
 /*
  * make_plain_restrictinfo
  *
- * Common code for the main entry points and the recursive cases.  Also,
- * useful while constructing RestrictInfos above OR clause, which already has
- * RestrictInfos above its subclauses.
+ * 主入口点和递归情况的公共代码。在 OR 子句（其子句上方已有 RestrictInfo）上方
+ * 构造 RestrictInfo 时也很有用。
  */
 RestrictInfo *
 make_plain_restrictinfo(PlannerInfo *root,
@@ -121,31 +118,29 @@ make_plain_restrictinfo(PlannerInfo *root,
 	restrictinfo->pseudoconstant = pseudoconstant;
 	restrictinfo->has_clone = has_clone;
 	restrictinfo->is_clone = is_clone;
-	restrictinfo->can_join = false; /* may get set below */
+	restrictinfo->can_join = false; /* 可能在下面设置 */
 	restrictinfo->security_level = security_level;
 	restrictinfo->incompatible_relids = incompatible_relids;
 	restrictinfo->outer_relids = outer_relids;
 
 	/*
-	 * If it's potentially delayable by lower-level security quals, figure out
-	 * whether it's leakproof.  We can skip testing this for level-zero quals,
-	 * since they would never get delayed on security grounds anyway.
+	 * 如果它可能被较低级别的安全过滤条件推迟执行，则判断它是否防泄漏（leakproof）。
+	 * 对于第零级过滤条件我们可以跳过此测试，因为它们无论如何都不会因安全原因被推迟。
 	 */
 	if (security_level > 0)
 		restrictinfo->leakproof = !contain_leaked_vars((Node *) clause);
 	else
-		restrictinfo->leakproof = false;	/* really, "don't know" */
+		restrictinfo->leakproof = false;	/* 实际上就是 "不知道" */
 
 	/*
-	 * Mark volatility as unknown.  The contain_volatile_functions function
-	 * will determine if there are any volatile functions when called for the
-	 * first time with this RestrictInfo.
+	 * 将易变性标记为未知。contain_volatile_functions 函数在首次用此 RestrictInfo
+	 * 调用时会确定是否存在任何易变函数。
 	 */
 	restrictinfo->has_volatile = VOLATILITY_UNKNOWN;
 
 	/*
-	 * If it's a binary opclause, set up left/right relids info. In any case
-	 * set up the total clause relids info.
+	 * 如果是二元 opclause，则设置 left/right relids 信息。无论如何都要设置总的
+	 * clause relids 信息。
 	 */
 	if (is_opclause(clause) && list_length(((OpExpr *) clause)->args) == 2)
 	{
@@ -156,10 +151,8 @@ make_plain_restrictinfo(PlannerInfo *root,
 												restrictinfo->right_relids);
 
 		/*
-		 * Does it look like a normal join clause, i.e., a binary operator
-		 * relating expressions that come from distinct relations? If so we
-		 * might be able to use it in a join algorithm.  Note that this is a
-		 * purely syntactic test that is made regardless of context.
+		 * 它看起来像一个普通连接子句（即关联来自不同关系的表达式的二元操作符）吗？
+		 * 如果是，我们或许能在连接算法中使用它。注意这是一项纯语法测试，与上下文无关。
 		 */
 		if (!bms_is_empty(restrictinfo->left_relids) &&
 			!bms_is_empty(restrictinfo->right_relids) &&
@@ -167,33 +160,31 @@ make_plain_restrictinfo(PlannerInfo *root,
 						 restrictinfo->right_relids))
 		{
 			restrictinfo->can_join = true;
-			/* pseudoconstant should certainly not be true */
+			/* pseudoconstant 肯定不应为 true */
 			Assert(!restrictinfo->pseudoconstant);
 		}
 	}
 	else
 	{
-		/* Not a binary opclause, so mark left/right relid sets as empty */
+		/* 不是二元 opclause，因此将 left/right relid 集合标记为空 */
 		restrictinfo->left_relids = NULL;
 		restrictinfo->right_relids = NULL;
-		/* and get the total relid set the hard way */
+		/* 并费力地获取总的 relid 集合 */
 		restrictinfo->clause_relids = pull_varnos(root, (Node *) clause);
 	}
 
-	/* required_relids defaults to clause_relids */
+	/* required_relids 默认等于 clause_relids */
 	if (required_relids != NULL)
 		restrictinfo->required_relids = required_relids;
 	else
 		restrictinfo->required_relids = restrictinfo->clause_relids;
 
 	/*
-	 * Count the number of base rels appearing in clause_relids.  To do this,
-	 * we just delete rels mentioned in root->outer_join_rels and count the
-	 * survivors.  Because we are called during deconstruct_jointree which is
-	 * the same tree walk that populates outer_join_rels, this is a little bit
-	 * unsafe-looking; but it should be fine because the recursion in
-	 * deconstruct_jointree should already have visited any outer join that
-	 * could be mentioned in this clause.
+	 * 统计 clause_relids 中出现的基关系数量。为此，我们只需删除
+	 * root->outer_join_rels 中提及的关系并统计幸存数量。因为我们是在
+	 * deconstruct_jointree（也就是填充 outer_join_rels 的同一趟树遍历）期间被
+	 * 调用的，所以这看起来有点不安全；但应该没问题，因为 deconstruct_jointree 的
+	 * 递归应当已经访问过此子句中可能提及的任何外连接。
 	 */
 	baserels = bms_difference(restrictinfo->clause_relids,
 							  root->outer_join_rels);
@@ -201,16 +192,14 @@ make_plain_restrictinfo(PlannerInfo *root,
 	bms_free(baserels);
 
 	/*
-	 * Label this RestrictInfo with a fresh serial number.
+	 * 用一个全新的序列号标记此 RestrictInfo。
 	 */
 	restrictinfo->rinfo_serial = ++(root->last_rinfo_serial);
 
 	/*
-	 * Fill in all the cacheable fields with "not yet set" markers. None of
-	 * these will be computed until/unless needed.  Note in particular that we
-	 * don't mark a binary opclause as mergejoinable or hashjoinable here;
-	 * that happens only if it appears in the right context (top level of a
-	 * joinclause list).
+	 * 用 "尚未设置" 标记填充所有可缓存字段。在需要之前/除非需要，否则这些字段都
+	 * 不会被计算。特别注意我们不会在这里将二元 opclause 标记为可归并连接或可哈希
+	 * 连接；这仅在它出现在正确上下文（连接子句列表的顶层）时才会发生。
 	 */
 	restrictinfo->parent_ec = NULL;
 
@@ -242,21 +231,19 @@ make_plain_restrictinfo(PlannerInfo *root,
 }
 
 /*
- * Recursively insert sub-RestrictInfo nodes into a boolean expression.
+ * 递归地将子 RestrictInfo 节点插入布尔表达式中。
  *
- * We put RestrictInfos above simple (non-AND/OR) clauses and above
- * sub-OR clauses, but not above sub-AND clauses, because there's no need.
- * This may seem odd but it is closely related to the fact that we use
- * implicit-AND lists at top level of RestrictInfo lists.  Only ORs and
- * simple clauses are valid RestrictInfos.
+ * 我们将 RestrictInfo 放在简单（非 AND/OR）子句和子 OR 子句上方，但不放在子
+ * AND 子句上方，因为没有必要。这看起来可能有点奇怪，但它与我们在 RestrictInfo
+ * 列表顶层使用隐式 AND 列表这一事实密切相关。只有 OR 和简单子句才是有效的
+ * RestrictInfo。
  *
- * The same is_pushed_down, has_clone, is_clone, and pseudoconstant flag
- * values can be applied to all RestrictInfo nodes in the result.  Likewise
- * for security_level, incompatible_relids, and outer_relids.
+ * 相同的 is_pushed_down、has_clone、is_clone 和 pseudoconstant 标志值可以应用
+ * 于结果中的所有 RestrictInfo 节点。security_level、incompatible_relids 和
+ * outer_relids 同理。
  *
- * The given required_relids are attached to our top-level output,
- * but any OR-clause constituents are allowed to default to just the
- * contained rels.
+ * 给定的 required_relids 会附加到我们的顶层输出上，但任何 OR 子句组成成分都
+ * 允许默认仅使用其所包含的关系。
  */
 static Expr *
 make_sub_restrictinfos(PlannerInfo *root,
@@ -335,16 +322,13 @@ make_sub_restrictinfos(PlannerInfo *root,
 /*
  * commute_restrictinfo
  *
- * Given a RestrictInfo containing a binary opclause, produce a RestrictInfo
- * representing the commutation of that clause.  The caller must pass the
- * OID of the commutator operator (which it's presumably looked up, else
- * it would not know this is valid).
+ * 给定一个包含二元 opclause 的 RestrictInfo，生成一个表示该子句交换形式的
+ * RestrictInfo。调用者必须传入交换操作符的 OID（想必调用者已经查找过它，否则
+ * 不会知道这样做有效）。
  *
- * Beware that the result shares sub-structure with the given RestrictInfo.
- * That's okay for the intended usage with derived index quals, but might
- * be hazardous if the source is subject to change.  Also notice that we
- * assume without checking that the commutator op is a member of the same
- * btree and hash opclasses as the original op.
+ * 请注意结果与给定的 RestrictInfo 共享子结构。这对于搭配派生索引过滤条件的预期
+ * 用法没有问题，但如果源可能发生变更，就可能有危险。另外注意我们未经检查就假定
+ * 交换操作符与原始操作符属于相同的 B-树和哈希操作符类。
  */
 RestrictInfo *
 commute_restrictinfo(RestrictInfo *rinfo, Oid comm_op)
@@ -355,25 +339,24 @@ commute_restrictinfo(RestrictInfo *rinfo, Oid comm_op)
 
 	Assert(list_length(clause->args) == 2);
 
-	/* flat-copy all the fields of clause ... */
+	/* 浅拷贝 clause 的所有字段…… */
 	newclause = makeNode(OpExpr);
 	memcpy(newclause, clause, sizeof(OpExpr));
 
-	/* ... and adjust those we need to change to commute it */
+	/* ……并调整交换它所需修改的字段 */
 	newclause->opno = comm_op;
 	newclause->opfuncid = InvalidOid;
 	newclause->args = list_make2(lsecond(clause->args),
 								 linitial(clause->args));
 
-	/* likewise, flat-copy all the fields of rinfo ... */
+	/* 同样，浅拷贝 rinfo 的所有字段…… */
 	result = makeNode(RestrictInfo);
 	memcpy(result, rinfo, sizeof(RestrictInfo));
 
 	/*
-	 * ... and adjust those we need to change.  Note in particular that we can
-	 * preserve any cached selectivity or cost estimates, since those ought to
-	 * be the same for the new clause.  Likewise we can keep the source's
-	 * parent_ec.  It's also important that we keep the same rinfo_serial.
+	 * ……并调整我们需要修改的字段。特别注意我们可以保留任何已缓存的选择率或代价
+	 * 估算，因为新子句的这些值应该相同。同样我们可以保留源的 parent_ec。保留相同
+	 * 的 rinfo_serial 也很重要。
 	 */
 	result->clause = (Expr *) newclause;
 	result->left_relids = rinfo->right_relids;
@@ -383,7 +366,7 @@ commute_restrictinfo(RestrictInfo *rinfo, Oid comm_op)
 	result->right_ec = rinfo->left_ec;
 	result->left_em = rinfo->right_em;
 	result->right_em = rinfo->left_em;
-	result->scansel_cache = NIL;	/* not worth updating this */
+	result->scansel_cache = NIL;	/* 不值得更新此字段 */
 	if (rinfo->hashjoinoperator == clause->opno)
 		result->hashjoinoperator = comm_op;
 	else
@@ -401,7 +384,7 @@ commute_restrictinfo(RestrictInfo *rinfo, Oid comm_op)
 /*
  * restriction_is_or_clause
  *
- * Returns t iff the restrictinfo node contains an 'or' clause.
+ * 当且仅当 restrictinfo 节点包含 "or" 子句时返回 true。
  */
 bool
 restriction_is_or_clause(RestrictInfo *restrictinfo)
@@ -415,16 +398,16 @@ restriction_is_or_clause(RestrictInfo *restrictinfo)
 /*
  * restriction_is_securely_promotable
  *
- * Returns true if it's okay to evaluate this clause "early", that is before
- * other restriction clauses attached to the specified relation.
+ * 如果可以 "提前"（即在附加到指定关系的其他约束子句之前）对该子句求值，则返回
+ * true。
  */
 bool
 restriction_is_securely_promotable(RestrictInfo *restrictinfo,
 								   RelOptInfo *rel)
 {
 	/*
-	 * It's okay if there are no baserestrictinfo clauses for the rel that
-	 * would need to go before this one, *or* if this one is leakproof.
+	 * 如果该关系没有任何需要排在此子句之前的 baserestrictinfo 子句，*或者*如果此
+	 * 子句是防泄漏的，就没有问题。
 	 */
 	if (restrictinfo->security_level <= rel->baserestrict_min_security ||
 		restrictinfo->leakproof)
@@ -434,11 +417,10 @@ restriction_is_securely_promotable(RestrictInfo *restrictinfo,
 }
 
 /*
- * Detect whether a RestrictInfo's clause is constant TRUE (note that it's
- * surely of type boolean).  No such WHERE clause could survive qual
- * canonicalization, but equivclass.c may generate such RestrictInfos for
- * reasons discussed therein.  We should drop them again when creating
- * the finished plan, which is handled by the next few functions.
+ * 检测 RestrictInfo 的子句是否为常量 TRUE（注意它必然是 boolean 类型）。这样的
+ * WHERE 子句无法在过滤条件规范化后留存下来，但 equivclass.c 出于其中讨论的原因
+ * 可能会生成此类 RestrictInfo。我们应在创建最终计划时再次丢弃它们，这由接下来的
+ * 几个函数处理。
  */
 static inline bool
 rinfo_is_constant_true(RestrictInfo *rinfo)
@@ -451,10 +433,10 @@ rinfo_is_constant_true(RestrictInfo *rinfo)
 /*
  * get_actual_clauses
  *
- * Returns a list containing the bare clauses from 'restrictinfo_list'.
+ * 返回包含 "restrictinfo_list" 中裸子句的列表。
  *
- * This is only to be used in cases where none of the RestrictInfos can
- * be pseudoconstant clauses (for instance, it's OK on indexqual lists).
+ * 这仅应在没有任何 RestrictInfo 可能是伪常量子句的情况下使用（例如，在
+ * indexqual 列表上使用是可以的）。
  */
 List *
 get_actual_clauses(List *restrictinfo_list)
@@ -477,9 +459,8 @@ get_actual_clauses(List *restrictinfo_list)
 /*
  * extract_actual_clauses
  *
- * Extract bare clauses from 'restrictinfo_list', returning either the
- * regular ones or the pseudoconstant ones per 'pseudoconstant'.
- * Constant-TRUE clauses are dropped in any case.
+ * 从 "restrictinfo_list" 中提取裸子句，根据 "pseudoconstant" 返回常规子句
+ * 或伪常量子句。无论哪种情况都会丢弃常量 TRUE 子句。
  */
 List *
 extract_actual_clauses(List *restrictinfo_list,
@@ -502,12 +483,10 @@ extract_actual_clauses(List *restrictinfo_list,
 /*
  * extract_actual_join_clauses
  *
- * Extract bare clauses from 'restrictinfo_list', separating those that
- * semantically match the join level from those that were pushed down.
- * Pseudoconstant and constant-TRUE clauses are excluded from the results.
+ * 从 "restrictinfo_list" 中提取裸子句，将语义上匹配连接层级的子句与下推子句
+ * 分离开来。伪常量子句和常量 TRUE 子句都会从结果中排除。
  *
- * This is only used at outer joins, since for plain joins we don't care
- * about pushed-down-ness.
+ * 这仅用于外连接，因为对于普通连接我们不关心是否下推。
  */
 void
 extract_actual_join_clauses(List *restrictinfo_list,
@@ -532,7 +511,7 @@ extract_actual_join_clauses(List *restrictinfo_list,
 		}
 		else
 		{
-			/* joinquals shouldn't have been marked pseudoconstant */
+			/* joinquals 不应被标记为 pseudoconstant */
 			Assert(!rinfo->pseudoconstant);
 			if (!rinfo_is_constant_true(rinfo))
 				*joinquals = lappend(*joinquals, rinfo->clause);
@@ -542,64 +521,53 @@ extract_actual_join_clauses(List *restrictinfo_list,
 
 /*
  * join_clause_is_movable_to
- *		Test whether a join clause is a safe candidate for parameterization
- *		of a scan on the specified base relation.
+ * 		测试连接子句是否是用于参数化指定基关系扫描的安全候选子句。
  *
- * A movable join clause is one that can safely be evaluated at a rel below
- * its normal semantic level (ie, its required_relids), if the values of
- * variables that it would need from other rels are provided.
+ * 可移动连接子句是指，如果提供了它从其他关系所需的变量值，就能安全地在其正常
+ * 语义层级（即其 required_relids）之下的关系处求值的子句。
  *
- * We insist that the clause actually reference the target relation; this
- * prevents undesirable movement of degenerate join clauses, and ensures
- * that there is a unique place that a clause can be moved down to.
+ * 我们坚持要求该子句确实引用目标关系；这能防止退化连接子句发生不期望的移动，并
+ * 确保子句可以下移到的位置是唯一的。
  *
- * We cannot move an outer-join clause into the non-nullable side of its
- * outer join, as that would change the results (rows would be suppressed
- * rather than being null-extended).
+ * 我们不能将外连接子句移动到其外连接的不可置空侧，因为那样会改变结果（行会被
+ * 抑制而不是用空值扩展）。
  *
- * Also there must not be an outer join below the clause that would null the
- * Vars coming from the target relation.  Otherwise the clause might give
- * results different from what it would give at its normal semantic level.
+ * 此外，该子句下方不得有会将来自目标关系的 Var 置空的外连接。否则该子句可能
+ * 会产生与其正常语义层级不同的结果。
  *
- * Also, the join clause must not use any relations that have LATERAL
- * references to the target relation, since we could not put such rels on
- * the outer side of a nestloop with the target relation.
+ * 此外，该连接子句不得使用任何对目标关系具有 LATERAL 引用的关系，因为我们无法
+ * 将此类关系置于与目标关系进行的嵌套循环的外侧。
  *
- * Also, we reject is_clone versions of outer-join clauses.  This has the
- * effect of preventing us from generating variant parameterized paths
- * that differ only in which outer joins null the parameterization rel(s).
- * Generating one path from the minimally-parameterized has_clone version
- * is sufficient.
+ * 此外，我们拒绝外连接子句的 is_clone 版本。这会产生避免生成仅在哪些外连接会
+ * 将参数化关系置空方面有所不同的参数化路径变体的效果。由最小参数化的 has_clone
+ * 版本生成一条路径就足够了。
  */
 bool
 join_clause_is_movable_to(RestrictInfo *rinfo, RelOptInfo *baserel)
 {
-	/* Clause must physically reference target rel */
+	/* 子句必须物理引用目标关系 */
 	if (!bms_is_member(baserel->relid, rinfo->clause_relids))
 		return false;
 
-	/* Cannot move an outer-join clause into the join's outer side */
+	/* 不能将外连接子句移动到该连接的外侧 */
 	if (bms_is_member(baserel->relid, rinfo->outer_relids))
 		return false;
 
 	/*
-	 * Target rel's Vars must not be nulled by any outer join.  We can check
-	 * this without groveling through the individual Vars by seeing whether
-	 * clause_relids (which includes all such Vars' varnullingrels) includes
-	 * any outer join that can null the target rel.  You might object that
-	 * this could reject the clause on the basis of an OJ relid that came from
-	 * some other rel's Var.  However, that would still mean that the clause
-	 * came from above that outer join and shouldn't be pushed down; so there
-	 * should be no false positives.
+	 * 目标关系的 Var 不得被任何外连接置空。无需遍历各个 Var，我们只需查看
+	 * clause_relids（它包含所有此类 Var 的 varnullingrels）是否包含任何能够将目标
+	 * 关系置空的外连接即可完成检查。你可能会反对说，这可能会根据来自其他关系 Var
+	 * 的 OJ relid 来拒绝该子句。然而，这仍然意味着该子句来自该外连接之上而不应被
+	 * 下推；因此不会有假阳性。
 	 */
 	if (bms_overlap(rinfo->clause_relids, baserel->nulling_relids))
 		return false;
 
-	/* Clause must not use any rels with LATERAL references to this rel */
+	/* 子句不得使用任何对此关系具有 LATERAL 引用的关系 */
 	if (bms_overlap(baserel->lateral_referencers, rinfo->clause_relids))
 		return false;
 
-	/* Ignore clones, too */
+	/* 同时忽略克隆 */
 	if (rinfo->is_clone)
 		return false;
 
@@ -608,69 +576,54 @@ join_clause_is_movable_to(RestrictInfo *rinfo, RelOptInfo *baserel)
 
 /*
  * join_clause_is_movable_into
- *		Test whether a join clause is movable and can be evaluated within
- *		the current join context.
+ * 		测试连接子句是否可移动并能在当前连接上下文中求值。
  *
- * currentrelids: the relids of the proposed evaluation location
- * current_and_outer: the union of currentrelids and the required_outer
- *		relids (parameterization's outer relations)
+ * currentrelids：建议求值位置的 relid 集合
+ * current_and_outer：currentrelids 与 required_outer relid（参数化的外关系）
+ * 		的并集
  *
- * The API would be a bit clearer if we passed the current relids and the
- * outer relids separately and did bms_union internally; but since most
- * callers need to apply this function to multiple clauses, we make the
- * caller perform the union.
+ * 如果我们分别传入当前 relid 和外 relid 并在内部执行 bms_union，API 会更清晰
+ * 一些；但由于大多数调用者需要对多个子句应用此函数，我们让调用者执行并集操作。
  *
- * Obviously, the clause must only refer to Vars available from the current
- * relation plus the outer rels.  We also check that it does reference at
- * least one current Var, ensuring that the clause will be pushed down to
- * a unique place in a parameterized join tree.  And we check that we're
- * not pushing the clause into its outer-join outer side.
+ * 显然，该子句只能引用当前关系加外关系中可用的 Var。我们还检查它确实引用了至少
+ * 一个当前 Var，以确保该子句将被下推到参数化连接树中的唯一位置。并且我们检查
+ * 没有将该子句推入其所属外连接的外侧。
  *
- * We used to need to check that we're not pushing the clause into a lower
- * outer join's inner side.  However, now that clause_relids includes
- * references to potentially-nulling outer joins, the other tests handle that
- * concern.  If the clause references any Var coming from the inside of a
- * lower outer join, its clause_relids will mention that outer join, causing
- * the evaluability check to fail; while if it references no such Vars, the
- * references-a-target-rel check will fail.
+ * 我们过去需要检查是否将该子句推入较低层外连接的内侧。不过，现在 clause_relids
+ * 包含了对可能置空的外连接的引用，其他测试已经处理了这个担忧。如果该子句引用了
+ * 来自较低层外连接内侧的任何 Var，其 clause_relids 将提及该外连接，导致可求值性
+ * 检查失败；而如果它不引用任何此类 Var，引用目标关系检查将会失败。
  *
- * There's no check here equivalent to join_clause_is_movable_to's test on
- * lateral_referencers.  We assume the caller wouldn't be inquiring unless
- * it'd verified that the proposed outer rels don't have lateral references
- * to the current rel(s).  (If we are considering join paths with the outer
- * rels on the outside and the current rels on the inside, then this should
- * have been checked at the outset of such consideration; see join_is_legal
- * and the path parameterization checks in joinpath.c.)  On the other hand,
- * in join_clause_is_movable_to we are asking whether the clause could be
- * moved for some valid set of outer rels, so we don't have the benefit of
- * relying on prior checks for lateral-reference validity.
+ * 这里没有与 join_clause_is_movable_to 中对 lateral_referencers 的测试等价的
+ * 检查。我们假定调用者只有在验证过建议的外关系不包含对当前关系的横向引用后才会
+ * 发起询问。（如果我们正在考虑外关系在外侧、当前关系在内侧的连接路径，那么应该
+ * 在一开始考虑时就已经检查过这一点；参见 join_is_legal 和 joinpath.c 中的路径
+ * 参数化检查。）另一方面，在 join_clause_is_movable_to 中我们是在询问该子句
+ * 是否可以对某组有效的外关系移动，因此无法依赖预先进行的横向引用有效性检查。
  *
- * Likewise, we don't check is_clone here: rejecting the inappropriate
- * variants of a cloned clause must be handled upstream.
+ * 同样，我们不在这里检查 is_clone：拒绝克隆子句的不合适变体必须在上游处理。
  *
- * Note: if this returns true, it means that the clause could be moved to
- * this join relation, but that doesn't mean that this is the lowest join
- * it could be moved to.  Caller may need to make additional calls to verify
- * that this doesn't succeed on either of the inputs of a proposed join.
+ * 注意：如果返回 true，说明该子句可以移动到此连接关系，但这并不意味着这是它可以
+ * 移动到的最低连接。调用者可能需要进行额外调用，以验证在建议连接的任一输入上这
+ * 都不会成功。
  *
- * Note: get_joinrel_parampathinfo depends on the fact that if
- * current_and_outer is NULL, this function will always return false
- * (since one or the other of the first two tests must fail).
+ * 注意：get_joinrel_parampathinfo 依赖这样一个事实：如果 current_and_outer 为
+ * NULL，此函数将始终返回 false（因为前两项测试之一必然失败）。
  */
 bool
 join_clause_is_movable_into(RestrictInfo *rinfo,
 							Relids currentrelids,
 							Relids current_and_outer)
 {
-	/* Clause must be evaluable given available context */
+	/* 在给定可用上下文下子句必须可求值 */
 	if (!bms_is_subset(rinfo->clause_relids, current_and_outer))
 		return false;
 
-	/* Clause must physically reference at least one target rel */
+	/* 子句必须物理引用至少一个目标关系 */
 	if (!bms_overlap(currentrelids, rinfo->clause_relids))
 		return false;
 
-	/* Cannot move an outer-join clause into the join's outer side */
+	/* 不能将外连接子句移动到该连接的外侧 */
 	if (bms_overlap(currentrelids, rinfo->outer_relids))
 		return false;
 

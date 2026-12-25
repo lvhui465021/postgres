@@ -1,49 +1,40 @@
 /*-------------------------------------------------------------------------
  *
  * execTuples.c
- *	  Routines dealing with TupleTableSlots.  These are used for resource
- *	  management associated with tuples (eg, releasing buffer pins for
- *	  tuples in disk buffers, or freeing the memory occupied by transient
- *	  tuples).  Slots also provide access abstraction that lets us implement
- *	  "virtual" tuples to reduce data-copying overhead.
+ * 	  处理 TupleTableSlot 的例程。它们用于与元组相关的资源管理（例如，
+ * 	  释放磁盘缓冲区中元组的缓冲区钉住，或释放临时元组占用的内存）。
+ * 	  槽还提供访问抽象，使我们能够实现"虚拟"元组以减少数据复制开销。
  *
- *	  Routines dealing with the type information for tuples. Currently,
- *	  the type information for a tuple is an array of FormData_pg_attribute.
- *	  This information is needed by routines manipulating tuples
- *	  (getattribute, formtuple, etc.).
+ * 	  处理元组类型信息的例程。目前，元组的类型信息是 FormData_pg_attribute
+ * 	  数组。操作元组的例程（getattribute、formtuple 等）需要这些信息。
  *
  *
- *	 EXAMPLE OF HOW TABLE ROUTINES WORK
- *		Suppose we have a query such as SELECT emp.name FROM emp and we have
- *		a single SeqScan node in the query plan.
+ * 	 表例程工作原理示例
+ * 		假设我们有查询 SELECT emp.name FROM emp，并且查询计划中只有一个
+ * 		SeqScan 节点。
  *
- *		At ExecutorStart()
- *		----------------
+ * 		在 ExecutorStart() 阶段
+ * 		----------------
  *
- *		- ExecInitSeqScan() calls ExecInitScanTupleSlot() to construct a
- *		  TupleTableSlots for the tuples returned by the access method, and
- *		  ExecInitResultTypeTL() to define the node's return
- *		  type. ExecAssignScanProjectionInfo() will, if necessary, create
- *		  another TupleTableSlot for the tuples resulting from performing
- *		  target list projections.
+ * 		- ExecInitSeqScan() 调用 ExecInitScanTupleSlot() 为访问方法返回的
+ * 		  元组构造 TupleTableSlot，并调用 ExecInitResultTypeTL() 定义节点的
+ * 		  返回类型。如有必要，ExecAssignScanProjectionInfo() 会为执行目标
+ * 		  列表投影产生的元组创建另一个 TupleTableSlot。
  *
- *		During ExecutorRun()
- *		----------------
- *		- SeqNext() calls ExecStoreBufferHeapTuple() to place the tuple
- *		  returned by the access method into the scan tuple slot.
+ * 		在 ExecutorRun() 阶段
+ * 		----------------
+ * 		- SeqNext() 调用 ExecStoreBufferHeapTuple() 将访问方法返回的元组
+ * 		  放入扫描元组槽中。
  *
- *		- ExecSeqScan() (via ExecScan), if necessary, calls ExecProject(),
- *		  putting the result of the projection in the result tuple slot. If
- *		  not necessary, it directly returns the slot returned by SeqNext().
+ * 		- ExecSeqScan()（通过 ExecScan）在必要时调用 ExecProject()，将投影
+ * 		  结果放入结果元组槽中。如果不需要投影，它直接返回 SeqNext() 返回的槽。
  *
- *		- ExecutePlan() calls the output function.
+ * 		- ExecutePlan() 调用输出函数。
  *
- *		The important thing to watch in the executor code is how pointers
- *		to the slots containing tuples are passed instead of the tuples
- *		themselves.  This facilitates the communication of related information
- *		(such as whether or not a tuple should be pfreed, what buffer contains
- *		this tuple, the tuple's tuple descriptor, etc).  It also allows us
- *		to avoid physically constructing projection tuples in many cases.
+ * 		执行器代码中需要重点关注的是：传递的是指向包含元组的槽的指针，而不是
+ * 		元组本身。这便于传递相关信息（例如是否应当 pfree 元组、哪个缓冲区
+ * 		包含此元组、元组的元组描述符等）。这还使我们在许多情况下能够避免
+ * 		物理构造投影元组。
  *
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
@@ -88,11 +79,11 @@ const TupleTableSlotOps TTSOpsBufferHeapTuple;
 
 
 /*
- * TupleTableSlotOps implementations.
+ * TupleTableSlotOps 的实现。
  */
 
 /*
- * TupleTableSlotOps implementation for VirtualTupleTableSlot.
+ * VirtualTupleTableSlot 的 TupleTableSlotOps 实现。
  */
 static void
 tts_virtual_init(TupleTableSlot *slot)
@@ -123,8 +114,8 @@ tts_virtual_clear(TupleTableSlot *slot)
 }
 
 /*
- * VirtualTupleTableSlots always have fully populated tts_values and
- * tts_isnull arrays.  So this function should never be called.
+ * VirtualTupleTableSlot 始终具有完整填充的 tts_values 和 tts_isnull 数组。
+ * 因此，此函数永远不应被调用。
  */
 static void
 tts_virtual_getsomeattrs(TupleTableSlot *slot, int natts)
@@ -133,9 +124,8 @@ tts_virtual_getsomeattrs(TupleTableSlot *slot, int natts)
 }
 
 /*
- * VirtualTupleTableSlots never provide system attributes (except those
- * handled generically, such as tableoid).  We generally shouldn't get
- * here, but provide a user-friendly message if we do.
+ * VirtualTupleTableSlot 从不提供系统属性（通用处理的属性除外，例如 tableoid）。
+ * 通常我们不应到达这里，但如果到达了，则提供一条对用户友好的消息。
  */
 static Datum
 tts_virtual_getsysattr(TupleTableSlot *slot, int attnum, bool *isnull)
@@ -146,12 +136,12 @@ tts_virtual_getsysattr(TupleTableSlot *slot, int attnum, bool *isnull)
 			(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 			 errmsg("cannot retrieve a system column in this context")));
 
-	return 0;					/* silence compiler warnings */
+	return 0;					/* 消除编译器警告 */
 }
 
 /*
- * VirtualTupleTableSlots never have storage tuples.  We generally
- * shouldn't get here, but provide a user-friendly message if we do.
+ * VirtualTupleTableSlot 从不持有存储元组。通常我们不应到达这里，但如果到达了，
+ * 则提供一条对用户友好的消息。
  */
 static bool
 tts_virtual_is_current_xact_tuple(TupleTableSlot *slot)
@@ -162,15 +152,13 @@ tts_virtual_is_current_xact_tuple(TupleTableSlot *slot)
 			(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 			 errmsg("don't have transaction information for this type of tuple")));
 
-	return false;				/* silence compiler warnings */
+	return false;				/* 消除编译器警告 */
 }
 
 /*
- * To materialize a virtual slot all the datums that aren't passed by value
- * have to be copied into the slot's memory context.  To do so, compute the
- * required size, and allocate enough memory to store all attributes.  That's
- * good for cache hit ratio, but more importantly requires only memory
- * allocation/deallocation.
+ * 要物化一个虚拟槽，必须将所有不是按值传递的 datum 复制到该槽的内存上下文中。
+ * 为此，先计算所需大小，并分配足够的内存以存储所有属性。这对缓存命中率有利，
+ * 更重要的是只需要一次内存分配/释放。
  */
 static void
 tts_virtual_materialize(TupleTableSlot *slot)
@@ -180,11 +168,11 @@ tts_virtual_materialize(TupleTableSlot *slot)
 	Size		sz = 0;
 	char	   *data;
 
-	/* already materialized */
+	/* 已经物化 */
 	if (TTS_SHOULDFREE(slot))
 		return;
 
-	/* compute size of memory required */
+	/* 计算所需的内存大小 */
 	for (int natt = 0; natt < desc->natts; natt++)
 	{
 		CompactAttribute *att = TupleDescCompactAttr(desc, natt);
@@ -199,8 +187,7 @@ tts_virtual_materialize(TupleTableSlot *slot)
 			VARATT_IS_EXTERNAL_EXPANDED(DatumGetPointer(val)))
 		{
 			/*
-			 * We want to flatten the expanded value so that the materialized
-			 * slot doesn't depend on it.
+			 * 我们希望展平扩展值（expanded value），以便物化槽不依赖它。
 			 */
 			sz = att_nominal_alignby(sz, att->attalignby);
 			sz += EOH_get_flat_size(DatumGetEOHP(val));
@@ -212,15 +199,15 @@ tts_virtual_materialize(TupleTableSlot *slot)
 		}
 	}
 
-	/* all data is byval */
+	/* 所有数据都是按值传递 */
 	if (sz == 0)
 		return;
 
-	/* allocate memory */
+	/* 分配内存 */
 	vslot->data = data = MemoryContextAlloc(slot->tts_mcxt, sz);
 	slot->tts_flags |= TTS_FLAG_SHOULDFREE;
 
-	/* and copy all attributes into the pre-allocated space */
+	/* 并将所有属性复制到预分配空间中 */
 	for (int natt = 0; natt < desc->natts; natt++)
 	{
 		CompactAttribute *att = TupleDescCompactAttr(desc, natt);
@@ -237,8 +224,7 @@ tts_virtual_materialize(TupleTableSlot *slot)
 			Size		data_length;
 
 			/*
-			 * We want to flatten the expanded value so that the materialized
-			 * slot doesn't depend on it.
+			 * 我们希望展平扩展值（expanded value），以便物化槽不依赖它。
 			 */
 			ExpandedObjectHeader *eoh = DatumGetEOHP(val);
 
@@ -283,7 +269,7 @@ tts_virtual_copyslot(TupleTableSlot *dstslot, TupleTableSlot *srcslot)
 	dstslot->tts_nvalid = srcdesc->natts;
 	dstslot->tts_flags &= ~TTS_FLAG_EMPTY;
 
-	/* make sure storage doesn't depend on external memory */
+	/* 确保存储不依赖外部内存 */
 	tts_virtual_materialize(dstslot);
 }
 
@@ -310,7 +296,7 @@ tts_virtual_copy_minimal_tuple(TupleTableSlot *slot, Size extra)
 
 
 /*
- * TupleTableSlotOps implementation for HeapTupleTableSlot.
+ * HeapTupleTableSlot 的 TupleTableSlotOps 实现。
  */
 
 static void
@@ -328,7 +314,7 @@ tts_heap_clear(TupleTableSlot *slot)
 {
 	HeapTupleTableSlot *hslot = (HeapTupleTableSlot *) slot;
 
-	/* Free the memory for the heap tuple if it's allowed. */
+	/* 如果允许，则释放堆元组的内存。 */
 	if (TTS_SHOULDFREE(slot))
 	{
 		heap_freetuple(hslot->tuple);
@@ -360,8 +346,8 @@ tts_heap_getsysattr(TupleTableSlot *slot, int attnum, bool *isnull)
 	Assert(!TTS_EMPTY(slot));
 
 	/*
-	 * In some code paths it's possible to get here with a non-materialized
-	 * slot, in which case we can't retrieve system columns.
+	 * 在某些代码路径中，可能会带着未物化的槽到达这里，这种情况下我们无法
+	 * 获取系统列。
 	 */
 	if (!hslot->tuple)
 		ereport(ERROR,
@@ -381,9 +367,8 @@ tts_heap_is_current_xact_tuple(TupleTableSlot *slot)
 	Assert(!TTS_EMPTY(slot));
 
 	/*
-	 * In some code paths it's possible to get here with a non-materialized
-	 * slot, in which case we can't check if tuple is created by the current
-	 * transaction.
+	 * 在某些代码路径中，可能会带着未物化的槽到达这里，这种情况下我们无法
+	 * 检查元组是否由当前事务创建。
 	 */
 	if (!hslot->tuple)
 		ereport(ERROR,
@@ -403,15 +388,15 @@ tts_heap_materialize(TupleTableSlot *slot)
 
 	Assert(!TTS_EMPTY(slot));
 
-	/* If slot has its tuple already materialized, nothing to do. */
+	/* 如果槽的元组已经物化，则无需做任何事情。 */
 	if (TTS_SHOULDFREE(slot))
 		return;
 
 	oldContext = MemoryContextSwitchTo(slot->tts_mcxt);
 
 	/*
-	 * Have to deform from scratch, otherwise tts_values[] entries could point
-	 * into the non-materialized tuple (which might be gone when accessed).
+	 * 必须从头开始拆解（deform），否则 tts_values[] 项可能指向未物化的元组
+	 * （在访问时该元组可能已经消失）。
 	 */
 	slot->tts_nvalid = 0;
 	hslot->off = 0;
@@ -423,9 +408,8 @@ tts_heap_materialize(TupleTableSlot *slot)
 	else
 	{
 		/*
-		 * The tuple contained in this slot is not allocated in the memory
-		 * context of the given slot (else it would have TTS_FLAG_SHOULDFREE
-		 * set).  Copy the tuple into the given slot's memory context.
+		 * 此槽中包含的元组不是在该槽的内存上下文中分配的（否则它会设置
+		 * TTS_FLAG_SHOULDFREE）。将该元组复制到指定槽的内存上下文中。
 		 */
 		hslot->tuple = heap_copytuple(hslot->tuple);
 	}
@@ -502,7 +486,7 @@ tts_heap_store_tuple(TupleTableSlot *slot, HeapTuple tuple, bool shouldFree)
 
 
 /*
- * TupleTableSlotOps implementation for MinimalTupleTableSlot.
+ * MinimalTupleTableSlot 的 TupleTableSlotOps 实现。
  */
 
 static void
@@ -511,8 +495,7 @@ tts_minimal_init(TupleTableSlot *slot)
 	MinimalTupleTableSlot *mslot = (MinimalTupleTableSlot *) slot;
 
 	/*
-	 * Initialize the heap tuple pointer to access attributes of the minimal
-	 * tuple contained in the slot as if it's a heap tuple.
+	 * 初始化堆元组指针，以便像访问堆元组一样访问槽中所含最小元组的属性。
 	 */
 	mslot->tuple = &mslot->minhdr;
 }
@@ -551,8 +534,8 @@ tts_minimal_getsomeattrs(TupleTableSlot *slot, int natts)
 }
 
 /*
- * MinimalTupleTableSlots never provide system attributes. We generally
- * shouldn't get here, but provide a user-friendly message if we do.
+ * MinimalTupleTableSlot 从不提供系统属性。通常我们不应到达这里，但如果
+ * 到达了，则提供一条对用户友好的消息。
  */
 static Datum
 tts_minimal_getsysattr(TupleTableSlot *slot, int attnum, bool *isnull)
@@ -563,13 +546,12 @@ tts_minimal_getsysattr(TupleTableSlot *slot, int attnum, bool *isnull)
 			(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 			 errmsg("cannot retrieve a system column in this context")));
 
-	return 0;					/* silence compiler warnings */
+	return 0;					/* 消除编译器警告 */
 }
 
 /*
- * Within MinimalTuple abstraction transaction information is unavailable.
- * We generally shouldn't get here, but provide a user-friendly message if
- * we do.
+ * 在 MinimalTuple 抽象中，事务信息不可用。通常我们不应到达这里，但如果
+ * 到达了，则提供一条对用户友好的消息。
  */
 static bool
 tts_minimal_is_current_xact_tuple(TupleTableSlot *slot)
@@ -580,7 +562,7 @@ tts_minimal_is_current_xact_tuple(TupleTableSlot *slot)
 			(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 			 errmsg("don't have transaction information for this type of tuple")));
 
-	return false;				/* silence compiler warnings */
+	return false;				/* 消除编译器警告 */
 }
 
 static void
@@ -591,15 +573,15 @@ tts_minimal_materialize(TupleTableSlot *slot)
 
 	Assert(!TTS_EMPTY(slot));
 
-	/* If slot has its tuple already materialized, nothing to do. */
+	/* 如果槽的元组已经物化，则无需做任何事情。 */
 	if (TTS_SHOULDFREE(slot))
 		return;
 
 	oldContext = MemoryContextSwitchTo(slot->tts_mcxt);
 
 	/*
-	 * Have to deform from scratch, otherwise tts_values[] entries could point
-	 * into the non-materialized tuple (which might be gone when accessed).
+	 * 必须从头开始拆解，否则 tts_values[] 项可能指向未物化的元组（在访问时
+	 * 该元组可能已经消失）。
 	 */
 	slot->tts_nvalid = 0;
 	mslot->off = 0;
@@ -614,10 +596,8 @@ tts_minimal_materialize(TupleTableSlot *slot)
 	else
 	{
 		/*
-		 * The minimal tuple contained in this slot is not allocated in the
-		 * memory context of the given slot (else it would have
-		 * TTS_FLAG_SHOULDFREE set).  Copy the minimal tuple into the given
-		 * slot's memory context.
+		 * 此槽中包含的最小元组不是在该槽的内存上下文中分配的（否则它会设置
+		 * TTS_FLAG_SHOULDFREE）。将该最小元组复制到指定槽的内存上下文中。
 		 */
 		mslot->mintuple = heap_copy_minimal_tuple(mslot->mintuple, 0);
 	}
@@ -696,7 +676,7 @@ tts_minimal_store_tuple(TupleTableSlot *slot, MinimalTuple mtup, bool shouldFree
 	Assert(mslot->tuple == &mslot->minhdr);
 	mslot->minhdr.t_len = mtup->t_len + MINIMAL_TUPLE_OFFSET;
 	mslot->minhdr.t_data = (HeapTupleHeader) ((char *) mtup - MINIMAL_TUPLE_OFFSET);
-	/* no need to set t_self or t_tableOid since we won't allow access */
+	/* 由于我们不允许访问 t_self 或 t_tableOid，因此无需设置它们 */
 
 	if (shouldFree)
 		slot->tts_flags |= TTS_FLAG_SHOULDFREE;
@@ -704,7 +684,7 @@ tts_minimal_store_tuple(TupleTableSlot *slot, MinimalTuple mtup, bool shouldFree
 
 
 /*
- * TupleTableSlotOps implementation for BufferHeapTupleTableSlot.
+ * BufferHeapTupleTableSlot 的 TupleTableSlotOps 实现。
  */
 
 static void
@@ -723,13 +703,12 @@ tts_buffer_heap_clear(TupleTableSlot *slot)
 	BufferHeapTupleTableSlot *bslot = (BufferHeapTupleTableSlot *) slot;
 
 	/*
-	 * Free the memory for heap tuple if allowed. A tuple coming from buffer
-	 * can never be freed. But we may have materialized a tuple from buffer.
-	 * Such a tuple can be freed.
+	 * 如果允许，则释放堆元组的内存。来自缓冲区的元组永远不能释放，但我们可能
+	 * 已经将来自缓冲区的元组物化，这样的元组是可以释放的。
 	 */
 	if (TTS_SHOULDFREE(slot))
 	{
-		/* We should have unpinned the buffer while materializing the tuple. */
+		/* 在物化元组时，我们应该已经取消了对缓冲区的钉住。 */
 		Assert(!BufferIsValid(bslot->buffer));
 
 		heap_freetuple(bslot->base.tuple);
@@ -765,8 +744,8 @@ tts_buffer_heap_getsysattr(TupleTableSlot *slot, int attnum, bool *isnull)
 	Assert(!TTS_EMPTY(slot));
 
 	/*
-	 * In some code paths it's possible to get here with a non-materialized
-	 * slot, in which case we can't retrieve system columns.
+	 * 在某些代码路径中，可能会带着未物化的槽到达这里，这种情况下我们无法
+	 * 获取系统列。
 	 */
 	if (!bslot->base.tuple)
 		ereport(ERROR,
@@ -786,9 +765,8 @@ tts_buffer_is_current_xact_tuple(TupleTableSlot *slot)
 	Assert(!TTS_EMPTY(slot));
 
 	/*
-	 * In some code paths it's possible to get here with a non-materialized
-	 * slot, in which case we can't check if tuple is created by the current
-	 * transaction.
+	 * 在某些代码路径中，可能会带着未物化的槽到达这里，这种情况下我们无法
+	 * 检查元组是否由当前事务创建。
 	 */
 	if (!bslot->base.tuple)
 		ereport(ERROR,
@@ -808,15 +786,15 @@ tts_buffer_heap_materialize(TupleTableSlot *slot)
 
 	Assert(!TTS_EMPTY(slot));
 
-	/* If slot has its tuple already materialized, nothing to do. */
+	/* 如果槽的元组已经物化，则无需做任何事情。 */
 	if (TTS_SHOULDFREE(slot))
 		return;
 
 	oldContext = MemoryContextSwitchTo(slot->tts_mcxt);
 
 	/*
-	 * Have to deform from scratch, otherwise tts_values[] entries could point
-	 * into the non-materialized tuple (which might be gone when accessed).
+	 * 必须从头开始拆解，否则 tts_values[] 项可能指向未物化的元组（在访问时
+	 * 该元组可能已经消失）。
 	 */
 	bslot->base.off = 0;
 	slot->tts_nvalid = 0;
@@ -824,11 +802,9 @@ tts_buffer_heap_materialize(TupleTableSlot *slot)
 	if (!bslot->base.tuple)
 	{
 		/*
-		 * Normally BufferHeapTupleTableSlot should have a tuple + buffer
-		 * associated with it, unless it's materialized (which would've
-		 * returned above). But when it's useful to allow storing virtual
-		 * tuples in a buffer slot, which then also needs to be
-		 * materializable.
+		 * 通常 BufferHeapTupleTableSlot 应当有一个关联的元组和缓冲区，除非它已
+		 * 物化（那会在上面提前返回）。但有时允许在缓冲区槽中存储虚拟元组也很
+		 * 有用，而这种槽同样需要支持物化。
 		 */
 		bslot->base.tuple = heap_form_tuple(slot->tts_tupleDescriptor,
 											slot->tts_values,
@@ -839,8 +815,8 @@ tts_buffer_heap_materialize(TupleTableSlot *slot)
 		bslot->base.tuple = heap_copytuple(bslot->base.tuple);
 
 		/*
-		 * A heap tuple stored in a BufferHeapTupleTableSlot should have a
-		 * buffer associated with it, unless it's materialized or virtual.
+		 * 存储在 BufferHeapTupleTableSlot 中的堆元组应当有一个关联的缓冲区，
+		 * 除非它是物化的或虚拟的。
 		 */
 		if (likely(BufferIsValid(bslot->buffer)))
 			ReleaseBuffer(bslot->buffer);
@@ -848,11 +824,10 @@ tts_buffer_heap_materialize(TupleTableSlot *slot)
 	}
 
 	/*
-	 * We don't set TTS_FLAG_SHOULDFREE until after releasing the buffer, if
-	 * any.  This avoids having a transient state that would fall foul of our
-	 * assertions that a slot with TTS_FLAG_SHOULDFREE doesn't own a buffer.
-	 * In the unlikely event that ReleaseBuffer() above errors out, we'd
-	 * effectively leak the copied tuple, but that seems fairly harmless.
+	 * 在释放缓冲区（如有）之前，我们不会设置 TTS_FLAG_SHOULDFREE。这避免了
+	 * 出现违背断言的瞬态状态（断言要求带有 TTS_FLAG_SHOULDFREE 的槽不拥有
+	 * 缓冲区）。在极不可能发生的情况下，如果上面的 ReleaseBuffer() 报错，
+	 * 我们实际上会泄漏复制的元组，但这似乎相当无害。
 	 */
 	slot->tts_flags |= TTS_FLAG_SHOULDFREE;
 
@@ -866,9 +841,8 @@ tts_buffer_heap_copyslot(TupleTableSlot *dstslot, TupleTableSlot *srcslot)
 	BufferHeapTupleTableSlot *bdstslot = (BufferHeapTupleTableSlot *) dstslot;
 
 	/*
-	 * If the source slot is of a different kind, or is a buffer slot that has
-	 * been materialized / is virtual, make a new copy of the tuple. Otherwise
-	 * make a new reference to the in-buffer tuple.
+	 * 如果源槽属于不同类型，或者是一个已经物化/虚拟的缓冲区槽，则创建元组的
+	 * 新副本。否则，创建指向缓冲区内元组的新引用。
 	 */
 	if (dstslot->tts_ops != srcslot->tts_ops ||
 		TTS_SHOULDFREE(srcslot) ||
@@ -891,10 +865,9 @@ tts_buffer_heap_copyslot(TupleTableSlot *dstslot, TupleTableSlot *srcslot)
 									bsrcslot->buffer, false);
 
 		/*
-		 * The HeapTupleData portion of the source tuple might be shorter
-		 * lived than the destination slot. Therefore copy the HeapTuple into
-		 * our slot's tupdata, which is guaranteed to live long enough (but
-		 * will still point into the buffer).
+		 * 源元组的 HeapTupleData 部分可能比目标槽的生命周期短。因此将 HeapTuple
+		 * 复制到我们槽的 tupdata 中，该 tupdata 保证存活足够长的时间（但仍将
+		 * 指向缓冲区内部）。
 		 */
 		memcpy(&bdstslot->base.tupdata, bdstslot->base.tuple, sizeof(HeapTupleData));
 		bdstslot->base.tuple = &bdstslot->base.tupdata;
@@ -948,7 +921,7 @@ tts_buffer_heap_store_tuple(TupleTableSlot *slot, HeapTuple tuple,
 
 	if (TTS_SHOULDFREE(slot))
 	{
-		/* materialized slot shouldn't have a buffer to release */
+		/* 已物化的槽不应有需要释放的缓冲区 */
 		Assert(!BufferIsValid(bslot->buffer));
 
 		heap_freetuple(bslot->base.tuple);
@@ -962,15 +935,12 @@ tts_buffer_heap_store_tuple(TupleTableSlot *slot, HeapTuple tuple,
 	slot->tts_tid = tuple->t_self;
 
 	/*
-	 * If tuple is on a disk page, keep the page pinned as long as we hold a
-	 * pointer into it.  We assume the caller already has such a pin.  If
-	 * transfer_pin is true, we'll transfer that pin to this slot, if not
-	 * we'll pin it again ourselves.
+	 * 如果元组位于磁盘页上，只要我们仍持有指向它的指针，就保持该页被钉住。
+	 * 我们假定调用方已经持有这样的钉住。如果 transfer_pin 为 true，我们将
+	 * 该钉住转移到此槽；否则，我们自己再次钉住该页。
 	 *
-	 * This is coded to optimize the case where the slot previously held a
-	 * tuple on the same disk page: in that case releasing and re-acquiring
-	 * the pin is a waste of cycles.  This is a common situation during
-	 * seqscans, so it's worth troubling over.
+	 * 这样编码是为了优化槽之前持有同一磁盘页上元组的情况：此时释放并重新获取
+	 * 钉住纯粹是浪费 CPU 周期。这在顺序扫描期间很常见，因此值得费心优化。
 	 */
 	if (bslot->buffer != buffer)
 	{
@@ -985,8 +955,7 @@ tts_buffer_heap_store_tuple(TupleTableSlot *slot, HeapTuple tuple,
 	else if (transfer_pin && BufferIsValid(buffer))
 	{
 		/*
-		 * In transfer_pin mode the caller won't know about the same-page
-		 * optimization, so we gotta release its pin.
+		 * 在 transfer_pin 模式下，调用方不会知道同页优化，所以我们必须释放它的钉住。
 		 */
 		ReleaseBuffer(buffer);
 	}
@@ -994,24 +963,20 @@ tts_buffer_heap_store_tuple(TupleTableSlot *slot, HeapTuple tuple,
 
 /*
  * slot_deform_heap_tuple
- *		Given a TupleTableSlot, extract data from the slot's physical tuple
- *		into its Datum/isnull arrays.  Data is extracted up through the
- *		reqnatts'th column.  If there are insufficient attributes in the given
- *		tuple, then slot_getmissingattrs() is called to populate the
- *		remainder.  If reqnatts is above the number of attributes in the
- *		slot's TupleDesc, an error is raised.
+ * 		给定一个 TupleTableSlot，从槽的物理元组中将数据提取到其 Datum/isnull
+ * 		数组中。数据提取到第 reqnatts 列为止。如果给定元组中的属性不足，
+ * 		则调用 slot_getmissingattrs() 填充其余属性。如果 reqnatts 大于槽的
+ * 		TupleDesc 中的属性数量，则报错。
  *
- *		This is essentially an incremental version of heap_deform_tuple:
- *		on each call we extract attributes up to the one needed, without
- *		re-computing information about previously extracted attributes.
- *		slot->tts_nvalid is the number of attributes already extracted.
+ * 		这本质上是 heap_deform_tuple 的增量版本：在每次调用时，我们提取直到
+ * 		所需列为止的属性，而无需重新计算之前已提取属性的信息。
+ * 		slot->tts_nvalid 是已经提取的属性数量。
  *
- * This is marked as always inline, so the different offp for different types
- * of slots gets optimized away.
+ * 此函数被标记为始终内联，以便不同类型槽的不同 offp 可以被优化掉。
  *
- * support_cstring should be passed as a const to allow the compiler only
- * emit code during inlining for cstring deforming when it's required.
- * cstrings can exist in MinimalTuples, but not in HeapTuples.
+ * support_cstring 应作为常量传入，以允许编译器仅在需要时于内联期间生成用于
+ * 拆解 cstring 的代码。cstring 可以存在于 MinimalTuple 中，但不能存在于
+ * HeapTuple 中。
  */
 static pg_always_inline void
 slot_deform_heap_tuple(TupleTableSlot *slot, HeapTuple tuple, uint32 *offp,
@@ -1028,23 +993,19 @@ slot_deform_heap_tuple(TupleTableSlot *slot, HeapTuple tuple, uint32 *offp,
 	int			natts;
 	Datum	   *values;
 	bool	   *isnull;
-	char	   *tp;				/* ptr to tuple data */
-	uint32		off;			/* offset in tuple data */
+	char	   *tp;				/* 指向元组数据的指针 */
+	uint32		off;			/* 元组数据中的偏移量 */
 
-	/* Did someone forget to call TupleDescFinalize()? */
+	/* 是不是有人忘了调用 TupleDescFinalize()？ */
 	Assert(tupleDesc->firstNonCachedOffsetAttr >= 0);
 
 	isnull = slot->tts_isnull;
 
 	/*
-	 * Some callers may form and deform tuples prior to NOT NULL constraints
-	 * being checked.  Here we'd like to optimize the case where we only need
-	 * to fetch attributes before or up to the point where the attribute is
-	 * guaranteed to exist in the tuple.  We rely on the slot flag being set
-	 * correctly to only enable this optimization when it's valid to do so.
-	 * This optimization allows us to save fetching the number of attributes
-	 * from the tuple and saves the additional cost of handling non-byval
-	 * attrs.
+	 * 某些调用方可能会在检查 NOT NULL 约束之前构造和拆解元组。这里我们希望
+	 * 优化仅需获取保证存在于元组中的属性（或直到该属性为止）的情况。我们依赖
+	 * 槽标志被正确设置，从而仅在该优化有效时才启用它。此优化使我们能够省去从
+	 * 元组读取属性数量的操作，并省去处理非按值传递属性的额外开销。
 	 */
 	firstNonGuaranteedAttr = Min(reqnatts, slot->tts_first_nonguaranteed);
 
@@ -1061,24 +1022,22 @@ slot_deform_heap_tuple(TupleTableSlot *slot, HeapTuple tuple, uint32 *offp,
 		{
 			uint8	   *bp = tup->t_bits;
 
-			/* Find the first NULL attr */
+			/* 查找第一个 NULL 属性 */
 			firstNullAttr = first_null_attr(bp, natts);
 
 			/*
-			 * And populate the isnull array for all attributes being fetched
-			 * from the tuple.
+			 * 并为正在从元组中获取的所有属性填充 isnull 数组。
 			 */
 			populate_isnull_array(bp, natts, isnull);
 		}
 		else
 		{
-			/* Otherwise all required columns are guaranteed to exist */
+			/* 否则，所有需要的列都保证存在 */
 			firstNullAttr = natts;
 
 			/*
-			 * Check TupleDescFinalize() didn't get confused when setting
-			 * firstNonGuaranteedAttr.  There should never be a NULL in a
-			 * guaranteed column.
+			 * 检查 TupleDescFinalize() 在设置 firstNonGuaranteedAttr 时没有出错。
+			 * 保证存在的列中永远不应该有 NULL。
 			 */
 			Assert(first_null_attr(tup->t_bits, natts) >= firstNullAttr);
 		}
@@ -1088,18 +1047,17 @@ slot_deform_heap_tuple(TupleTableSlot *slot, HeapTuple tuple, uint32 *offp,
 		tp = (char *) tup + MAXALIGN(offsetof(HeapTupleHeaderData, t_bits));
 
 		/*
-		 * We only need to look at the tuple's natts if we need more than the
-		 * guaranteed number of columns
+		 * 仅当我们需要的列数超过保证存在的列数时，才需要查看元组的 natts
 		 */
 		if (reqnatts > firstNonGuaranteedAttr)
 			natts = Min(HeapTupleHeaderGetNatts(tup), reqnatts);
 		else
 		{
-			/* No need to access the number of attributes in the tuple */
+			/* 无需访问元组中的属性数量 */
 			natts = reqnatts;
 		}
 
-		/* All attrs can be fetched without checking for NULLs */
+		/* 所有属性都可以在不检查 NULL 的情况下获取 */
 		firstNullAttr = natts;
 	}
 
@@ -1108,13 +1066,13 @@ slot_deform_heap_tuple(TupleTableSlot *slot, HeapTuple tuple, uint32 *offp,
 	slot->tts_nvalid = reqnatts;
 
 	/*
-	 * We store the tupleDesc's CompactAttribute array in 'cattrs' as gcc
-	 * seems to be unwilling to optimize accessing the CompactAttribute
-	 * element efficiently when accessing it via TupleDescCompactAttr().
+	 * 我们将 tupleDesc 的 CompactAttribute 数组保存在 'cattrs' 中，因为通过
+	 * TupleDescCompactAttr() 访问时，gcc 似乎不愿意高效地优化对
+	 * CompactAttribute 元素的访问。
 	 */
 	cattrs = tupleDesc->compact_attrs;
 
-	/* Ensure we calculated tp correctly */
+	/* 确保我们正确计算了 tp */
 	Assert(tp == (char *) tup + tup->t_hoff);
 
 	if (attnum < firstNonGuaranteedAttr)
@@ -1127,7 +1085,7 @@ slot_deform_heap_tuple(TupleTableSlot *slot, HeapTuple tuple, uint32 *offp,
 			cattr = &cattrs[attnum];
 			attlen = cattr->attlen;
 
-			/* We don't expect any non-byval types */
+			/* 我们不预期出现任何非按值传递的类型 */
 			pg_assume(attlen > 0);
 			Assert(cattr->attbyval == true);
 
@@ -1144,23 +1102,21 @@ slot_deform_heap_tuple(TupleTableSlot *slot, HeapTuple tuple, uint32 *offp,
 	else
 	{
 		/*
-		 * We may be incrementally deforming the tuple, so set 'off' to the
-		 * previously cached value.  This may be 0, if the slot has just
-		 * received a new tuple.
+		 * 我们可能正在增量拆解元组，因此将 'off' 设为先前缓存的值。如果槽刚接收
+		 * 到一个新元组，该值可能为 0。
 		 */
 		off = *offp;
 
-		/* We expect *offp to be set to 0 when attnum == 0 */
+		/* 我们预期当 attnum == 0 时 *offp 被设为 0 */
 		Assert(off == 0 || attnum > 0);
 	}
 
-	/* We can use attcacheoff up until the first NULL */
+	/* 在第一个 NULL 之前，我们可以使用 attcacheoff */
 	firstNonCacheOffsetAttr = Min(firstNonCacheOffsetAttr, firstNullAttr);
 
 	/*
-	 * Handle the portion of the tuple that we have cached the offset for up
-	 * to the first NULL attribute.  The offset is effectively fixed for
-	 * these, so we can use the CompactAttribute's attcacheoff.
+	 * 处理元组中直到第一个 NULL 属性之前、我们已缓存偏移量的部分。这些属性的
+	 * 偏移量实际上是固定的，因此我们可以使用 CompactAttribute 的 attcacheoff。
 	 */
 	if (attnum < firstNonCacheOffsetAttr)
 	{
@@ -1179,18 +1135,16 @@ slot_deform_heap_tuple(TupleTableSlot *slot, HeapTuple tuple, uint32 *offp,
 		} while (attnum < firstNonCacheOffsetAttr);
 
 		/*
-		 * Point the offset after the end of the last attribute with a cached
-		 * offset.  We expect the final cached offset attribute to have a
-		 * fixed width, so just add the attlen to the attcacheoff
+		 * 将偏移量指向最后一个具有缓存偏移量的属性末尾之后。我们预期最后一个缓存
+		 * 偏移量的属性具有固定宽度，因此只需将 attlen 加到 attcacheoff 上
 		 */
 		Assert(attlen > 0);
 		off += attlen;
 	}
 
 	/*
-	 * Handle any portion of the tuple that doesn't have a fixed offset up
-	 * until the first NULL attribute.  This loop only differs from the one
-	 * after it by the NULL checks.
+	 * 处理元组中直到第一个 NULL 属性之前、没有固定偏移量的任何部分。此循环
+	 * 与之后的循环仅在于缺少 NULL 检查。
 	 */
 	for (; attnum < firstNullAttr; attnum++)
 	{
@@ -1201,14 +1155,14 @@ slot_deform_heap_tuple(TupleTableSlot *slot, HeapTuple tuple, uint32 *offp,
 		attlen = cattr->attlen;
 
 		/*
-		 * Only emit the cstring-related code in align_fetch_then_add() when
-		 * cstring support is needed.  We assume support_cstring will be
-		 * passed as a const to allow the compiler to eliminate this branch.
+		 * 仅当需要 cstring 支持时，才在 align_fetch_then_add() 中生成与 cstring
+		 * 相关的代码。我们假定 support_cstring 会作为常量传入，以允许编译器消除
+		 * 此分支。
 		 */
 		if (!support_cstring)
 			pg_assume(attlen > 0 || attlen == -1);
 
-		/* align 'off', fetch the datum, and increment off beyond the datum */
+		/* 对齐 'off'，获取 datum，并将 off 递增到该 datum 之后 */
 		values[attnum] = align_fetch_then_add(tp,
 											  &off,
 											  cattr->attbyval,
@@ -1217,9 +1171,8 @@ slot_deform_heap_tuple(TupleTableSlot *slot, HeapTuple tuple, uint32 *offp,
 	}
 
 	/*
-	 * Now handle any remaining attributes in the tuple up to the requested
-	 * attnum.  This time, include NULL checks as we're now at the first NULL
-	 * attribute.
+	 * 现在处理元组中直到所请求 attnum 为止的任何剩余属性。这一次需要包含
+	 * NULL 检查，因为我们现在已经到达第一个 NULL 属性。
 	 */
 	for (; attnum < natts; attnum++)
 	{
@@ -1234,11 +1187,11 @@ slot_deform_heap_tuple(TupleTableSlot *slot, HeapTuple tuple, uint32 *offp,
 		cattr = &cattrs[attnum];
 		attlen = cattr->attlen;
 
-		/* As above, only emit cstring code when needed. */
+		/* 同上，仅在需要时生成 cstring 代码。 */
 		if (!support_cstring)
 			pg_assume(attlen > 0 || attlen == -1);
 
-		/* align 'off', fetch the datum, and increment off beyond the datum */
+		/* 对齐 'off'，获取 datum，并将 off 递增到该 datum 之后 */
 		values[attnum] = align_fetch_then_add(tp,
 											  &off,
 											  cattr->attbyval,
@@ -1246,30 +1199,27 @@ slot_deform_heap_tuple(TupleTableSlot *slot, HeapTuple tuple, uint32 *offp,
 											  cattr->attalignby);
 	}
 
-	/* Fetch any missing attrs and raise an error if reqnatts is invalid */
+	/* 获取任何缺失属性，如果 reqnatts 无效则报错 */
 	if (unlikely(attnum < reqnatts))
 	{
 		/*
-		 * Cache the offset before calling the function to allow the compiler
-		 * to implement a tail-call optimization
+		 * 在调用函数之前缓存偏移量，以允许编译器实现尾调用优化
 		 */
 		*offp = off;
 
 		Assert(HeapTupleHeaderGetNatts(tup) <= attnum);
 
 		/*
-		 * Fetch all missing attributes.  We pass natts rather than attnum as
-		 * if we're deforming attributes after having already deformed some
-		 * missing attributes, then the call to populate_isnull_array() may
-		 * have overwritten the previous tts_isnull values from what was
-		 * stored in the previous call to slot_getmissingattrs().
+		 * 获取所有缺失属性。我们传入 natts 而不是 attnum，因为如果我们在已经拆解
+		 * 了一些缺失属性之后再拆解属性，调用 populate_isnull_array() 可能会覆盖
+		 * 上一次调用 slot_getmissingattrs() 时所存储的 tts_isnull 值。
 		 */
 		slot_getmissingattrs(slot, HeapTupleHeaderGetNatts(tup), reqnatts);
 		return;
 	}
 done:
 
-	/* Save current offset for next execution */
+	/* 保存当前偏移量以供下次执行使用 */
 	*offp = off;
 }
 
@@ -1285,8 +1235,7 @@ const TupleTableSlotOps TTSOpsVirtual = {
 	.copyslot = tts_virtual_copyslot,
 
 	/*
-	 * A virtual tuple table slot can not "own" a heap tuple or a minimal
-	 * tuple.
+	 * 虚拟元组表槽不能"拥有"堆元组或最小元组。
 	 */
 	.get_heap_tuple = NULL,
 	.get_minimal_tuple = NULL,
@@ -1306,7 +1255,7 @@ const TupleTableSlotOps TTSOpsHeapTuple = {
 	.copyslot = tts_heap_copyslot,
 	.get_heap_tuple = tts_heap_get_heap_tuple,
 
-	/* A heap tuple table slot can not "own" a minimal tuple. */
+	/* 堆元组表槽不能"拥有"最小元组。 */
 	.get_minimal_tuple = NULL,
 	.copy_heap_tuple = tts_heap_copy_heap_tuple,
 	.copy_minimal_tuple = tts_heap_copy_minimal_tuple
@@ -1323,7 +1272,7 @@ const TupleTableSlotOps TTSOpsMinimalTuple = {
 	.materialize = tts_minimal_materialize,
 	.copyslot = tts_minimal_copyslot,
 
-	/* A minimal tuple table slot can not "own" a heap tuple. */
+	/* 最小元组表槽不能"拥有"堆元组。 */
 	.get_heap_tuple = NULL,
 	.get_minimal_tuple = tts_minimal_get_minimal_tuple,
 	.copy_heap_tuple = tts_minimal_copy_heap_tuple,
@@ -1342,7 +1291,7 @@ const TupleTableSlotOps TTSOpsBufferHeapTuple = {
 	.copyslot = tts_buffer_heap_copyslot,
 	.get_heap_tuple = tts_buffer_heap_get_heap_tuple,
 
-	/* A buffer heap tuple table slot can not "own" a minimal tuple. */
+	/* 缓冲区堆元组表槽不能"拥有"最小元组。 */
 	.get_minimal_tuple = NULL,
 	.copy_heap_tuple = tts_buffer_heap_copy_heap_tuple,
 	.copy_minimal_tuple = tts_buffer_heap_copy_minimal_tuple
@@ -1350,18 +1299,17 @@ const TupleTableSlotOps TTSOpsBufferHeapTuple = {
 
 
 /* ----------------------------------------------------------------
- *				  tuple table create/delete functions
+ * 				  元组表创建/删除函数
  * ----------------------------------------------------------------
  */
 
 /* --------------------------------
- *		MakeTupleTableSlot
+ * 		MakeTupleTableSlot
  *
- *		Basic routine to make an empty TupleTableSlot of given
- *		TupleTableSlotType. If tupleDesc is specified the slot's descriptor is
- *		fixed for its lifetime, gaining some efficiency. If that's
- *		undesirable, pass NULL.  'flags' allows any of non-TTS_FLAGS_TRANSIENT
- *		flags to be set in tts_flags.
+ * 		用于创建给定 TupleTableSlotType 的空 TupleTableSlot 的基本例程。
+ * 		如果指定了 tupleDesc，则槽的描述符在其生命周期内固定，可获得一定
+ * 		效率提升。如果不需要这样，则传入 NULL。'flags' 允许在 tts_flags
+ * 		中设置任何非 TTS_FLAGS_TRANSIENT 标志。
  * --------------------------------
  */
 TupleTableSlot *
@@ -1374,16 +1322,15 @@ MakeTupleTableSlot(TupleDesc tupleDesc,
 
 	basesz = tts_ops->base_slot_size;
 
-	/* Ensure callers don't have any way to set transient flags permanently */
+	/* 确保调用方没有任何办法永久设置瞬态标志 */
 	flags &= ~TTS_FLAGS_TRANSIENT;
 
 	/*
-	 * When a fixed descriptor is specified, we can reduce overhead by
-	 * allocating the entire slot in one go.
+	 * 当指定了固定描述符时，我们可以通过一次性分配整个槽来减少开销。
 	 *
-	 * We round the size of tts_isnull up to the next highest multiple of 8.
-	 * This is needed as populate_isnull_array() operates on 8 elements at a
-	 * time when converting a tuple's NULL bitmap into a boolean array.
+	 * 我们将 tts_isnull 的大小向上舍入到下一个 8 的倍数。这是必需的，因为
+	 * populate_isnull_array() 在将元组的 NULL 位图转换为布尔数组时，每次操作
+	 * 8 个元素。
 	 */
 	if (tupleDesc)
 		allocsz = MAXALIGN(basesz) +
@@ -1393,7 +1340,7 @@ MakeTupleTableSlot(TupleDesc tupleDesc,
 		allocsz = basesz;
 
 	slot = palloc0(allocsz);
-	/* const for optimization purposes, OK to modify at allocation time */
+	/* 出于优化目的设为 const，在分配时修改是允许的 */
 	*((const TupleTableSlotOps **) &slot->tts_ops) = tts_ops;
 	slot->type = T_TupleTableSlot;
 	slot->tts_flags = TTS_FLAG_EMPTY | flags;
@@ -1417,11 +1364,9 @@ MakeTupleTableSlot(TupleDesc tupleDesc,
 		PinTupleDesc(tupleDesc);
 
 		/*
-		 * Precalculate the maximum guaranteed attribute that has to exist in
-		 * every tuple which gets deformed into this slot.  When the
-		 * TTS_FLAG_OBEYS_NOT_NULL_CONSTRAINTS flag is enabled, we simply take
-		 * the pre-calculated value from the tupleDesc, otherwise the
-		 * optimization is disabled, and we set the value to 0.
+		 * 预先计算保证存在于每个拆解到此槽中的元组里的最大属性号。当启用
+		 * TTS_FLAG_OBEYS_NOT_NULL_CONSTRAINTS 标志时，我们直接从 tupleDesc 获取
+		 * 预计算的值；否则禁用该优化，并将该值设为 0。
 		 */
 		if ((flags & TTS_FLAG_OBEYS_NOT_NULL_CONSTRAINTS) != 0)
 			slot->tts_first_nonguaranteed = tupleDesc->firstNonGuaranteedAttr;
@@ -1430,7 +1375,7 @@ MakeTupleTableSlot(TupleDesc tupleDesc,
 	}
 
 	/*
-	 * And allow slot type specific initialization.
+	 * 并允许特定于槽类型的初始化。
 	 */
 	slot->tts_ops->init(slot);
 
@@ -1438,9 +1383,9 @@ MakeTupleTableSlot(TupleDesc tupleDesc,
 }
 
 /* --------------------------------
- *		ExecAllocTableSlot
+ * 		ExecAllocTableSlot
  *
- *		Create a tuple table slot within a tuple table (which is just a List).
+ * 		在元组表（其实就是一个 List）中创建一个元组表槽。
  * --------------------------------
  */
 TupleTableSlot *
@@ -1455,17 +1400,16 @@ ExecAllocTableSlot(List **tupleTable, TupleDesc desc,
 }
 
 /* --------------------------------
- *		ExecResetTupleTable
+ * 		ExecResetTupleTable
  *
- *		This releases any resources (buffer pins, tupdesc refcounts)
- *		held by the tuple table, and optionally releases the memory
- *		occupied by the tuple table data structure.
- *		It is expected that this routine be called by ExecEndPlan().
+ * 		这会释放元组表持有的所有资源（缓冲区钉住、tupdesc 引用计数），
+ * 		并可选地释放元组表数据结构占用的内存。预期此例程由 ExecEndPlan()
+ * 		调用。
  * --------------------------------
  */
 void
-ExecResetTupleTable(List *tupleTable,	/* tuple table */
-					bool shouldFree)	/* true if we should free memory */
+ExecResetTupleTable(List *tupleTable,	/* 元组表 */
+					bool shouldFree)	/* 如果应当释放内存，则为 true */
 {
 	ListCell   *lc;
 
@@ -1473,7 +1417,7 @@ ExecResetTupleTable(List *tupleTable,	/* tuple table */
 	{
 		TupleTableSlot *slot = lfirst_node(TupleTableSlot, lc);
 
-		/* Always release resources and reset the slot to empty */
+		/* 始终释放资源并将槽重置为空 */
 		ExecClearTuple(slot);
 		slot->tts_ops->release(slot);
 		if (slot->tts_tupleDescriptor)
@@ -1482,7 +1426,7 @@ ExecResetTupleTable(List *tupleTable,	/* tuple table */
 			slot->tts_tupleDescriptor = NULL;
 		}
 
-		/* If shouldFree, release memory occupied by the slot itself */
+		/* 如果 shouldFree 为真，则释放槽自身占用的内存 */
 		if (shouldFree)
 		{
 			if (!TTS_FIXED(slot))
@@ -1496,18 +1440,17 @@ ExecResetTupleTable(List *tupleTable,	/* tuple table */
 		}
 	}
 
-	/* If shouldFree, release the list structure */
+	/* 如果 shouldFree 为真，则释放链表结构 */
 	if (shouldFree)
 		list_free(tupleTable);
 }
 
 /* --------------------------------
- *		MakeSingleTupleTableSlot
+ * 		MakeSingleTupleTableSlot
  *
- *		This is a convenience routine for operations that need a standalone
- *		TupleTableSlot not gotten from the main executor tuple table.  It makes
- *		a single slot of given TupleTableSlotType and initializes it to use the
- *		given tuple descriptor.
+ * 		这是一个便捷例程，用于需要一个并非来自主执行器元组表的独立
+ * 		TupleTableSlot 的操作。它会创建一个给定 TupleTableSlotType 的单个
+ * 		槽，并初始化其使用给定的元组描述符。
  * --------------------------------
  */
 TupleTableSlot *
@@ -1520,16 +1463,16 @@ MakeSingleTupleTableSlot(TupleDesc tupdesc,
 }
 
 /* --------------------------------
- *		ExecDropSingleTupleTableSlot
+ * 		ExecDropSingleTupleTableSlot
  *
- *		Release a TupleTableSlot made with MakeSingleTupleTableSlot.
- *		DON'T use this on a slot that's part of a tuple table list!
+ * 		释放由 MakeSingleTupleTableSlot 创建的 TupleTableSlot。
+ * 		不要对属于元组表链表的槽使用此函数！
  * --------------------------------
  */
 void
 ExecDropSingleTupleTableSlot(TupleTableSlot *slot)
 {
-	/* This should match ExecResetTupleTable's processing of one slot */
+	/* 这应当与 ExecResetTupleTable 对单个槽的处理一致 */
 	Assert(IsA(slot, TupleTableSlot));
 	ExecClearTuple(slot);
 	slot->tts_ops->release(slot);
@@ -1547,32 +1490,30 @@ ExecDropSingleTupleTableSlot(TupleTableSlot *slot)
 
 
 /* ----------------------------------------------------------------
- *				  tuple table slot accessor functions
+ * 				  元组表槽访问器函数
  * ----------------------------------------------------------------
  */
 
 /* --------------------------------
- *		ExecSetSlotDescriptor
+ * 		ExecSetSlotDescriptor
  *
- *		This function is used to set the tuple descriptor associated
- *		with the slot's tuple.  The passed descriptor must have lifespan
- *		at least equal to the slot's.  If it is a reference-counted descriptor
- *		then the reference count is incremented for as long as the slot holds
- *		a reference.
+ * 		此函数用于设置与槽中元组关联的元组描述符。传入的描述符必须至少具有
+ * 		与槽相同的生命周期。如果它是引用计数描述符，则在槽持有引用期间，其
+ * 		引用计数会被递增。
  * --------------------------------
  */
 void
-ExecSetSlotDescriptor(TupleTableSlot *slot, /* slot to change */
-					  TupleDesc tupdesc)	/* new tuple descriptor */
+ExecSetSlotDescriptor(TupleTableSlot *slot, /* 要修改的槽 */
+					  TupleDesc tupdesc)	/* 新的元组描述符 */
 {
 	Assert(!TTS_FIXED(slot));
 
-	/* For safety, make sure slot is empty before changing it */
+	/* 为了安全，在修改之前确保槽为空 */
 	ExecClearTuple(slot);
 
 	/*
-	 * Release any old descriptor.  Also release old Datum/isnull arrays if
-	 * present (we don't bother to check if they could be re-used).
+	 * 释放任何旧的描述符。如果存在旧的 Datum/isnull 数组，也一并释放（我们不
+	 * 费心检查它们是否可以复用）。
 	 */
 	if (slot->tts_tupleDescriptor)
 		ReleaseTupleDesc(slot->tts_tupleDescriptor);
@@ -1583,51 +1524,47 @@ ExecSetSlotDescriptor(TupleTableSlot *slot, /* slot to change */
 		pfree(slot->tts_isnull);
 
 	/*
-	 * Install the new descriptor; if it's refcounted, bump its refcount.
+	 * 安装新的描述符；如果它是引用计数的，则增加其引用计数。
 	 */
 	slot->tts_tupleDescriptor = tupdesc;
 	PinTupleDesc(tupdesc);
 
 	/*
-	 * Allocate Datum/isnull arrays of the appropriate size.  These must have
-	 * the same lifetime as the slot, so allocate in the slot's own context.
+	 * 分配适当大小的 Datum/isnull 数组。它们必须与槽具有相同的生命周期，
+	 * 因此要在槽自身的内存上下文中分配。
 	 */
 	slot->tts_values = (Datum *)
 		MemoryContextAlloc(slot->tts_mcxt, tupdesc->natts * sizeof(Datum));
 
 	/*
-	 * We round the size of tts_isnull up to the next highest multiple of 8.
-	 * This is needed as populate_isnull_array() operates on 8 elements at a
-	 * time when converting a tuple's NULL bitmap into a boolean array.
+	 * 我们将 tts_isnull 的大小向上舍入到下一个 8 的倍数。这是必需的，因为
+	 * populate_isnull_array() 在将元组的 NULL 位图转换为布尔数组时，每次操作
+	 * 8 个元素。
 	 */
 	slot->tts_isnull = (bool *)
 		MemoryContextAlloc(slot->tts_mcxt, TYPEALIGN(8, tupdesc->natts * sizeof(bool)));
 }
 
 /* --------------------------------
- *		ExecStoreHeapTuple
+ * 		ExecStoreHeapTuple
  *
- *		This function is used to store an on-the-fly physical tuple into a specified
- *		slot in the tuple table.
+ * 		此函数用于将动态构造的物理元组存储到元组表中的指定槽内。
  *
- *		tuple:	tuple to store
- *		slot:	TTSOpsHeapTuple type slot to store it in
- *		shouldFree: true if ExecClearTuple should pfree() the tuple
- *					when done with it
+ * 		tuple： 要存储的元组
+ * 		slot：  要存入的 TTSOpsHeapTuple 类型槽
+ * 		shouldFree：如果使用完毕后 ExecClearTuple 应当 pfree() 该元组，
+ * 					则为 true
  *
- * shouldFree is normally set 'true' for tuples constructed on-the-fly.  But it
- * can be 'false' when the referenced tuple is held in a tuple table slot
- * belonging to a lower-level executor Proc node.  In this case the lower-level
- * slot retains ownership and responsibility for eventually releasing the
- * tuple.  When this method is used, we must be certain that the upper-level
- * Proc node will lose interest in the tuple sooner than the lower-level one
- * does!  If you're not certain, copy the lower-level tuple with heap_copytuple
- * and let the upper-level table slot assume ownership of the copy!
+ * 对于动态构造的元组，shouldFree 通常设为 'true'。但当所引用的元组保存在
+ * 属于较低层执行器 Proc 节点的元组表槽中时，它可以设为 'false'。在这种
+ * 情况下，较低层的槽保留所有权并负责最终释放该元组。使用此方法时，我们
+ * 必须确信上层 Proc 节点会比下层节点更早失去对该元组的兴趣！如果不确定，
+ * 请用 heap_copytuple 复制下层元组，并让上层元组表槽拥有该副本的所有权！
  *
- * Return value is just the passed-in slot pointer.
+ * 返回值就是传入的槽指针。
  *
- * If the target slot is not guaranteed to be TTSOpsHeapTuple type slot, use
- * the, more expensive, ExecForceStoreHeapTuple().
+ * 如果目标槽不能保证是 TTSOpsHeapTuple 类型槽，请使用开销更高的
+ * ExecForceStoreHeapTuple()。
  * --------------------------------
  */
 TupleTableSlot *
@@ -1636,7 +1573,7 @@ ExecStoreHeapTuple(HeapTuple tuple,
 				   bool shouldFree)
 {
 	/*
-	 * sanity checks
+	 * 合理性检查
 	 */
 	Assert(tuple != NULL);
 	Assert(slot != NULL);
@@ -1652,22 +1589,21 @@ ExecStoreHeapTuple(HeapTuple tuple,
 }
 
 /* --------------------------------
- *		ExecStoreBufferHeapTuple
+ * 		ExecStoreBufferHeapTuple
  *
- *		This function is used to store an on-disk physical tuple from a buffer
- *		into a specified slot in the tuple table.
+ * 		此函数用于将来自缓冲区的磁盘物理元组存储到元组表中的指定槽内。
  *
- *		tuple:	tuple to store
- *		slot:	TTSOpsBufferHeapTuple type slot to store it in
- *		buffer: disk buffer if tuple is in a disk page, else InvalidBuffer
+ * 		tuple： 要存储的元组
+ * 		slot：  要存入的 TTSOpsBufferHeapTuple 类型槽
+ * 		buffer：如果元组位于磁盘页中，则为磁盘缓冲区，否则为 InvalidBuffer
  *
- * The tuple table code acquires a pin on the buffer which is held until the
- * slot is cleared, so that the tuple won't go away on us.
+ * 元组表代码会获取该缓冲区的钉住并一直持有到槽被清空，以便元组不会在我们
+ * 眼皮底下消失。
  *
- * Return value is just the passed-in slot pointer.
+ * 返回值就是传入的槽指针。
  *
- * If the target slot is not guaranteed to be TTSOpsBufferHeapTuple type slot,
- * use the, more expensive, ExecForceStoreHeapTuple().
+ * 如果目标槽不能保证是 TTSOpsBufferHeapTuple 类型槽，请使用开销更高的
+ * ExecForceStoreHeapTuple()。
  * --------------------------------
  */
 TupleTableSlot *
@@ -1676,7 +1612,7 @@ ExecStoreBufferHeapTuple(HeapTuple tuple,
 						 Buffer buffer)
 {
 	/*
-	 * sanity checks
+	 * 合理性检查
 	 */
 	Assert(tuple != NULL);
 	Assert(slot != NULL);
@@ -1693,8 +1629,8 @@ ExecStoreBufferHeapTuple(HeapTuple tuple,
 }
 
 /*
- * Like ExecStoreBufferHeapTuple, but transfer an existing pin from the caller
- * to the slot, i.e. the caller doesn't need to, and may not, release the pin.
+ * 类似于 ExecStoreBufferHeapTuple，但将已有的钉住从调用方转移给槽，即
+ * 调用方不需要、也不得释放该钉住。
  */
 TupleTableSlot *
 ExecStorePinnedBufferHeapTuple(HeapTuple tuple,
@@ -1702,7 +1638,7 @@ ExecStorePinnedBufferHeapTuple(HeapTuple tuple,
 							   Buffer buffer)
 {
 	/*
-	 * sanity checks
+	 * 合理性检查
 	 */
 	Assert(tuple != NULL);
 	Assert(slot != NULL);
@@ -1719,10 +1655,10 @@ ExecStorePinnedBufferHeapTuple(HeapTuple tuple,
 }
 
 /*
- * Store a minimal tuple into TTSOpsMinimalTuple type slot.
+ * 将最小元组存入 TTSOpsMinimalTuple 类型槽中。
  *
- * If the target slot is not guaranteed to be TTSOpsMinimalTuple type slot,
- * use the, more expensive, ExecForceStoreMinimalTuple().
+ * 如果目标槽不能保证是 TTSOpsMinimalTuple 类型槽，请使用开销更高的
+ * ExecForceStoreMinimalTuple()。
  */
 TupleTableSlot *
 ExecStoreMinimalTuple(MinimalTuple mtup,
@@ -1730,7 +1666,7 @@ ExecStoreMinimalTuple(MinimalTuple mtup,
 					  bool shouldFree)
 {
 	/*
-	 * sanity checks
+	 * 合理性检查
 	 */
 	Assert(mtup != NULL);
 	Assert(slot != NULL);
@@ -1744,8 +1680,7 @@ ExecStoreMinimalTuple(MinimalTuple mtup,
 }
 
 /*
- * Store a HeapTuple into any kind of slot, performing conversion if
- * necessary.
+ * 将 HeapTuple 存入任意类型的槽中，必要时执行转换。
  */
 void
 ExecForceStoreHeapTuple(HeapTuple tuple,
@@ -1787,8 +1722,7 @@ ExecForceStoreHeapTuple(HeapTuple tuple,
 }
 
 /*
- * Store a MinimalTuple into any kind of slot, performing conversion if
- * necessary.
+ * 将 MinimalTuple 存入任意类型的槽中，必要时执行转换。
  */
 void
 ExecForceStoreMinimalTuple(MinimalTuple mtup,
@@ -1820,21 +1754,21 @@ ExecForceStoreMinimalTuple(MinimalTuple mtup,
 }
 
 /* --------------------------------
- *		ExecStoreVirtualTuple
- *			Mark a slot as containing a virtual tuple.
+ * 		ExecStoreVirtualTuple
+ * 			将槽标记为包含一个虚拟元组。
  *
- * The protocol for loading a slot with virtual tuple data is:
- *		* Call ExecClearTuple to mark the slot empty.
- *		* Store data into the Datum/isnull arrays.
- *		* Call ExecStoreVirtualTuple to mark the slot valid.
- * This is a bit unclean but it avoids one round of data copying.
+ * 向槽中加载虚拟元组数据的协议为：
+ * 		* 调用 ExecClearTuple 将槽标记为空。
+ * 		* 将数据存入 Datum/isnull 数组。
+ * 		* 调用 ExecStoreVirtualTuple 将槽标记为有效。
+ * 这有点不够整洁，但避免了一轮数据复制。
  * --------------------------------
  */
 TupleTableSlot *
 ExecStoreVirtualTuple(TupleTableSlot *slot)
 {
 	/*
-	 * sanity checks
+	 * 合理性检查
 	 */
 	Assert(slot != NULL);
 	Assert(slot->tts_tupleDescriptor != NULL);
@@ -1847,27 +1781,26 @@ ExecStoreVirtualTuple(TupleTableSlot *slot)
 }
 
 /* --------------------------------
- *		ExecStoreAllNullTuple
- *			Set up the slot to contain a null in every column.
+ * 		ExecStoreAllNullTuple
+ * 			设置槽使其每一列都包含 NULL。
  *
- * At first glance this might sound just like ExecClearTuple, but it's
- * entirely different: the slot ends up full, not empty.
+ * 乍一看这听起来很像 ExecClearTuple，但它完全不同：槽最终是满的，而不是空的。
  * --------------------------------
  */
 TupleTableSlot *
 ExecStoreAllNullTuple(TupleTableSlot *slot)
 {
 	/*
-	 * sanity checks
+	 * 合理性检查
 	 */
 	Assert(slot != NULL);
 	Assert(slot->tts_tupleDescriptor != NULL);
 
-	/* Clear any old contents */
+	/* 清除任何旧内容 */
 	ExecClearTuple(slot);
 
 	/*
-	 * Fill all the columns of the virtual tuple with nulls
+	 * 用空值填充虚拟元组的所有列
 	 */
 	MemSet(slot->tts_values, 0,
 		   slot->tts_tupleDescriptor->natts * sizeof(Datum));
@@ -1878,11 +1811,10 @@ ExecStoreAllNullTuple(TupleTableSlot *slot)
 }
 
 /*
- * Store a HeapTuple in datum form, into a slot. That always requires
- * deforming it and storing it in virtual form.
+ * 将 datum 形式的 HeapTuple 存入槽中。这总是需要先将其拆解，再以虚拟形式
+ * 存储。
  *
- * Until the slot is materialized, the contents of the slot depend on the
- * datum.
+ * 在槽被物化之前，槽的内容依赖于该 datum。
  */
 void
 ExecStoreHeapTupleDatum(Datum data, TupleTableSlot *slot)
@@ -1904,34 +1836,30 @@ ExecStoreHeapTupleDatum(Datum data, TupleTableSlot *slot)
 }
 
 /*
- * ExecFetchSlotHeapTuple - fetch HeapTuple representing the slot's content
+ * ExecFetchSlotHeapTuple - 获取代表槽内容的 HeapTuple
  *
- * The returned HeapTuple represents the slot's content as closely as
- * possible.
+ * 返回的 HeapTuple 尽可能精确地代表槽的内容。
  *
- * If materialize is true, the contents of the slots will be made independent
- * from the underlying storage (i.e. all buffer pins are released, memory is
- * allocated in the slot's context).
+ * 如果 materialize 为 true，槽的内容将变得独立于底层存储（即释放所有
+ * 缓冲区钉住，在槽的内存上下文中分配内存）。
  *
- * If shouldFree is not-NULL it'll be set to true if the returned tuple has
- * been allocated in the calling memory context, and must be freed by the
- * caller (via explicit pfree() or a memory context reset).
+ * 如果 shouldFree 不为 NULL，当返回元组是在调用方内存上下文中分配的且必须
+ * 由调用方释放（通过显式 pfree() 或重置内存上下文）时，它将被设为 true。
  *
- * NB: If materialize is true, modifications of the returned tuple are
- * allowed. But it depends on the type of the slot whether such modifications
- * will also affect the slot's contents. While that is not the nicest
- * behaviour, all such modifications are in the process of being removed.
+ * 注意：如果 materialize 为 true，则允许修改返回的元组。但此类修改是否
+ * 也会影响槽的内容取决于槽的类型。尽管这不是最优雅的行为，但所有此类修改
+ * 目前正在被移除。
  */
 HeapTuple
 ExecFetchSlotHeapTuple(TupleTableSlot *slot, bool materialize, bool *shouldFree)
 {
 	/*
-	 * sanity checks
+	 * 合理性检查
 	 */
 	Assert(slot != NULL);
 	Assert(!TTS_EMPTY(slot));
 
-	/* Materialize the tuple so that the slot "owns" it, if requested. */
+	/* 如果请求，则物化元组以便槽"拥有"它。 */
 	if (materialize)
 		slot->tts_ops->materialize(slot);
 
@@ -1950,24 +1878,18 @@ ExecFetchSlotHeapTuple(TupleTableSlot *slot, bool materialize, bool *shouldFree)
 }
 
 /* --------------------------------
- *		ExecFetchSlotMinimalTuple
- *			Fetch the slot's minimal physical tuple.
+ * 		ExecFetchSlotMinimalTuple
+ * 			获取槽的最小物理元组。
  *
- *		If the given tuple table slot can hold a minimal tuple, indicated by a
- *		non-NULL get_minimal_tuple callback, the function returns the minimal
- *		tuple returned by that callback. It assumes that the minimal tuple
- *		returned by the callback is "owned" by the slot i.e. the slot is
- *		responsible for freeing the memory consumed by the tuple. Hence it sets
- *		*shouldFree to false, indicating that the caller should not free the
- *		memory consumed by the minimal tuple. In this case the returned minimal
- *		tuple should be considered as read-only.
+ * 		如果给定的元组表槽能够持有最小元组（由非 NULL 的 get_minimal_tuple
+ * 		回调指示），本函数返回该回调所返回的最小元组。它假定该回调返回的
+ * 		最小元组由槽"拥有"，即由槽负责释放该元组消耗的内存。因此它将
+ * 		*shouldFree 设为 false，表明调用方不得释放该最小元组消耗的内存。
+ * 		此时返回的最小元组应当被视为只读的。
  *
- *		If that callback is not supported, it calls copy_minimal_tuple callback
- *		which is expected to return a copy of minimal tuple representing the
- *		contents of the slot. In this case *shouldFree is set to true,
- *		indicating the caller that it should free the memory consumed by the
- *		minimal tuple. In this case the returned minimal tuple may be written
- *		up.
+ * 		如果不支持该回调，它将调用 copy_minimal_tuple 回调，该回调预期返回
+ * 		一份代表槽内容的最小元组副本。此时 *shouldFree 被设为 true，表明
+ * 		调用方应当释放该最小元组消耗的内存。此时返回的最小元组可以被修改。
  * --------------------------------
  */
 MinimalTuple
@@ -1975,7 +1897,7 @@ ExecFetchSlotMinimalTuple(TupleTableSlot *slot,
 						  bool *shouldFree)
 {
 	/*
-	 * sanity checks
+	 * 合理性检查
 	 */
 	Assert(slot != NULL);
 	Assert(!TTS_EMPTY(slot));
@@ -1995,10 +1917,10 @@ ExecFetchSlotMinimalTuple(TupleTableSlot *slot,
 }
 
 /* --------------------------------
- *		ExecFetchSlotHeapTupleDatum
- *			Fetch the slot's tuple as a composite-type Datum.
+ * 		ExecFetchSlotHeapTupleDatum
+ * 			以复合类型 Datum 的形式获取槽的元组。
  *
- *		The result is always freshly palloc'd in the caller's memory context.
+ * 		返回值总是在调用方的内存上下文中新执行 palloc 分配的。
  * --------------------------------
  */
 Datum
@@ -2009,11 +1931,11 @@ ExecFetchSlotHeapTupleDatum(TupleTableSlot *slot)
 	bool		shouldFree;
 	Datum		ret;
 
-	/* Fetch slot's contents in regular-physical-tuple form */
+	/* 以常规物理元组形式获取槽的内容 */
 	tup = ExecFetchSlotHeapTuple(slot, false, &shouldFree);
 	tupdesc = slot->tts_tupleDescriptor;
 
-	/* Convert to Datum form */
+	/* 转换为 Datum 形式 */
 	ret = heap_copy_tuple_as_datum(tup, tupdesc);
 
 	if (shouldFree)
@@ -2023,14 +1945,14 @@ ExecFetchSlotHeapTupleDatum(TupleTableSlot *slot)
 }
 
 /* ----------------------------------------------------------------
- *				convenience initialization routines
+ * 				便捷初始化例程
  * ----------------------------------------------------------------
  */
 
 /* ----------------
- *		ExecInitResultTypeTL
+ * 		ExecInitResultTypeTL
  *
- *		Initialize result type, using the plan node's targetlist.
+ * 		使用计划节点的目标列表初始化结果类型。
  * ----------------
  */
 void
@@ -2042,19 +1964,17 @@ ExecInitResultTypeTL(PlanState *planstate)
 }
 
 /* --------------------------------
- *		ExecInit{Result,Scan,Extra}TupleSlot[TL]
+ * 		ExecInit{Result,Scan,Extra}TupleSlot[TL]
  *
- *		These are convenience routines to initialize the specified slot
- *		in nodes inheriting the appropriate state.  ExecInitExtraTupleSlot
- *		is used for initializing special-purpose slots.
+ * 		这些是便捷例程，用于在继承了相应状态的节点中初始化指定的槽。
+ * 		ExecInitExtraTupleSlot 用于初始化专用槽。
  * --------------------------------
  */
 
 /* ----------------
- *		ExecInitResultTupleSlotTL
+ * 		ExecInitResultTupleSlotTL
  *
- *		Initialize result tuple slot, using the tuple descriptor previously
- *		computed with ExecInitResultTypeTL().
+ * 		使用先前通过 ExecInitResultTypeTL() 计算的元组描述符初始化结果元组槽。
  * ----------------
  */
 void
@@ -2072,9 +1992,9 @@ ExecInitResultSlot(PlanState *planstate, const TupleTableSlotOps *tts_ops)
 }
 
 /* ----------------
- *		ExecInitResultTupleSlotTL
+ * 		ExecInitResultTupleSlotTL
  *
- *		Initialize result tuple slot, using the plan node's targetlist.
+ * 		使用计划节点的目标列表初始化结果元组槽。
  * ----------------
  */
 void
@@ -2086,7 +2006,7 @@ ExecInitResultTupleSlotTL(PlanState *planstate,
 }
 
 /* ----------------
- *		ExecInitScanTupleSlot
+ * 		ExecInitScanTupleSlot
  * ----------------
  */
 void
@@ -2103,11 +2023,10 @@ ExecInitScanTupleSlot(EState *estate, ScanState *scanstate,
 }
 
 /* ----------------
- *		ExecInitExtraTupleSlot
+ * 		ExecInitExtraTupleSlot
  *
- * Return a newly created slot. If tupledesc is non-NULL the slot will have
- * that as its fixed tupledesc. Otherwise the caller needs to use
- * ExecSetSlotDescriptor() to set the descriptor before use.
+ * 返回一个新创建的槽。如果 tupledesc 不为 NULL，槽将把它作为固定描述符。
+ * 否则，调用方需要在使用前用 ExecSetSlotDescriptor() 设置描述符。
  * ----------------
  */
 TupleTableSlot *
@@ -2119,11 +2038,9 @@ ExecInitExtraTupleSlot(EState *estate,
 }
 
 /* ----------------
- *		ExecInitNullTupleSlot
+ * 		ExecInitNullTupleSlot
  *
- * Build a slot containing an all-nulls tuple of the given type.
- * This is used as a substitute for an input tuple when performing an
- * outer join.
+ * 构造一个包含给定类型全空值元组的槽。在执行外连接时，这用于替代输入元组。
  * ----------------
  */
 TupleTableSlot *
@@ -2136,23 +2053,22 @@ ExecInitNullTupleSlot(EState *estate, TupleDesc tupType,
 }
 
 /* ---------------------------------------------------------------
- *      Routines for setting/accessing attributes in a slot.
+ *      用于设置/访问槽中属性的例程。
  * ---------------------------------------------------------------
  */
 
 /*
- * Fill in missing values for a TupleTableSlot.
+ * 为 TupleTableSlot 填充缺失值。
  *
- * This is only exposed because it's needed for JIT compiled tuple
- * deforming. That exception aside, there should be no callers outside of this
- * file.
+ * 此函数之所以暴露出来，仅仅是因为 JIT 编译的元组拆解需要它。除此例外之外，
+ * 本文件外部不应该有任何调用方。
  */
 void
 slot_getmissingattrs(TupleTableSlot *slot, int startAttNum, int lastAttNum)
 {
 	AttrMissing *attrmiss = NULL;
 
-	/* Check for invalid attnums */
+	/* 检查无效的 attnum */
 	if (unlikely(lastAttNum > slot->tts_tupleDescriptor->natts))
 		elog(ERROR, "invalid attribute number %d", lastAttNum);
 
@@ -2161,7 +2077,7 @@ slot_getmissingattrs(TupleTableSlot *slot, int startAttNum, int lastAttNum)
 
 	if (!attrmiss)
 	{
-		/* no missing values array at all, so just fill everything in as NULL */
+		/* 完全没有缺失值数组，因此直接将所有值填为 NULL */
 		for (int attnum = startAttNum; attnum < lastAttNum; attnum++)
 		{
 			slot->tts_values[attnum] = (Datum) 0;
@@ -2170,7 +2086,7 @@ slot_getmissingattrs(TupleTableSlot *slot, int startAttNum, int lastAttNum)
 	}
 	else
 	{
-		/* use attrmiss to set the missing values */
+		/* 使用 attrmiss 设置缺失值 */
 		for (int attnum = startAttNum; attnum < lastAttNum; attnum++)
 		{
 			slot->tts_values[attnum] = attrmiss[attnum].am_value;
@@ -2181,34 +2097,32 @@ slot_getmissingattrs(TupleTableSlot *slot, int startAttNum, int lastAttNum)
 
 /*
  * slot_getsomeattrs_int
- *		external function to call getsomeattrs() for use in JIT
+ * 		用于供 JIT 调用 getsomeattrs() 的外部函数
  */
 void
 slot_getsomeattrs_int(TupleTableSlot *slot, int attnum)
 {
-	/* Check for caller errors */
-	Assert(slot->tts_nvalid < attnum);	/* checked in slot_getsomeattrs */
+	/* 检查调用方错误 */
+	Assert(slot->tts_nvalid < attnum);	/* 已在 slot_getsomeattrs 中检查 */
 	Assert(attnum > 0);
 
-	/* Fetch as many attributes as possible from the underlying tuple. */
+	/* 从底层元组中获取尽可能多的属性。 */
 	slot->tts_ops->getsomeattrs(slot, attnum);
 
 	/*
-	 * Avoid putting new code here as that would prevent the compiler from
-	 * using the sibling call optimization for the above function.
+	 * 避免在这里添加新代码，因为那会阻止编译器对上述函数使用兄弟调用优化。
 	 */
 }
 
 /* ----------------------------------------------------------------
- *		ExecTypeFromTL
+ * 		ExecTypeFromTL
  *
- *		Generate a tuple descriptor for the result tuple of a targetlist.
- *		(A parse/plan tlist must be passed, not an ExprState tlist.)
- *		Note that resjunk columns, if any, are included in the result.
+ * 		为目标列表的结果元组生成元组描述符。（必须传入解析/计划 tlist，
+ * 		而不是 ExprState tlist。）注意，如果存在 resjunk 列，它们会包含在
+ * 		结果中。
  *
- *		Currently there are about 4 different places where we create
- *		TupleDescriptors.  They should all be merged, or perhaps
- *		be rewritten to call BuildDesc().
+ * 		目前有大约 4 个不同的地方在创建 TupleDescriptor。它们应当全部合并，
+ * 		或者也许可以重写为调用 BuildDesc()。
  * ----------------------------------------------------------------
  */
 TupleDesc
@@ -2218,9 +2132,9 @@ ExecTypeFromTL(List *targetList)
 }
 
 /* ----------------------------------------------------------------
- *		ExecCleanTypeFromTL
+ * 		ExecCleanTypeFromTL
  *
- *		Same as above, but resjunk columns are omitted from the result.
+ * 		同上，但结果中会省略 resjunk 列。
  * ----------------------------------------------------------------
  */
 TupleDesc
@@ -2267,10 +2181,10 @@ ExecTypeFromTLInternal(List *targetList, bool skipjunk)
 }
 
 /*
- * ExecTypeFromExprList - build a tuple descriptor from a list of Exprs
+ * ExecTypeFromExprList - 从 Expr 列表构造元组描述符
  *
- * This is roughly like ExecTypeFromTL, but we work from bare expressions
- * not TargetEntrys.  No names are attached to the tupledesc's columns.
+ * 这大致类似于 ExecTypeFromTL，但我们基于裸表达式而不是 TargetEntry 工作。
+ * tupledesc 的列没有附带列名。
  */
 TupleDesc
 ExecTypeFromExprList(List *exprList)
@@ -2303,9 +2217,9 @@ ExecTypeFromExprList(List *exprList)
 }
 
 /*
- * ExecTypeSetColNames - set column names in a RECORD TupleDesc
+ * ExecTypeSetColNames - 在 RECORD TupleDesc 中设置列名
  *
- * Column names must be provided as an alias list (list of String nodes).
+ * 列名必须以别名列表（String 节点列表）的形式提供。
  */
 void
 ExecTypeSetColNames(TupleDesc typeInfo, List *namesList)
@@ -2313,7 +2227,7 @@ ExecTypeSetColNames(TupleDesc typeInfo, List *namesList)
 	int			colno = 0;
 	ListCell   *lc;
 
-	/* It's only OK to change col names in a not-yet-blessed RECORD type */
+	/* 只有在尚未经过 bless 的 RECORD 类型中才允许修改列名 */
 	Assert(typeInfo->tdtypeid == RECORDOID);
 	Assert(typeInfo->tdtypmod < 0);
 
@@ -2322,52 +2236,49 @@ ExecTypeSetColNames(TupleDesc typeInfo, List *namesList)
 		char	   *cname = strVal(lfirst(lc));
 		Form_pg_attribute attr;
 
-		/* Guard against too-long names list (probably can't happen) */
+		/* 防止名称列表过长（大概不可能发生） */
 		if (colno >= typeInfo->natts)
 			break;
 		attr = TupleDescAttr(typeInfo, colno);
 		colno++;
 
 		/*
-		 * Do nothing for empty aliases or dropped columns (these cases
-		 * probably can't arise in RECORD types, either)
+		 * 对于空别名或已删除列不做任何操作（这两种情况在 RECORD 类型中大概也
+		 * 不会出现）
 		 */
 		if (cname[0] == '\0' || attr->attisdropped)
 			continue;
 
-		/* OK, assign the column name */
+		/* 好了，赋予列名 */
 		namestrcpy(&(attr->attname), cname);
 	}
 }
 
 /*
- * BlessTupleDesc - make a completed tuple descriptor useful for SRFs
+ * BlessTupleDesc - 使已完成的元组描述符可用于 SRF
  *
- * Rowtype Datums returned by a function must contain valid type information.
- * This happens "for free" if the tupdesc came from a relcache entry, but
- * not if we have manufactured a tupdesc for a transient RECORD datatype.
- * In that case we have to notify typcache.c of the existence of the type.
+ * 函数返回的行类型 Datum 必须包含有效的类型信息。如果 tupdesc 来自
+ * relcache 项，这会"免费"发生；但如果我们是为临时 RECORD 数据类型构造的
+ * tupdesc，则不会如此。在这种情况下，我们必须通知 typcache.c 该类型的存在。
  *
- * TupleDescFinalize() must be called on the TupleDesc before calling this
- * function.
+ * 调用此函数之前，必须先对该 TupleDesc 调用 TupleDescFinalize()。
  */
 TupleDesc
 BlessTupleDesc(TupleDesc tupdesc)
 {
-	/* Did someone forget to call TupleDescFinalize()? */
+	/* 是不是有人忘了调用 TupleDescFinalize()？ */
 	Assert(tupdesc->firstNonCachedOffsetAttr >= 0);
 
 	if (tupdesc->tdtypeid == RECORDOID &&
 		tupdesc->tdtypmod < 0)
 		assign_record_type_typmod(tupdesc);
 
-	return tupdesc;				/* just for notational convenience */
+	return tupdesc;				/* 仅仅为了书写方便 */
 }
 
 /*
- * TupleDescGetAttInMetadata - Build an AttInMetadata structure based on the
- * supplied TupleDesc. AttInMetadata can be used in conjunction with C strings
- * to produce a properly formed tuple.
+ * TupleDescGetAttInMetadata - 基于提供的 TupleDesc 构建 AttInMetadata 结构。
+ * AttInMetadata 可与 C 字符串结合使用，以生成格式正确的元组。
  */
 AttInMetadata *
 TupleDescGetAttInMetadata(TupleDesc tupdesc)
@@ -2383,11 +2294,11 @@ TupleDescGetAttInMetadata(TupleDesc tupdesc)
 
 	attinmeta = palloc_object(AttInMetadata);
 
-	/* "Bless" the tupledesc so that we can make rowtype datums with it */
+	/* "Bless" 该 tupledesc，以便我们能用它生成行类型 datum */
 	attinmeta->tupdesc = BlessTupleDesc(tupdesc);
 
 	/*
-	 * Gather info needed later to call the "in" function for each attribute
+	 * 收集稍后为每个属性调用 "in" 函数所需的信息
 	 */
 	attinfuncinfo = (FmgrInfo *) palloc0(natts * sizeof(FmgrInfo));
 	attioparams = (Oid *) palloc0(natts * sizeof(Oid));
@@ -2397,7 +2308,7 @@ TupleDescGetAttInMetadata(TupleDesc tupdesc)
 	{
 		Form_pg_attribute att = TupleDescAttr(tupdesc, i);
 
-		/* Ignore dropped attributes */
+		/* 忽略已删除属性 */
 		if (!att->attisdropped)
 		{
 			atttypeid = att->atttypid;
@@ -2414,9 +2325,9 @@ TupleDescGetAttInMetadata(TupleDesc tupdesc)
 }
 
 /*
- * BuildTupleFromCStrings - build a HeapTuple given user data in C string form.
- * values is an array of C strings, one for each attribute of the return tuple.
- * A NULL string pointer indicates we want to create a NULL field.
+ * BuildTupleFromCStrings - 给定 C 字符串形式的用户数据构造 HeapTuple。
+ * values 是一个 C 字符串数组，对应返回元组的每个属性。NULL 字符串指针
+ * 表示我们要创建一个 NULL 字段。
  */
 HeapTuple
 BuildTupleFromCStrings(AttInMetadata *attinmeta, char **values)
@@ -2432,14 +2343,13 @@ BuildTupleFromCStrings(AttInMetadata *attinmeta, char **values)
 	nulls = (bool *) palloc(natts * sizeof(bool));
 
 	/*
-	 * Call the "in" function for each non-dropped attribute, even for nulls,
-	 * to support domains.
+	 * 为每个未删除属性调用 "in" 函数，即使是空值也如此，以支持域（domain）。
 	 */
 	for (i = 0; i < natts; i++)
 	{
 		if (!TupleDescCompactAttr(tupdesc, i)->attisdropped)
 		{
-			/* Non-dropped attributes */
+			/* 未删除属性 */
 			dvalues[i] = InputFunctionCall(&attinmeta->attinfuncs[i],
 										   values[i],
 										   attinmeta->attioparams[i],
@@ -2451,20 +2361,20 @@ BuildTupleFromCStrings(AttInMetadata *attinmeta, char **values)
 		}
 		else
 		{
-			/* Handle dropped attributes by setting to NULL */
+			/* 将已删除属性设为 NULL 以进行处理 */
 			dvalues[i] = (Datum) 0;
 			nulls[i] = true;
 		}
 	}
 
 	/*
-	 * Form a tuple
+	 * 构造元组
 	 */
 	tuple = heap_form_tuple(tupdesc, dvalues, nulls);
 
 	/*
-	 * Release locally palloc'd space.  XXX would probably be good to pfree
-	 * values of pass-by-reference datums, as well.
+	 * 释放局部 palloc 分配的空间。XXX 如果也释放按引用传递的 datum 值，大概
+	 * 会更好。
 	 */
 	pfree(dvalues);
 	pfree(nulls);
@@ -2473,39 +2383,30 @@ BuildTupleFromCStrings(AttInMetadata *attinmeta, char **values)
 }
 
 /*
- * HeapTupleHeaderGetDatum - convert a HeapTupleHeader pointer to a Datum.
+ * HeapTupleHeaderGetDatum - 将 HeapTupleHeader 指针转换为 Datum。
  *
- * This must *not* get applied to an on-disk tuple; the tuple should be
- * freshly made by heap_form_tuple or some wrapper routine for it (such as
- * BuildTupleFromCStrings).  Be sure also that the tupledesc used to build
- * the tuple has a properly "blessed" rowtype.
+ * 绝不能将其应用于磁盘上的元组；该元组应当是由 heap_form_tuple 或其某个
+ * 包装例程（如 BuildTupleFromCStrings）新创建的。还需确保用于构造元组的
+ * tupledesc 具有正确 "blessed" 的行类型。
  *
- * Formerly this was a macro equivalent to PointerGetDatum, relying on the
- * fact that heap_form_tuple fills in the appropriate tuple header fields
- * for a composite Datum.  However, we now require that composite Datums not
- * contain any external TOAST pointers.  We do not want heap_form_tuple itself
- * to enforce that; more specifically, the rule applies only to actual Datums
- * and not to HeapTuple structures.  Therefore, HeapTupleHeaderGetDatum is
- * now a function that detects whether there are externally-toasted fields
- * and constructs a new tuple with inlined fields if so.  We still need
- * heap_form_tuple to insert the Datum header fields, because otherwise this
- * code would have no way to obtain a tupledesc for the tuple.
+ * 以前这是一个等价于 PointerGetDatum 的宏，依赖于 heap_form_tuple 会为
+ * 复合 Datum 填充适当的元组头字段。然而，我们现在要求复合 Datum 不包含任何
+ * 外部 TOAST 指针。我们不希望 heap_form_tuple 本身强制执行这一点；更准确地
+ * 说，该规则仅适用于实际的 Datum，而不适用于 HeapTuple 结构。因此，
+ * HeapTupleHeaderGetDatum 现在是一个函数，它检测是否存在外部 TOAST 字段，
+ * 若存在则构造一个包含内联字段的新元组。我们仍然需要 heap_form_tuple 插入
+ * Datum 头字段，因为否则这段代码将无法获取该元组的 tupledesc。
  *
- * Note that if we do build a new tuple, it's palloc'd in the current
- * memory context.  Beware of code that changes context between the initial
- * heap_form_tuple/etc call and calling HeapTuple(Header)GetDatum.
+ * 注意，如果我们确实构造了新元组，它是在当前内存上下文中 palloc 分配的。
+ * 要警惕在初始 heap_form_tuple 等调用与调用 HeapTuple(Header)GetDatum 之间
+ * 切换内存上下文的代码。
  *
- * For performance-critical callers, it could be worthwhile to take extra
- * steps to ensure that there aren't TOAST pointers in the output of
- * heap_form_tuple to begin with.  It's likely however that the costs of the
- * typcache lookup and tuple disassembly/reassembly are swamped by TOAST
- * dereference costs, so that the benefits of such extra effort would be
- * minimal.
+ * 对于性能关键的调用方，采取额外措施确保 heap_form_tuple 的输出中从一开始
+ * 就不含 TOAST 指针可能是值得的。不过，typcache 查找以及元组拆解/重组的
+ * 开销很可能被 TOAST 解引用开销淹没，因此这种额外努力带来的收益微乎其微。
  *
- * XXX it would likely be better to create wrapper functions that produce
- * a composite Datum from the field values in one step.  However, there's
- * enough code using the existing APIs that we couldn't get rid of this
- * hack anytime soon.
+ * XXX 创建能够一步从字段值生成复合 Datum 的包装函数可能会更好。不过，使用
+ * 现有 API 的代码实在太多，我们短期内无法摆脱这个变通方案。
  */
 Datum
 HeapTupleHeaderGetDatum(HeapTupleHeader tuple)
@@ -2513,15 +2414,15 @@ HeapTupleHeaderGetDatum(HeapTupleHeader tuple)
 	Datum		result;
 	TupleDesc	tupDesc;
 
-	/* No work if there are no external TOAST pointers in the tuple */
+	/* 如果元组中没有外部 TOAST 指针，则无需工作 */
 	if (!HeapTupleHeaderHasExternal(tuple))
 		return PointerGetDatum(tuple);
 
-	/* Use the type data saved by heap_form_tuple to look up the rowtype */
+	/* 使用 heap_form_tuple 保存的类型数据来查找行类型 */
 	tupDesc = lookup_rowtype_tupdesc(HeapTupleHeaderGetTypeId(tuple),
 									 HeapTupleHeaderGetTypMod(tuple));
 
-	/* And do the flattening */
+	/* 并执行展平操作 */
 	result = toast_flatten_tuple_to_datum(tuple,
 										  HeapTupleHeaderGetDatumLength(tuple),
 										  tupDesc);
@@ -2533,10 +2434,9 @@ HeapTupleHeaderGetDatum(HeapTupleHeader tuple)
 
 
 /*
- * Functions for sending tuples to the frontend (or other specified destination)
- * as though it is a SELECT result. These are used by utility commands that
- * need to project directly to the destination and don't need or want full
- * table function capability. Currently used by EXPLAIN and SHOW ALL.
+ * 用于像 SELECT 结果一样将元组发送给前端（或其他指定目标）的函数。这些
+ * 函数由需要直接向目标投影、且不需要或不希望使用完整表函数功能的实用命令
+ * 使用。目前由 EXPLAIN 和 SHOW ALL 使用。
  */
 TupOutputState *
 begin_tup_output_tupdesc(DestReceiver *dest,
@@ -2556,7 +2456,7 @@ begin_tup_output_tupdesc(DestReceiver *dest,
 }
 
 /*
- * write a single tuple
+ * 写出单个元组
  */
 void
 do_tup_output(TupOutputState *tstate, const Datum *values, const bool *isnull)
@@ -2564,27 +2464,27 @@ do_tup_output(TupOutputState *tstate, const Datum *values, const bool *isnull)
 	TupleTableSlot *slot = tstate->slot;
 	int			natts = slot->tts_tupleDescriptor->natts;
 
-	/* make sure the slot is clear */
+	/* 确保槽为空 */
 	ExecClearTuple(slot);
 
-	/* insert data */
+	/* 插入数据 */
 	memcpy(slot->tts_values, values, natts * sizeof(Datum));
 	memcpy(slot->tts_isnull, isnull, natts * sizeof(bool));
 
-	/* mark slot as containing a virtual tuple */
+	/* 将槽标记为包含一个虚拟元组 */
 	ExecStoreVirtualTuple(slot);
 
-	/* send the tuple to the receiver */
+	/* 将元组发送给接收器 */
 	(void) tstate->dest->receiveSlot(slot, tstate->dest);
 
-	/* clean up */
+	/* 清理 */
 	ExecClearTuple(slot);
 }
 
 /*
- * write a chunk of text, breaking at newline characters
+ * 写出一段文本，在换行符处断开
  *
- * Should only be used with a single-TEXT-attribute tupdesc.
+ * 应当仅用于单个 TEXT 属性的 tupdesc。
  */
 void
 do_text_output_multiline(TupOutputState *tstate, const char *txt)
@@ -2620,7 +2520,7 @@ void
 end_tup_output(TupOutputState *tstate)
 {
 	tstate->dest->rShutdown(tstate->dest);
-	/* note that destroying the dest is not ours to do */
+	/* 注意销毁 dest 不是我们的职责 */
 	ExecDropSingleTupleTableSlot(tstate->slot);
 	pfree(tstate);
 }

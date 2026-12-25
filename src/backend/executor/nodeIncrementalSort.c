@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * nodeIncrementalSort.c
- *	  Routines to handle incremental sorting of relations.
+ * 	  处理关系增量排序的例程。
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -85,15 +85,14 @@
 #include "utils/tuplesort.h"
 
 /*
- * We need to store the instrumentation information in either local node's sort
- * info or, for a parallel worker process, in the shared info (this avoids
- * having to additionally memcpy the info from local memory to shared memory
- * at each instrumentation call). This macro expands to choose the proper sort
- * state and group info.
+ * 我们需要将性能统计（instrumentation）信息存储在本地节点的排序信息中，
+ * 或者对于并行工作进程，则存储在共享信息中（这避免了在每次性能统计调用
+ * 时额外将信息从本地内存 memcpy 到共享内存）。此宏展开以选择正确的排序
+ * 状态和分组信息。
  *
- * Arguments:
- * - node: type IncrementalSortState *
- * - groupName: the token fullsort or prefixsort
+ * 参数：
+ * - node：类型为 IncrementalSortState *
+ * - groupName：词元 fullsort 或 prefixsort
  */
 #define INSTRUMENT_SORT_GROUP(node, groupName) \
 	do { \
@@ -118,9 +117,9 @@
 /* ----------------------------------------------------------------
  * instrumentSortedGroup
  *
- * Because incremental sort processes (potentially many) sort batches, we need
- * to capture tuplesort stats each time we finalize a sort state. This summary
- * data is later used for EXPLAIN ANALYZE output.
+ * 由于增量排序处理（可能很多）排序批次，因此我们每次完成一个排序状态时
+ * 都需要捕获 tuplesort 统计信息。这些汇总数据稍后用于 EXPLAIN ANALYZE
+ * 输出。
  * ----------------------------------------------------------------
  */
 static void
@@ -133,7 +132,7 @@ instrumentSortedGroup(IncrementalSortGroupInfo *groupInfo,
 
 	tuplesort_get_stats(sortState, &sort_instr);
 
-	/* Calculate total and maximum memory and disk space used. */
+	/* 计算使用过的总内存/磁盘空间以及最大内存/磁盘空间。 */
 	switch (sort_instr.spaceType)
 	{
 		case SORT_SPACE_TYPE_DISK:
@@ -150,14 +149,14 @@ instrumentSortedGroup(IncrementalSortGroupInfo *groupInfo,
 			break;
 	}
 
-	/* Track each sort method we've used. */
+	/* 跟踪使用过的每种排序方法。 */
 	groupInfo->sortMethods |= sort_instr.sortMethod;
 }
 
 /* ----------------------------------------------------------------
  * preparePresortedCols
  *
- * Prepare information for presorted_keys comparisons.
+ * 准备 presorted_keys 比较所需的信息。
  * ----------------------------------------------------------------
  */
 static void
@@ -169,7 +168,7 @@ preparePresortedCols(IncrementalSortState *node)
 		(PresortedKeyData *) palloc(plannode->nPresortedCols *
 									sizeof(PresortedKeyData));
 
-	/* Pre-cache comparison functions for each pre-sorted key. */
+	/* 预先缓存每个预排序键的比较函数。 */
 	for (int i = 0; i < plannode->nPresortedCols; i++)
 	{
 		Oid			equalityOp,
@@ -189,10 +188,10 @@ preparePresortedCols(IncrementalSortState *node)
 		if (!OidIsValid(equalityFunc))
 			elog(ERROR, "missing function for operator %u", equalityOp);
 
-		/* Lookup the comparison function */
+		/* 查找比较函数 */
 		fmgr_info_cxt(equalityFunc, &key->flinfo, CurrentMemoryContext);
 
-		/* We can initialize the callinfo just once and re-use it */
+		/* 我们可以只初始化一次 callinfo 并复用它 */
 		key->fcinfo = palloc0(SizeForFunctionCallInfo(2));
 		InitFunctionCallInfoData(*key->fcinfo, &key->flinfo, 2,
 								 plannode->sort.collations[i], NULL, NULL);
@@ -204,8 +203,8 @@ preparePresortedCols(IncrementalSortState *node)
 /* ----------------------------------------------------------------
  * isCurrentGroup
  *
- * Check whether a given tuple belongs to the current sort group by comparing
- * the presorted column values to the pivot tuple of the current group.
+ * 通过将预排序列值与当前分组的枢轴（pivot）元组进行比较，检查给定元组
+ * 是否属于当前排序分组。
  * ----------------------------------------------------------------
  */
 static bool
@@ -216,10 +215,9 @@ isCurrentGroup(IncrementalSortState *node, TupleTableSlot *pivot, TupleTableSlot
 	nPresortedCols = castNode(IncrementalSort, node->ss.ps.plan)->nPresortedCols;
 
 	/*
-	 * That the input is sorted by keys * (0, ... n) implies that the tail
-	 * keys are more likely to change. Therefore we do our comparison starting
-	 * from the last pre-sorted column to optimize for early detection of
-	 * inequality and minimizing the number of function calls..
+	 * 输入已按 (0, ... n) 键排序，这意味着尾部的键更有可能发生变化。因此
+	 * 我们从最后一个预排序列开始比较，以便尽早检测到不相等并最小化函数调用
+	 * 次数。
 	 */
 	for (int i = nPresortedCols - 1; i >= 0; i--)
 	{
@@ -234,7 +232,7 @@ isCurrentGroup(IncrementalSortState *node, TupleTableSlot *pivot, TupleTableSlot
 		datumA = slot_getattr(pivot, attno, &isnullA);
 		datumB = slot_getattr(tuple, attno, &isnullB);
 
-		/* Special case for NULL-vs-NULL, else use standard comparison */
+		/* 针对 NULL 与 NULL 比较的特殊情况，否则使用标准比较 */
 		if (isnullA || isnullB)
 		{
 			if (isnullA == isnullB)
@@ -248,12 +246,12 @@ isCurrentGroup(IncrementalSortState *node, TupleTableSlot *pivot, TupleTableSlot
 		key->fcinfo->args[0].value = datumA;
 		key->fcinfo->args[1].value = datumB;
 
-		/* just for paranoia's sake, we reset isnull each time */
+		/* 仅为谨慎起见，每次都重置 isnull */
 		key->fcinfo->isnull = false;
 
 		result = FunctionCallInvoke(key->fcinfo);
 
-		/* Check for null result, since caller is clearly not expecting one */
+		/* 检查是否返回空值结果，因为调用方显然不期望空值 */
 		if (key->fcinfo->isnull)
 			elog(ERROR, "function %u returned NULL", key->flinfo.fn_oid);
 
@@ -266,20 +264,16 @@ isCurrentGroup(IncrementalSortState *node, TupleTableSlot *pivot, TupleTableSlot
 /* ----------------------------------------------------------------
  * switchToPresortedPrefixMode
  *
- * When we determine that we've likely encountered a large batch of tuples all
- * having the same presorted prefix values, we want to optimize tuplesort by
- * only sorting on unsorted suffix keys.
+ * 当我们确定可能遇到了所有元组都具有相同预排序前缀值的大批次时，希望通过
+ * 仅按未排序的后缀键排序来优化 tuplesort。
  *
- * The problem is that we've already accumulated several tuples in another
- * tuplesort configured to sort by all columns (assuming that there may be
- * more than one prefix key group). So to switch to presorted prefix mode we
- * have to go back and look at all the tuples we've already accumulated to
- * verify they're all part of the same prefix key group before sorting them
- * solely by unsorted suffix keys.
+ * 问题是我们已经在另一个配置为按所有列排序的 tuplesort 中累积了若干元组
+ * （假设可能存在不止一个前缀键分组）。因此，要切换到预排序前缀模式，我们
+ * 必须回过头检查已经累积的所有元组，以验证它们是否都属于同一个前缀键分组，
+ * 然后才能仅按未排序的后缀键对它们进行排序。
  *
- * While it's likely that all tuples already fetched are all part of a single
- * prefix group, we also have to handle the possibility that there is at least
- * one different prefix key group before the large prefix key group.
+ * 虽然已获取的所有元组很可能都属于同一个前缀分组，但我们还必须处理在大
+ * 前缀键分组之前至少存在一个不同前缀键分组的可能性。
  * ----------------------------------------------------------------
  */
 static void
@@ -296,15 +290,14 @@ switchToPresortedPrefixMode(PlanState *pstate)
 	outerNode = outerPlanState(node);
 	tupDesc = ExecGetResultType(outerNode);
 
-	/* Configure the prefix sort state the first time around. */
+	/* 首次经过时配置前缀排序状态。 */
 	if (node->prefixsort_state == NULL)
 	{
 		Tuplesortstate *prefixsort_state;
 		int			nPresortedCols = plannode->nPresortedCols;
 
 		/*
-		 * Optimize the sort by assuming the prefix columns are all equal and
-		 * thus we only need to sort by any remaining columns.
+		 * 假设前缀列全都相等，因此只需按剩余列排序，从而优化排序。
 		 */
 		prefixsort_state = tuplesort_begin_heap(tupDesc,
 												plannode->sort.numCols - nPresortedCols,
@@ -319,14 +312,13 @@ switchToPresortedPrefixMode(PlanState *pstate)
 	}
 	else
 	{
-		/* Next group of presorted data */
+		/* 下一组预排序数据 */
 		tuplesort_reset(node->prefixsort_state);
 	}
 
 	/*
-	 * If the current node has a bound, then it's reasonably likely that a
-	 * large prefix key group will benefit from bounded sort, so configure the
-	 * tuplesort to allow for that optimization.
+	 * 如果当前节点有界（bound），则大型前缀键分组很可能会受益于有界排序，
+	 * 因此配置 tuplesort 以允许该优化。
 	 */
 	if (node->bounded)
 	{
@@ -337,20 +329,19 @@ switchToPresortedPrefixMode(PlanState *pstate)
 	}
 
 	/*
-	 * Copy as many tuples as we can (i.e., in the same prefix key group) from
-	 * the full sort state to the prefix sort state.
+	 * 将尽可能多的元组（即属于同一前缀键分组的元组）从全量排序状态复制到
+	 * 前缀排序状态。
 	 */
 	for (nTuples = 0; nTuples < node->n_fullsort_remaining; nTuples++)
 	{
 		/*
-		 * When we encounter multiple prefix key groups inside the full sort
-		 * tuplesort we have to carry over the last read tuple into the next
-		 * batch.
+		 * 当我们在全量排序 tuplesort 内部遇到多个前缀键分组时，必须将上一次读取
+		 * 的元组结转到下一批。
 		 */
 		if (nTuples == 0 && !TupIsNull(node->transfer_tuple))
 		{
 			tuplesort_puttupleslot(node->prefixsort_state, node->transfer_tuple);
-			/* The carried over tuple is our new group pivot tuple. */
+			/* 结转的元组是我们新的分组枢轴元组。 */
 			ExecCopySlot(node->group_pivot, node->transfer_tuple);
 		}
 		else
@@ -360,8 +351,7 @@ switchToPresortedPrefixMode(PlanState *pstate)
 								   false, node->transfer_tuple, NULL);
 
 			/*
-			 * If this is our first time through the loop, then we need to
-			 * save the first tuple we get as our new group pivot.
+			 * 如果这是我们第一次进入循环，就需要将获取的第一个元组保存为新的分组枢轴。
 			 */
 			if (TupIsNull(node->group_pivot))
 				ExecCopySlot(node->group_pivot, node->transfer_tuple);
@@ -373,31 +363,24 @@ switchToPresortedPrefixMode(PlanState *pstate)
 			else
 			{
 				/*
-				 * The tuple isn't part of the current batch so we need to
-				 * carry it over into the next batch of tuples we transfer out
-				 * of the full sort tuplesort into the presorted prefix
-				 * tuplesort. We don't actually have to do anything special to
-				 * save the tuple since we've already loaded it into the
-				 * node->transfer_tuple slot, and, even though that slot
-				 * points to memory inside the full sort tuplesort, we can't
-				 * reset that tuplesort anyway until we've fully transferred
-				 * out its tuples, so this reference is safe. We do need to
-				 * reset the group pivot tuple though since we've finished the
-				 * current prefix key group.
+				 * 该元组不属于当前批次，因此需要将其结转到从全量排序 tuplesort 转入
+				 * 预排序前缀 tuplesort 的下一批元组中。我们实际上不必做什么特殊操作来
+				 * 保存该元组，因为我们已将其加载到 node->transfer_tuple 槽中；尽管该槽
+				 * 指向全量排序 tuplesort 内部的内存，但无论如何，在将其中的元组完全转出
+				 * 之前我们不能重置该 tuplesort，因此此引用是安全的。不过，由于我们已完成
+				 * 当前前缀键分组，确实需要重置分组枢轴元组。
 				 */
 				ExecClearTuple(node->group_pivot);
 
-				/* Break out of for-loop early */
+				/* 提前跳出 for 循环 */
 				break;
 			}
 		}
 	}
 
 	/*
-	 * Track how many tuples remain in the full sort batch so that we know if
-	 * we need to sort multiple prefix key groups before processing tuples
-	 * remaining in the large single prefix key group we think we've
-	 * encountered.
+	 * 跟踪全量排序批次中还剩多少元组，以便我们知道在处理我们认为遇到的单个
+	 * 大型前缀键分组中的剩余元组之前，是否需要先排序多个前缀键分组。
 	 */
 	SO1_printf("Moving " INT64_FORMAT " tuples to presorted prefix tuplesort\n", nTuples);
 	node->n_fullsort_remaining -= nTuples;
@@ -406,31 +389,26 @@ switchToPresortedPrefixMode(PlanState *pstate)
 	if (node->n_fullsort_remaining == 0)
 	{
 		/*
-		 * We've found that all tuples remaining in the full sort batch are in
-		 * the same prefix key group and moved all of those tuples into the
-		 * presorted prefix tuplesort.  We don't know that we've yet found the
-		 * last tuple in the current prefix key group, so save our pivot
-		 * comparison tuple and continue fetching tuples from the outer
-		 * execution node to load into the presorted prefix tuplesort.
+		 * 我们发现全量排序批次中剩余的所有元组都属于同一个前缀键分组，并已将这些
+		 * 元组全部移入预排序前缀 tuplesort。我们还不知道是否已找到当前前缀键
+		 * 分组的最后一个元组，因此保存我们的枢轴比较元组，并继续从 outer 执行
+		 * 节点获取元组以加载到预排序前缀 tuplesort 中。
 		 */
 		ExecCopySlot(node->group_pivot, node->transfer_tuple);
 		SO_printf("Setting execution_status to INCSORT_LOADPREFIXSORT (switchToPresortedPrefixMode)\n");
 		node->execution_status = INCSORT_LOADPREFIXSORT;
 
 		/*
-		 * Make sure we clear the transfer tuple slot so that next time we
-		 * encounter a large prefix key group we don't incorrectly assume we
-		 * have a tuple carried over from the previous group.
+		 * 确保清空 transfer 元组槽，以免下次遇到大型前缀键分组时错误地认为我们
+		 * 有从上一个分组结转过来的元组。
 		 */
 		ExecClearTuple(node->transfer_tuple);
 	}
 	else
 	{
 		/*
-		 * We finished a group but didn't consume all of the tuples from the
-		 * full sort state, so we'll sort this batch, let the outer node read
-		 * out all of those tuples, and then come back around to find another
-		 * batch.
+		 * 我们完成了一个分组，但尚未消耗完来自全量排序状态的所有元组，因此我们
+		 * 将排序此批次，让 outer 节点读出所有这些元组，然后再回来查找下一批。
 		 */
 		SO1_printf("Sorting presorted prefix tuplesort with " INT64_FORMAT " tuples\n", nTuples);
 		tuplesort_performsort(node->prefixsort_state);
@@ -440,10 +418,9 @@ switchToPresortedPrefixMode(PlanState *pstate)
 		if (node->bounded)
 		{
 			/*
-			 * If the current node has a bound and we've already sorted n
-			 * tuples, then the functional bound remaining is (original bound
-			 * - n), so store the current number of processed tuples for use
-			 * in configuring sorting bound.
+			 * 如果当前节点有界（bound），且我们已经排序了 n 个元组，那么剩余的有效
+			 * 上界为（原始上界 - n），因此存储当前已处理元组数，以便在配置排序上界时
+			 * 使用。
 			 */
 			SO2_printf("Changing bound_Done from " INT64_FORMAT " to " INT64_FORMAT "\n",
 					   Min(node->bound, node->bound_Done + nTuples), node->bound_Done);
@@ -456,39 +433,34 @@ switchToPresortedPrefixMode(PlanState *pstate)
 }
 
 /*
- * Sorting many small groups with tuplesort is inefficient. In order to
- * cope with this problem we don't start a new group until the current one
- * contains at least DEFAULT_MIN_GROUP_SIZE tuples (unfortunately this also
- * means we can't assume small groups of tuples all have the same prefix keys.)
- * When we have a bound that's less than DEFAULT_MIN_GROUP_SIZE we start looking
- * for the new group as soon as we've met our bound to avoid fetching more
- * tuples than we absolutely have to fetch.
+ * 用 tuplesort 排序许多小分组是低效的。为了解决这个问题，直到当前分组
+ * 至少包含 DEFAULT_MIN_GROUP_SIZE 个元组时我们才开始新分组（不幸的是，
+ * 这也意味着我们不能假设小组元组全都具有相同的前缀键）。当我们有一个小于
+ * DEFAULT_MIN_GROUP_SIZE 的上界时，一旦满足上界我们就开始寻找新分组，
+ * 以避免获取超过绝对必要的元组。
  */
 #define DEFAULT_MIN_GROUP_SIZE 32
 
 /*
- * While we've optimized for small prefix key groups by not starting our prefix
- * key comparisons until we've reached a minimum number of tuples, we don't want
- * that optimization to cause us to lose out on the benefits of being able to
- * assume a large group of tuples is fully presorted by its prefix keys.
- * Therefore we use the DEFAULT_MAX_FULL_SORT_GROUP_SIZE cutoff as a heuristic
- * for determining when we believe we've encountered a large group, and, if we
- * get to that point without finding a new prefix key group we transition to
- * presorted prefix key mode.
+ * 虽然我们通过直到达到最少元组数才开始前缀键比较来优化了小前缀键分组，
+ * 但我们不希望这种优化使我们失去 "能够假设一大组元组已按前缀键完全预
+ * 排序" 的好处。因此，我们使用 DEFAULT_MAX_FULL_SORT_GROUP_SIZE 阈值
+ * 作为启发式判定，以确定何时认为遇到了大分组；如果到达该阈值仍未发现新
+ * 的前缀键分组，就转换到预排序前缀键模式。
  */
 #define DEFAULT_MAX_FULL_SORT_GROUP_SIZE (2 * DEFAULT_MIN_GROUP_SIZE)
 
 /* ----------------------------------------------------------------
- *		ExecIncrementalSort
+ * 		ExecIncrementalSort
  *
- *		Assuming that outer subtree returns tuple presorted by some prefix
- *		of target sort columns, performs incremental sort.
+ * 		假设 outer 子树返回的元组已按目标排序列的某个前缀预排序，执行
+ * 		增量排序。
  *
- *		Conditions:
- *		  -- none.
+ * 		前提条件：
+ * 		  -- 无。
  *
- *		Initial States:
- *		  -- the outer child is prepared to return the first tuple.
+ * 		初始状态：
+ * 		  -- outer 子节点已准备好返回第一个元组。
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -513,49 +485,41 @@ ExecIncrementalSort(PlanState *pstate)
 	fullsort_state = node->fullsort_state;
 
 	/*
-	 * If a previous iteration has sorted a batch, then we need to check to
-	 * see if there are any remaining tuples in that batch that we can return
-	 * before moving on to other execution states.
+	 * 如果之前的迭代已经排序了一个批次，那么在转入其他执行状态之前，我们
+	 * 需要检查该批次中是否还有剩余元组可以返回。
 	 */
 	if (node->execution_status == INCSORT_READFULLSORT
 		|| node->execution_status == INCSORT_READPREFIXSORT)
 	{
 		/*
-		 * Return next tuple from the current sorted group set if available.
+		 * 如果可用，从当前已排序分组集合返回下一个元组。
 		 */
 		read_sortstate = node->execution_status == INCSORT_READFULLSORT ?
 			fullsort_state : node->prefixsort_state;
 		slot = node->ss.ps.ps_ResultTupleSlot;
 
 		/*
-		 * We have to populate the slot from the tuplesort before checking
-		 * outerNodeDone because it will set the slot to NULL if no more
-		 * tuples remain. If the tuplesort is empty, but we don't have any
-		 * more tuples available for sort from the outer node, then
-		 * outerNodeDone will have been set so we'll return that now-empty
-		 * slot to the caller.
+		 * 我们必须在检查 outerNodeDone 之前从 tuplesort 填充该槽，因为如果没有
+		 * 更多剩余元组，它会将槽设为 NULL。如果 tuplesort 为空，但我们也没有
+		 * 更多可从 outer 节点获取用于排序的元组，则 outerNodeDone 会已被设置，
+		 * 此时我们将向调用方返回那个现在为空的槽。
 		 */
 		if (tuplesort_gettupleslot(read_sortstate, ScanDirectionIsForward(dir),
 								   false, slot, NULL) || node->outerNodeDone)
 
 			/*
-			 * Note: there isn't a good test case for the node->outerNodeDone
-			 * check directly, but we need it for any plan where the outer
-			 * node will fail when trying to fetch too many tuples.
+			 * 注意：虽然没有直接针对 node->outerNodeDone 检查的良好测试用例，但对
+			 * 任何 "outer 节点在尝试获取过多元组时会失败" 的计划，我们都需要此检查。
 			 */
 			return slot;
 		else if (node->n_fullsort_remaining > 0)
 		{
 			/*
-			 * When we transition to presorted prefix mode, we might have
-			 * accumulated at least one additional prefix key group in the
-			 * full sort tuplesort. The first call to
-			 * switchToPresortedPrefixMode() will have pulled the first one of
-			 * those groups out, and we've returned those tuples to the parent
-			 * node, but if at this point we still have tuples remaining in
-			 * the full sort state (i.e., n_fullsort_remaining > 0), then we
-			 * need to re-execute the prefix mode transition function to pull
-			 * out the next prefix key group.
+			 * 当我们转换到预排序前缀模式时，可能已在全量排序 tuplesort 中累积了
+			 * 至少一个额外的前缀键分组。首次调用 switchToPresortedPrefixMode() 会
+			 * 拉出其中第一个分组，且我们已将这些元组返回给父节点；但如果此时全量
+			 * 排序状态中仍有剩余元组（即 n_fullsort_remaining > 0），我们就需要
+			 * 重新执行前缀模式转换函数以拉出下一个前缀键分组。
 			 */
 			SO1_printf("Re-calling switchToPresortedPrefixMode() because n_fullsort_remaining is > 0 (" INT64_FORMAT ")\n",
 					   node->n_fullsort_remaining);
@@ -564,10 +528,8 @@ ExecIncrementalSort(PlanState *pstate)
 		else
 		{
 			/*
-			 * If we don't have any sorted tuples to read and we're not
-			 * currently transitioning into presorted prefix sort mode, then
-			 * it's time to start the process all over again by building a new
-			 * group in the full sort state.
+			 * 如果我们没有任何已排序元组可供读取，且当前未正在转换到预排序前缀排序
+			 * 模式，那么就该通过在全量排序状态中构建一个新分组来重新开始整个过程。
 			 */
 			SO_printf("Setting execution_status to INCSORT_LOADFULLSORT (n_fullsort_remaining > 0)\n");
 			node->execution_status = INCSORT_LOADFULLSORT;
@@ -575,37 +537,32 @@ ExecIncrementalSort(PlanState *pstate)
 	}
 
 	/*
-	 * Scan the subplan in the forward direction while creating the sorted
-	 * data.
+	 * 在创建已排序数据时，沿前向扫描子计划。
 	 */
 	estate->es_direction = ForwardScanDirection;
 
 	outerNode = outerPlanState(node);
 	tupDesc = ExecGetResultType(outerNode);
 
-	/* Load tuples into the full sort state. */
+	/* 将元组加载到全量排序状态中。 */
 	if (node->execution_status == INCSORT_LOADFULLSORT)
 	{
 		/*
-		 * Initialize sorting structures.
+		 * 初始化排序结构。
 		 */
 		if (fullsort_state == NULL)
 		{
 			/*
-			 * Initialize presorted column support structures for
-			 * isCurrentGroup(). It's correct to do this along with the
-			 * initial initialization for the full sort state (and not for the
-			 * prefix sort state) since we always load the full sort state
-			 * first.
+			 * 为 isCurrentGroup() 初始化预排序列支持结构。将此操作与全量排序状态的
+			 * 初始初始化（而不是前缀排序状态）一起执行是正确的，因为我们总是先加载
+			 * 全量排序状态。
 			 */
 			preparePresortedCols(node);
 
 			/*
-			 * Since we optimize small prefix key groups by accumulating a
-			 * minimum number of tuples before sorting, we can't assume that a
-			 * group of tuples all have the same prefix key values. Hence we
-			 * setup the full sort tuplesort to sort by all requested sort
-			 * keys.
+			 * 由于我们通过排序前累积最少数量的元组来优化小前缀键分组，因此无法假设
+			 * 一组元组全都具有相同的前缀键值。故而我们将全量排序 tuplesort 设置为
+			 * 按所有请求的排序键进行排序。
 			 */
 			fullsort_state = tuplesort_begin_heap(tupDesc,
 												  plannode->sort.numCols,
@@ -622,23 +579,21 @@ ExecIncrementalSort(PlanState *pstate)
 		}
 		else
 		{
-			/* Reset sort for the next batch. */
+			/* 为下一批重置排序。 */
 			tuplesort_reset(fullsort_state);
 		}
 
 		/*
-		 * Calculate the remaining tuples left if bounded and configure both
-		 * bounded sort and the minimum group size accordingly.
+		 * 如果有界，计算剩余元组数，并相应配置有界排序和最小分组大小。
 		 */
 		if (node->bounded)
 		{
 			int64		currentBound = node->bound - node->bound_Done;
 
 			/*
-			 * Bounded sort isn't likely to be a useful optimization for full
-			 * sort mode since we limit full sort mode to a relatively small
-			 * number of tuples and tuplesort doesn't switch over to top-n
-			 * heap sort anyway unless it hits (2 * bound) tuples.
+			 * 有界排序对全量排序模式不太可能是有用的优化，因为我们将全量排序模式
+			 * 限制在相对较少的元组数内，而且 tuplesort 除非达到 (2 * bound) 个元组，
+			 * 否则本来也不会切换到 Top-N 堆排序。
 			 */
 			if (currentBound < DEFAULT_MIN_GROUP_SIZE)
 				tuplesort_set_bound(fullsort_state, currentBound);
@@ -649,10 +604,9 @@ ExecIncrementalSort(PlanState *pstate)
 			minGroupSize = DEFAULT_MIN_GROUP_SIZE;
 
 		/*
-		 * Because we have to read the next tuple to find out that we've
-		 * encountered a new prefix key group, on subsequent groups we have to
-		 * carry over that extra tuple and add it to the new group's sort here
-		 * before we read any new tuples from the outer node.
+		 * 因为我们必须读取下一个元组才能发现已遇到新的前缀键分组，所以在后续
+		 * 分组中，我们必须在从 outer 节点读取任何新元组之前，在此处结转那个额外
+		 * 的元组并将其添加到新分组的排序中。
 		 */
 		if (!TupIsNull(node->group_pivot))
 		{
@@ -660,11 +614,9 @@ ExecIncrementalSort(PlanState *pstate)
 			nTuples++;
 
 			/*
-			 * We're in full sort mode accumulating a minimum number of tuples
-			 * and not checking for prefix key equality yet, so we can't
-			 * assume the group pivot tuple will remain the same -- unless
-			 * we're using a minimum group size of 1, in which case the pivot
-			 * is obviously still the pivot.
+			 * 我们正处于全量排序模式，正在累积最少数量的元组，尚未检查前缀键相等性，
+			 * 因此不能假设分组枢轴元组保持不变——除非使用的最小分组大小为 1，那种
+			 * 情况下枢轴显然仍然是枢轴。
 			 */
 			if (nTuples != minGroupSize)
 				ExecClearTuple(node->group_pivot);
@@ -672,23 +624,21 @@ ExecIncrementalSort(PlanState *pstate)
 
 
 		/*
-		 * Pull as many tuples from the outer node as possible given our
-		 * current operating mode.
+		 * 在当前运行模式下，尽可能多地从 outer 节点拉取元组。
 		 */
 		for (;;)
 		{
 			slot = ExecProcNode(outerNode);
 
 			/*
-			 * If the outer node can't provide us any more tuples, then we can
-			 * sort the current group and return those tuples.
+			 * 如果 outer 节点无法再提供任何元组，我们就可以对当前分组排序并返回这些
+			 * 元组。
 			 */
 			if (TupIsNull(slot))
 			{
 				/*
-				 * We need to know later if the outer node has completed to be
-				 * able to distinguish between being done with a batch and
-				 * being done with the whole node.
+				 * 我们稍后需要知道 outer 节点是否已完成，以便区分 "完成了一个批次" 和
+				 * "完成了整个节点"。
 				 */
 				node->outerNodeDone = true;
 
@@ -702,22 +652,19 @@ ExecIncrementalSort(PlanState *pstate)
 				break;
 			}
 
-			/* Accumulate the next group of presorted tuples. */
+			/* 累积下一组预排序元组。 */
 			if (nTuples < minGroupSize)
 			{
 				/*
-				 * If we haven't yet hit our target minimum group size, then
-				 * we don't need to bother checking for inclusion in the
-				 * current prefix group since at this point we'll assume that
-				 * we'll full sort this batch to avoid a large number of very
-				 * tiny (and thus inefficient) sorts.
+				 * 如果尚未达到目标最小分组大小，就无需费心检查是否属于当前前缀分组，
+				 * 因为此时我们假设将对该批次进行全量排序，以避免大量非常小（从而低效）
+				 * 的排序。
 				 */
 				tuplesort_puttupleslot(fullsort_state, slot);
 				nTuples++;
 
 				/*
-				 * If we've reached our minimum group size, then we need to
-				 * store the most recent tuple as a pivot.
+				 * 如果已达到最小分组大小，就需要将最近读取的元组存为枢轴。
 				 */
 				if (nTuples == minGroupSize)
 					ExecCopySlot(node->group_pivot, slot);
@@ -725,18 +672,14 @@ ExecIncrementalSort(PlanState *pstate)
 			else
 			{
 				/*
-				 * If we've already accumulated enough tuples to reach our
-				 * minimum group size, then we need to compare any additional
-				 * tuples to our pivot tuple to see if we reach the end of
-				 * that prefix key group. Only after we find changed prefix
-				 * keys can we guarantee sort stability of the tuples we've
-				 * already accumulated.
+				 * 如果已累积了足够多的元组以达到最小分组大小，我们就需要将任何额外元组
+				 * 与枢轴元组进行比较，以查看是否到达了该前缀键分组的末尾。只有发现前缀
+				 * 键发生变化后，我们才能保证已累积元组的排序稳定性。
 				 */
 				if (isCurrentGroup(node, node->group_pivot, slot))
 				{
 					/*
-					 * As long as the prefix keys match the pivot tuple then
-					 * load the tuple into the tuplesort.
+					 * 只要前缀键与枢轴元组匹配，就将元组加载到 tuplesort 中。
 					 */
 					tuplesort_puttupleslot(fullsort_state, slot);
 					nTuples++;
@@ -744,22 +687,18 @@ ExecIncrementalSort(PlanState *pstate)
 				else
 				{
 					/*
-					 * Since the tuple we fetched isn't part of the current
-					 * prefix key group we don't want to sort it as part of
-					 * the current batch. Instead we use the group_pivot slot
-					 * to carry it over to the next batch (even though we
-					 * won't actually treat it as a group pivot).
+					 * 由于获取到的元组不属于当前前缀键分组，我们不想将其作为当前批次的一
+					 * 部分进行排序。相反，我们使用 group_pivot 槽将其结转到下一批（尽管
+					 * 实际上不会将其视为分组枢轴）。
 					 */
 					ExecCopySlot(node->group_pivot, slot);
 
 					if (node->bounded)
 					{
 						/*
-						 * If the current node has a bound, and we've already
-						 * sorted n tuples, then the functional bound
-						 * remaining is (original bound - n), so store the
-						 * current number of processed tuples for later use
-						 * configuring the sort state's bound.
+						 * 如果当前节点有界（bound），且我们已经排序了 n 个元组，那么剩余的有效
+						 * 上界为（原始上界 - n），因此存储当前已处理元组数，供稍后配置排序状态
+						 * 的上界时使用。
 						 */
 						SO2_printf("Changing bound_Done from " INT64_FORMAT " to " INT64_FORMAT "\n",
 								   node->bound_Done,
@@ -768,9 +707,8 @@ ExecIncrementalSort(PlanState *pstate)
 					}
 
 					/*
-					 * Once we find changed prefix keys we can complete the
-					 * sort and transition modes to reading out the sorted
-					 * tuples.
+					 * 一旦发现前缀键发生变化，我们就可以完成排序并切换模式以读出已排序的
+					 * 元组。
 					 */
 					SO1_printf("Sorting fullsort tuplesort with " INT64_FORMAT " tuples\n",
 							   nTuples);
@@ -785,33 +723,25 @@ ExecIncrementalSort(PlanState *pstate)
 			}
 
 			/*
-			 * Unless we've already transitioned modes to reading from the
-			 * full sort state, then we assume that having read at least
-			 * DEFAULT_MAX_FULL_SORT_GROUP_SIZE tuples means it's likely we're
-			 * processing a large group of tuples all having equal prefix keys
-			 * (but haven't yet found the final tuple in that prefix key
-			 * group), so we need to transition into presorted prefix mode.
+			 * 除非已经切换到从全量排序状态读取的模式，否则我们假设已读取至少
+			 * DEFAULT_MAX_FULL_SORT_GROUP_SIZE 个元组意味着很可能正在处理一个所有
+			 * 元组都具有相等前缀键的大分组（但尚未找到该前缀键分组的最后一个元组），
+			 * 因此需要转换到预排序前缀模式。
 			 */
 			if (nTuples > DEFAULT_MAX_FULL_SORT_GROUP_SIZE &&
 				node->execution_status != INCSORT_READFULLSORT)
 			{
 				/*
-				 * The group pivot we have stored has already been put into
-				 * the tuplesort; we don't want to carry it over. Since we
-				 * haven't yet found the end of the prefix key group, it might
-				 * seem like we should keep this, but we don't actually know
-				 * how many prefix key groups might be represented in the full
-				 * sort state, so we'll let the mode transition function
-				 * manage this state for us.
+				 * 我们存储的分组枢轴已经被放入 tuplesort 中；我们不想将其结转。由于尚未
+				 * 找到前缀键分组的末尾，似乎应该保留它，但实际上我们不知道全量排序状态
+				 * 中可能包含多少个前缀键分组，因此我们将让模式转换函数替我们管理此状态。
 				 */
 				ExecClearTuple(node->group_pivot);
 
 				/*
-				 * Unfortunately the tuplesort API doesn't include a way to
-				 * retrieve tuples unless a sort has been performed, so we
-				 * perform the sort even though we could just as easily rely
-				 * on FIFO retrieval semantics when transferring them to the
-				 * presorted prefix tuplesort.
+				 * 遗憾的是，tuplesort API 不提供在未执行排序的情况下取回元组的方法，
+				 * 因此即使我们在将它们转入预排序前缀 tuplesort 时完全可以依赖 FIFO
+				 * 取回语义，也仍然执行这次排序。
 				 */
 				SO1_printf("Sorting fullsort tuplesort with " INT64_FORMAT " tuples\n", nTuples);
 				tuplesort_performsort(fullsort_state);
@@ -819,14 +749,11 @@ ExecIncrementalSort(PlanState *pstate)
 				INSTRUMENT_SORT_GROUP(node, fullsort);
 
 				/*
-				 * If the full sort tuplesort happened to switch into top-n
-				 * heapsort mode then we will only be able to retrieve
-				 * currentBound tuples (since the tuplesort will have only
-				 * retained the top-n tuples). This is safe even though we
-				 * haven't yet completed fetching the current prefix key group
-				 * because the tuples we've "lost" already sorted "below" the
-				 * retained ones, and we're already contractually guaranteed
-				 * to not need any more than the currentBound tuples.
+				 * 如果全量排序 tuplesort 恰好切换到了 Top-N 堆排序模式，那么我们将只能
+				 * 取回 currentBound 个元组（因为 tuplesort 只会保留前 n 个元组）。尽管
+				 * 尚未完成当前前缀键分组的获取，这样做仍是安全的，因为 "丢失" 的元组
+				 * 排序结果已经在保留元组的 "后面"，而且契约已经保证我们不需要超过
+				 * currentBound 个元组。
 				 */
 				if (tuplesort_used_bound(node->fullsort_state))
 				{
@@ -841,27 +768,21 @@ ExecIncrementalSort(PlanState *pstate)
 						   nTuples);
 
 				/*
-				 * We might have multiple prefix key groups in the full sort
-				 * state, so the mode transition function needs to know that
-				 * it needs to move from the fullsort to presorted prefix
-				 * sort.
+				 * 全量排序状态中可能存在多个前缀键分组，因此模式转换函数需要知道它需要
+				 * 从全量排序转移到预排序前缀排序。
 				 */
 				node->n_fullsort_remaining = nTuples;
 
-				/* Transition the tuples to the presorted prefix tuplesort. */
+				/* 将元组转移到预排序前缀 tuplesort。 */
 				switchToPresortedPrefixMode(pstate);
 
 				/*
-				 * Since we know we had tuples to move to the presorted prefix
-				 * tuplesort, we know that unless that transition has verified
-				 * that all tuples belonged to the same prefix key group (in
-				 * which case we can go straight to continuing to load tuples
-				 * into that tuplesort), we should have a tuple to return
-				 * here.
+				 * 既然我们知道有元组要移动到预排序前缀 tuplesort，我们就知道：除非该
+				 * 转换已验证所有元组都属于同一个前缀键分组（那种情况下可以直接继续向
+				 * 该 tuplesort 加载元组），否则此处应该有一个元组可供返回。
 				 *
-				 * Either way, the appropriate execution status should have
-				 * been set by switchToPresortedPrefixMode(), so we can drop
-				 * out of the loop here and let the appropriate path kick in.
+				 * 无论哪种情况，switchToPresortedPrefixMode() 都应已设置了适当的执行
+				 * 状态，因此我们可以此处跳出循环，让对应的路径开始执行。
 				 */
 				break;
 			}
@@ -871,45 +792,39 @@ ExecIncrementalSort(PlanState *pstate)
 	if (node->execution_status == INCSORT_LOADPREFIXSORT)
 	{
 		/*
-		 * We only enter this state after the mode transition function has
-		 * confirmed all remaining tuples from the full sort state have the
-		 * same prefix and moved those tuples to the prefix sort state. That
-		 * function has also set a group pivot tuple (which doesn't need to be
-		 * carried over; it's already been put into the prefix sort state).
+		 * 只有在模式转换函数确认全量排序状态中的所有剩余元组都具有相同前缀并已
+		 * 将这些元组移至前缀排序状态后，我们才会进入此状态。该函数还设置了分组
+		 * 枢轴元组（它不需要结转；它已经被放入前缀排序状态中）。
 		 */
 		Assert(!TupIsNull(node->group_pivot));
 
 		/*
-		 * Read tuples from the outer node and load them into the prefix sort
-		 * state until we encounter a tuple whose prefix keys don't match the
-		 * current group_pivot tuple, since we can't guarantee sort stability
-		 * until we have all tuples matching those prefix keys.
+		 * 从 outer 节点读取元组并加载到前缀排序状态中，直到遇到前缀键与当前
+		 * group_pivot 元组不匹配的元组，因为在收集完匹配这些前缀键的全部元组
+		 * 之前，我们无法保证排序稳定性。
 		 */
 		for (;;)
 		{
 			slot = ExecProcNode(outerNode);
 
 			/*
-			 * If we've exhausted tuples from the outer node we're done
-			 * loading the prefix sort state.
+			 * 如果已耗尽来自 outer 节点的元组，则前缀排序状态的加载已完成。
 			 */
 			if (TupIsNull(slot))
 			{
 				/*
-				 * We need to know later if the outer node has completed to be
-				 * able to distinguish between being done with a batch and
-				 * being done with the whole node.
+				 * 我们稍后需要知道 outer 节点是否已完成，以便区分 "完成了一个批次" 和
+				 * "完成了整个节点"。
 				 */
 				node->outerNodeDone = true;
 				break;
 			}
 
 			/*
-			 * If the tuple's prefix keys match our pivot tuple, we're not
-			 * done yet and can load it into the prefix sort state. If not, we
-			 * don't want to sort it as part of the current batch. Instead we
-			 * use the group_pivot slot to carry it over to the next batch
-			 * (even though we won't actually treat it as a group pivot).
+			 * 如果元组的前缀键与枢轴元组匹配，说明尚未结束，可以将其加载到前缀排序
+			 * 状态中。如果不匹配，我们不想将其作为当前批次的一部分进行排序；相反，
+			 * 我们使用 group_pivot 槽将其结转到下一批（尽管实际上不会将其视为分组
+			 * 枢轴）。
 			 */
 			if (isCurrentGroup(node, node->group_pivot, slot))
 			{
@@ -924,8 +839,7 @@ ExecIncrementalSort(PlanState *pstate)
 		}
 
 		/*
-		 * Perform the sort and begin returning the tuples to the parent plan
-		 * node.
+		 * 执行排序，并开始将元组返回给父计划节点。
 		 */
 		SO1_printf("Sorting presorted prefix tuplesort with " INT64_FORMAT " tuples\n", nTuples);
 		tuplesort_performsort(node->prefixsort_state);
@@ -938,10 +852,9 @@ ExecIncrementalSort(PlanState *pstate)
 		if (node->bounded)
 		{
 			/*
-			 * If the current node has a bound, and we've already sorted n
-			 * tuples, then the functional bound remaining is (original bound
-			 * - n), so store the current number of processed tuples for use
-			 * in configuring sorting bound.
+			 * 如果当前节点有界（bound），且我们已经排序了 n 个元组，那么剩余的有效
+			 * 上界为（原始上界 - n），因此存储当前已处理元组数，以便在配置排序上界时
+			 * 使用。
 			 */
 			SO2_printf("Changing bound_Done from " INT64_FORMAT " to " INT64_FORMAT "\n",
 					   node->bound_Done,
@@ -950,12 +863,11 @@ ExecIncrementalSort(PlanState *pstate)
 		}
 	}
 
-	/* Restore to user specified direction. */
+	/* 恢复为用户指定的方向。 */
 	estate->es_direction = dir;
 
 	/*
-	 * Get the first or next tuple from tuplesort. Returns NULL if no more
-	 * tuples.
+	 * 从 tuplesort 获取第一个或下一个元组。如果没有更多元组则返回 NULL。
 	 */
 	read_sortstate = node->execution_status == INCSORT_READFULLSORT ?
 		fullsort_state : node->prefixsort_state;
@@ -966,10 +878,9 @@ ExecIncrementalSort(PlanState *pstate)
 }
 
 /* ----------------------------------------------------------------
- *		ExecInitIncrementalSort
+ * 		ExecInitIncrementalSort
  *
- *		Creates the run-time state information for the sort node
- *		produced by the planner and initializes its outer subtree.
+ * 		为规划器生成的排序节点创建运行时状态信息，并初始化其 outer 子树。
  * ----------------------------------------------------------------
  */
 IncrementalSortState *
@@ -980,13 +891,12 @@ ExecInitIncrementalSort(IncrementalSort *node, EState *estate, int eflags)
 	SO_printf("ExecInitIncrementalSort: initializing sort node\n");
 
 	/*
-	 * Incremental sort can't be used with EXEC_FLAG_BACKWARD or
-	 * EXEC_FLAG_MARK, because the current sort state contains only one sort
-	 * batch rather than the full result set.
+	 * 增量排序不能与 EXEC_FLAG_BACKWARD 或 EXEC_FLAG_MARK 一起使用，因为
+	 * 当前排序状态仅包含一个排序批次，而不是完整结果集。
 	 */
 	Assert((eflags & (EXEC_FLAG_BACKWARD | EXEC_FLAG_MARK)) == 0);
 
-	/* Initialize state structure. */
+	/* 初始化状态结构体。 */
 	incrsortstate = makeNode(IncrementalSortState);
 	incrsortstate->ss.ps.plan = (Plan *) node;
 	incrsortstate->ss.ps.state = estate;
@@ -1025,37 +935,35 @@ ExecInitIncrementalSort(IncrementalSort *node, EState *estate, int eflags)
 	}
 
 	/*
-	 * Miscellaneous initialization
+	 * 杂项初始化
 	 *
-	 * Sort nodes don't initialize their ExprContexts because they never call
-	 * ExecQual or ExecProject.
+	 * 排序节点不初始化它们的 ExprContext，因为它们从不调用 ExecQual 或
+	 * ExecProject。
 	 */
 
 	/*
-	 * Initialize child nodes.
+	 * 初始化子节点。
 	 *
-	 * Incremental sort does not support backwards scans and mark/restore, so
-	 * we don't bother removing the flags from eflags here. We allow passing a
-	 * REWIND flag, because although incremental sort can't use it, the child
-	 * nodes may be able to do something more useful.
+	 * 增量排序不支持反向扫描和 mark/restore，因此我们在此不费事从 eflags
+	 * 中移除这些标志。我们允许传入 REWIND 标志，因为尽管增量排序无法使用它，
+	 * 但子节点或许能做一些更有用的事情。
 	 */
 	outerPlanState(incrsortstate) = ExecInitNode(outerPlan(node), estate, eflags);
 
 	/*
-	 * Initialize scan slot and type.
+	 * 初始化扫描槽和类型。
 	 */
 	ExecCreateScanSlotFromOuterPlan(estate, &incrsortstate->ss, &TTSOpsMinimalTuple);
 
 	/*
-	 * Initialize return slot and type. No need to initialize projection info
-	 * because we don't do any projections.
+	 * 初始化返回槽和类型。无需初始化投影信息，因为我们不执行任何投影。
 	 */
 	ExecInitResultTupleSlotTL(&incrsortstate->ss.ps, &TTSOpsMinimalTuple);
 	incrsortstate->ss.ps.ps_ProjInfo = NULL;
 
 	/*
-	 * Initialize standalone slots to store a tuple for pivot prefix keys and
-	 * for carrying over a tuple from one batch to the next.
+	 * 初始化独立的槽，用于存储前缀键枢轴元组以及将元组从一个批次结转到
+	 * 下一批。
 	 */
 	incrsortstate->group_pivot =
 		MakeSingleTupleTableSlot(ExecGetResultType(outerPlanState(incrsortstate)),
@@ -1070,7 +978,7 @@ ExecInitIncrementalSort(IncrementalSort *node, EState *estate, int eflags)
 }
 
 /* ----------------------------------------------------------------
- *		ExecEndIncrementalSort(node)
+ * 		ExecEndIncrementalSort(node) —— 结束增量排序
  * ----------------------------------------------------------------
  */
 void
@@ -1082,7 +990,7 @@ ExecEndIncrementalSort(IncrementalSortState *node)
 	ExecDropSingleTupleTableSlot(node->transfer_tuple);
 
 	/*
-	 * Release tuplesort resources.
+	 * 释放 tuplesort 资源。
 	 */
 	if (node->fullsort_state != NULL)
 	{
@@ -1096,7 +1004,7 @@ ExecEndIncrementalSort(IncrementalSortState *node)
 	}
 
 	/*
-	 * Shut down the subplan.
+	 * 关闭子计划。
 	 */
 	ExecEndNode(outerPlanState(node));
 
@@ -1109,21 +1017,17 @@ ExecReScanIncrementalSort(IncrementalSortState *node)
 	PlanState  *outerPlan = outerPlanState(node);
 
 	/*
-	 * Incremental sort doesn't support efficient rescan even when parameters
-	 * haven't changed (e.g., rewind) because unlike regular sort we don't
-	 * store all tuples at once for the full sort.
+	 * 即使参数没有变化（例如回退），增量排序也不支持高效的重新扫描，因为与
+	 * 常规排序不同，我们不会在全量排序中一次性存储所有元组。
 	 *
-	 * So even if EXEC_FLAG_REWIND is set we just reset all of our state and
-	 * re-execute the sort along with the child node. Incremental sort itself
-	 * can't do anything smarter, but maybe the child nodes can.
+	 * 因此，即使设置了 EXEC_FLAG_REWIND，我们也只是重置所有状态，并与子节点
+	 * 一起重新执行排序。增量排序本身做不了更聪明的事，但也许子节点可以。
 	 *
-	 * In theory if we've only filled the full sort with one batch (and
-	 * haven't reset it for a new batch yet) then we could efficiently rewind,
-	 * but that seems a narrow enough case that it's not worth handling
-	 * specially at this time.
+	 * 理论上，如果我们只在全量排序中填充了一个批次（且尚未为新批次重置它），
+	 * 就可以高效地回退；但这种情况似乎过于狭窄，目前不值得特殊处理。
 	 */
 
-	/* must drop pointer to sort result tuple */
+	/* 必须丢弃指向排序结果元组的指针 */
 	ExecClearTuple(node->ss.ps.ps_ResultTupleSlot);
 
 	if (node->group_pivot != NULL)
@@ -1138,12 +1042,10 @@ ExecReScanIncrementalSort(IncrementalSortState *node)
 	node->execution_status = INCSORT_LOADFULLSORT;
 
 	/*
-	 * If we've set up either of the sort states yet, we need to reset them.
-	 * We could end them and null out the pointers, but there's no reason to
-	 * repay the setup cost, and because ExecIncrementalSort guards presorted
-	 * column functions by checking to see if the full sort state has been
-	 * initialized yet, setting the sort states to null here might actually
-	 * cause a leak.
+	 * 如果已设置了任一排序状态，就需要重置它们。我们可以结束它们并将指针
+	 * 置空，但没有理由重新付出初始化开销；而且由于 ExecIncrementalSort 通过
+	 * 检查全量排序状态是否已初始化来保护预排序列函数，此处将排序状态置为
+	 * NULL 实际上可能会导致泄漏。
 	 */
 	if (node->fullsort_state != NULL)
 		tuplesort_reset(node->fullsort_state);
@@ -1151,22 +1053,21 @@ ExecReScanIncrementalSort(IncrementalSortState *node)
 		tuplesort_reset(node->prefixsort_state);
 
 	/*
-	 * If chgParam of subnode is not null, then the plan will be re-scanned by
-	 * the first ExecProcNode.
+	 * 如果子节点的 chgParam 不为 NULL，则计划将由第一次 ExecProcNode 重新扫描。
 	 */
 	if (outerPlan->chgParam == NULL)
 		ExecReScan(outerPlan);
 }
 
 /* ----------------------------------------------------------------
- *						Parallel Query Support
+ * 						并行查询支持
  * ----------------------------------------------------------------
  */
 
 /* ----------------------------------------------------------------
- *		ExecSortEstimate
+ * 		ExecSortEstimate
  *
- *		Estimate space required to propagate sort statistics.
+ * 		估算传播排序统计信息所需的空间。
  * ----------------------------------------------------------------
  */
 void
@@ -1174,7 +1075,7 @@ ExecIncrementalSortEstimate(IncrementalSortState *node, ParallelContext *pcxt)
 {
 	Size		size;
 
-	/* don't need this if not instrumenting or no workers */
+	/* 如果没有进行性能统计或没有工作进程，则不需要这个 */
 	if (!node->ss.ps.instrument || pcxt->nworkers == 0)
 		return;
 
@@ -1185,9 +1086,9 @@ ExecIncrementalSortEstimate(IncrementalSortState *node, ParallelContext *pcxt)
 }
 
 /* ----------------------------------------------------------------
- *		ExecSortInitializeDSM
+ * 		ExecSortInitializeDSM
  *
- *		Initialize DSM space for sort statistics.
+ * 		为排序统计信息初始化 DSM 空间。
  * ----------------------------------------------------------------
  */
 void
@@ -1195,14 +1096,14 @@ ExecIncrementalSortInitializeDSM(IncrementalSortState *node, ParallelContext *pc
 {
 	Size		size;
 
-	/* don't need this if not instrumenting or no workers */
+	/* 如果没有进行性能统计或没有工作进程，则不需要这个 */
 	if (!node->ss.ps.instrument || pcxt->nworkers == 0)
 		return;
 
 	size = offsetof(SharedIncrementalSortInfo, sinfo)
 		+ pcxt->nworkers * sizeof(IncrementalSortInfo);
 	node->shared_info = shm_toc_allocate(pcxt->toc, size);
-	/* ensure any unfilled slots will contain zeroes */
+	/* 确保任何未填充的槽都将包含零 */
 	memset(node->shared_info, 0, size);
 	node->shared_info->num_workers = pcxt->nworkers;
 	shm_toc_insert(pcxt->toc, node->ss.ps.plan->plan_node_id,
@@ -1210,9 +1111,9 @@ ExecIncrementalSortInitializeDSM(IncrementalSortState *node, ParallelContext *pc
 }
 
 /* ----------------------------------------------------------------
- *		ExecSortInitializeWorker
+ * 		ExecSortInitializeWorker
  *
- *		Attach worker to DSM space for sort statistics.
+ * 		将工作进程附加到排序统计信息的 DSM 空间。
  * ----------------------------------------------------------------
  */
 void
@@ -1224,9 +1125,9 @@ ExecIncrementalSortInitializeWorker(IncrementalSortState *node, ParallelWorkerCo
 }
 
 /* ----------------------------------------------------------------
- *		ExecSortRetrieveInstrumentation
+ * 		ExecSortRetrieveInstrumentation
  *
- *		Transfer sort statistics from DSM to private memory.
+ * 		将排序统计信息从 DSM 传输到私有内存。
  * ----------------------------------------------------------------
  */
 void

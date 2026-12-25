@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * tlist.c
- *	  Target list manipulation routines
+ * 	  目标列表操作例程
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -23,43 +23,43 @@
 
 
 /*
- * Test if an expression node represents a SRF call.  Beware multiple eval!
+ * 测试表达式节点是否表示 SRF 调用。注意避免多次求值！
  *
- * Please note that this is only meant for use in split_pathtarget_at_srfs();
- * if you use it anywhere else, your code is almost certainly wrong for SRFs
- * nested within expressions.  Use expression_returns_set() instead.
+ * 请注意，此宏仅用于 split_pathtarget_at_srfs() 中；如果在其他任何地方
+ * 使用它，对于嵌套在表达式中的 SRF，你的代码几乎肯定是错误的。请改用
+ * expression_returns_set()。
  */
 #define IS_SRF_CALL(node) \
 	((IsA(node, FuncExpr) && ((FuncExpr *) (node))->funcretset) || \
 	 (IsA(node, OpExpr) && ((OpExpr *) (node))->opretset))
 
 /*
- * Data structures for split_pathtarget_at_srfs().  To preserve the identity
- * of sortgroupref items even if they are textually equal(), what we track is
- * not just bare expressions but expressions plus their sortgroupref indexes.
+ * split_pathtarget_at_srfs() 的数据结构。为了即使在 sortgroupref 项在
+ * 文本上 equal() 时也保持其唯一标识，我们跟踪的不仅是裸表达式，而是
+ * 表达式及其 sortgroupref 索引。
  */
 typedef struct
 {
-	Node	   *expr;			/* some subexpression of a PathTarget */
-	Index		sortgroupref;	/* its sortgroupref, or 0 if none */
+	Node	   *expr;			/* PathTarget 的某个子表达式 */
+	Index		sortgroupref;	/* 其 sortgroupref，若无则为 0 */
 } split_pathtarget_item;
 
 typedef struct
 {
 	PlannerInfo *root;
-	bool		is_grouping_target; /* true if processing grouping target */
-	/* This is a List of bare expressions: */
-	List	   *input_target_exprs; /* exprs available from input */
-	/* These are Lists of Lists of split_pathtarget_items: */
-	List	   *level_srfs;		/* SRF exprs to evaluate at each level */
-	List	   *level_input_vars;	/* input vars needed at each level */
-	List	   *level_input_srfs;	/* input SRFs needed at each level */
-	/* These are Lists of split_pathtarget_items: */
-	List	   *current_input_vars; /* vars needed in current subexpr */
-	List	   *current_input_srfs; /* SRFs needed in current subexpr */
-	/* Auxiliary data for current split_pathtarget_walker traversal: */
-	int			current_depth;	/* max SRF depth in current subexpr */
-	Index		current_sgref;	/* current subexpr's sortgroupref, or 0 */
+	bool		is_grouping_target; /* 如果正在处理分组目标，则为 true */
+	/* 这是一个裸表达式 List： */
+	List	   *input_target_exprs; /* 来自输入的可用表达式 */
+	/* 这些是 split_pathtarget_item 的 List 之 List： */
+	List	   *level_srfs;		/* 各层级待求值的 SRF 表达式 */
+	List	   *level_input_vars;	/* 各层级所需的输入 Var */
+	List	   *level_input_srfs;	/* 各层级所需的输入 SRF */
+	/* 这些是 split_pathtarget_item 的 List： */
+	List	   *current_input_vars; /* 当前子表达式中所需的 Var */
+	List	   *current_input_srfs; /* 当前子表达式中所需的 SRF */
+	/* 当前 split_pathtarget_walker 遍历的辅助数据： */
+	int			current_depth;	/* 当前子表达式中的最大 SRF 深度 */
+	Index		current_sgref;	/* 当前子表达式的 sortgroupref，若无则为 0 */
 } split_pathtarget_context;
 
 static void split_pathtarget_at_srfs_extended(PlannerInfo *root,
@@ -76,13 +76,13 @@ static void add_sp_items_to_pathtarget(PathTarget *target, List *items);
 
 
 /*****************************************************************************
- *		Target list creation and searching utilities
+ * 		目标列表创建与搜索工具函数
  *****************************************************************************/
 
 /*
  * tlist_member
- *	  Finds the (first) member of the given tlist whose expression is
- *	  equal() to the given expression.  Result is NULL if no such member.
+ * 	  查找给定 tlist 中表达式与给定表达式 equal() 的（第一个）成员。
+ * 	  如果不存在此类成员，则返回 NULL。
  */
 TargetEntry *
 tlist_member(Expr *node, List *targetlist)
@@ -101,11 +101,11 @@ tlist_member(Expr *node, List *targetlist)
 
 /*
  * tlist_member_match_var
- *	  Same as above, except that we match the provided Var on the basis
- *	  of varno/varattno/varlevelsup/vartype only, rather than full equal().
+ * 	  与上面相同，只不过我们仅依据 varno/varattno/varlevelsup/vartype 来匹配
+ * 	  提供的 Var，而不是进行完整的 equal() 比较。
  *
- * This is needed in some cases where we can't be sure of an exact typmod
- * match.  For safety, though, we insist on vartype match.
+ * 在某些无法确定 typmod 精确匹配的情况下需要这样做。但为安全起见，
+ * 我们坚持要求 vartype 匹配。
  */
 static TargetEntry *
 tlist_member_match_var(Var *var, List *targetlist)
@@ -130,12 +130,12 @@ tlist_member_match_var(Var *var, List *targetlist)
 
 /*
  * add_to_flat_tlist
- *		Add more items to a flattened tlist (if they're not already in it)
+ * 		向已展平的目标列表添加更多项（如果它们尚不在其中）
  *
- * 'tlist' is the flattened tlist
- * 'exprs' is a list of expressions (usually, but not necessarily, Vars)
+ * 'tlist' 是已展平的目标列表
+ * 'exprs' 是表达式列表（通常是 Var，但不一定）
  *
- * Returns the extended tlist.
+ * 返回扩展后的目标列表。
  */
 List *
 add_to_flat_tlist(List *tlist, List *exprs)
@@ -151,7 +151,7 @@ add_to_flat_tlist(List *tlist, List *exprs)
 		{
 			TargetEntry *tle;
 
-			tle = makeTargetEntry(copyObject(expr), /* copy needed?? */
+			tle = makeTargetEntry(copyObject(expr), /* 是否需要复制？？ */
 								  next_resno++,
 								  NULL,
 								  false);
@@ -164,9 +164,9 @@ add_to_flat_tlist(List *tlist, List *exprs)
 
 /*
  * get_tlist_exprs
- *		Get just the expression subtrees of a tlist
+ * 		仅获取目标列表的表达式子树
  *
- * Resjunk columns are ignored unless includeJunk is true
+ * 除非 includeJunk 为 true，否则忽略 resjunk 列
  */
 List *
 get_tlist_exprs(List *tlist, bool includeJunk)
@@ -189,7 +189,7 @@ get_tlist_exprs(List *tlist, bool includeJunk)
 
 /*
  * count_nonjunk_tlist_entries
- *		What it says ...
+ * 		顾名思义 ...
  */
 int
 count_nonjunk_tlist_entries(List *tlist)
@@ -210,18 +210,16 @@ count_nonjunk_tlist_entries(List *tlist)
 
 /*
  * tlist_same_exprs
- *		Check whether two target lists contain the same expressions
+ * 		检查两个目标列表是否包含相同的表达式
  *
- * Note: this function is used to decide whether it's safe to jam a new tlist
- * into a non-projection-capable plan node.  Obviously we can't do that unless
- * the node's tlist shows it already returns the column values we want.
- * However, we can ignore the TargetEntry attributes resname, ressortgroupref,
- * resorigtbl, resorigcol, and resjunk, because those are only labelings that
- * don't affect the row values computed by the node.  (Moreover, if we didn't
- * ignore them, we'd frequently fail to make the desired optimization, since
- * the planner tends to not bother to make resname etc. valid in intermediate
- * plan nodes.)  Note that on success, the caller must still jam the desired
- * tlist into the plan node, else it won't have the desired labeling fields.
+ * 注意：此函数用于决定将新目标列表强行塞入不支持投影的计划节点是否安全。
+ * 显然，除非该节点的目标列表表明它已经返回我们所需的列值，否则我们不能
+ * 这样做。不过，我们可以忽略 TargetEntry 属性 resname、ressortgroupref、
+ * resorigtbl、resorigcol 和 resjunk，因为它们只是不影响该节点所计算行值
+ * 的标签。（此外，如果我们不忽略它们，就会经常无法完成期望的优化，因为
+ * 规划器往往不会费心在中间计划节点中维护有效的 resname 等属性。）注意，
+ * 成功后调用方仍必须将期望的目标列表写入该计划节点，否则它将不具备所需的
+ * 标签字段。
  */
 bool
 tlist_same_exprs(List *tlist1, List *tlist2)
@@ -230,7 +228,7 @@ tlist_same_exprs(List *tlist1, List *tlist2)
 			   *lc2;
 
 	if (list_length(tlist1) != list_length(tlist2))
-		return false;			/* not same length, so can't match */
+		return false;			/* 长度不同，因此不可能匹配 */
 
 	forboth(lc1, tlist1, lc2, tlist2)
 	{
@@ -246,12 +244,12 @@ tlist_same_exprs(List *tlist1, List *tlist2)
 
 
 /*
- * Does tlist have same output datatypes as listed in colTypes?
+ * tlist 是否具有与 colTypes 中列出的相同的输出数据类型？
  *
- * Resjunk columns are ignored if junkOK is true; otherwise presence of
- * a resjunk column will always cause a 'false' result.
+ * 如果 junkOK 为 true，则忽略 resjunk 列；否则存在 resjunk 列时将始终
+ * 返回 'false'。
  *
- * Note: currently no callers care about comparing typmods.
+ * 注意：目前没有任何调用方关心比较 typmod。
  */
 bool
 tlist_same_datatypes(List *tlist, List *colTypes, bool junkOK)
@@ -271,21 +269,21 @@ tlist_same_datatypes(List *tlist, List *colTypes, bool junkOK)
 		else
 		{
 			if (curColType == NULL)
-				return false;	/* tlist longer than colTypes */
+				return false;	/* tlist 比 colTypes 长 */
 			if (exprType((Node *) tle->expr) != lfirst_oid(curColType))
 				return false;
 			curColType = lnext(colTypes, curColType);
 		}
 	}
 	if (curColType != NULL)
-		return false;			/* tlist shorter than colTypes */
+		return false;			/* tlist 比 colTypes 短 */
 	return true;
 }
 
 /*
- * Does tlist have same exposed collations as listed in colCollations?
+ * tlist 是否具有与 colCollations 中列出的相同的显式排序规则？
  *
- * Identical logic to the above, but for collations.
+ * 逻辑与上面完全相同，只是针对排序规则。
  */
 bool
 tlist_same_collations(List *tlist, List *colCollations, bool junkOK)
@@ -305,23 +303,22 @@ tlist_same_collations(List *tlist, List *colCollations, bool junkOK)
 		else
 		{
 			if (curColColl == NULL)
-				return false;	/* tlist longer than colCollations */
+				return false;	/* tlist 比 colCollations 长 */
 			if (exprCollation((Node *) tle->expr) != lfirst_oid(curColColl))
 				return false;
 			curColColl = lnext(colCollations, curColColl);
 		}
 	}
 	if (curColColl != NULL)
-		return false;			/* tlist shorter than colCollations */
+		return false;			/* tlist 比 colCollations 短 */
 	return true;
 }
 
 /*
  * apply_tlist_labeling
- *		Apply the TargetEntry labeling attributes of src_tlist to dest_tlist
+ * 		将 src_tlist 的 TargetEntry 标签属性应用到 dest_tlist
  *
- * This is useful for reattaching column names etc to a plan's final output
- * targetlist.
+ * 这对于将列名等属性重新附着到计划的最终输出目标列表很有用。
  */
 void
 apply_tlist_labeling(List *dest_tlist, List *src_tlist)
@@ -347,8 +344,7 @@ apply_tlist_labeling(List *dest_tlist, List *src_tlist)
 
 /*
  * get_sortgroupref_tle
- *		Find the targetlist entry matching the given SortGroupRef index,
- *		and return it.
+ * 		查找与给定 SortGroupRef 索引匹配的目标列表项并返回它。
  */
 TargetEntry *
 get_sortgroupref_tle(Index sortref, List *targetList)
@@ -364,13 +360,13 @@ get_sortgroupref_tle(Index sortref, List *targetList)
 	}
 
 	elog(ERROR, "ORDER/GROUP BY expression not found in targetlist");
-	return NULL;				/* keep compiler quiet */
+	return NULL;				/* 让编译器保持安静 */
 }
 
 /*
  * get_sortgroupclause_tle
- *		Find the targetlist entry matching the given SortGroupClause
- *		by ressortgroupref, and return it.
+ * 		按 ressortgroupref 查找与给定 SortGroupClause 匹配的目标列表项
+ * 		并返回它。
  */
 TargetEntry *
 get_sortgroupclause_tle(SortGroupClause *sgClause,
@@ -381,8 +377,8 @@ get_sortgroupclause_tle(SortGroupClause *sgClause,
 
 /*
  * get_sortgroupclause_expr
- *		Find the targetlist entry matching the given SortGroupClause
- *		by ressortgroupref, and return its expression.
+ * 		按 ressortgroupref 查找与给定 SortGroupClause 匹配的目标列表项
+ * 		并返回其表达式。
  */
 Node *
 get_sortgroupclause_expr(SortGroupClause *sgClause, List *targetList)
@@ -394,8 +390,7 @@ get_sortgroupclause_expr(SortGroupClause *sgClause, List *targetList)
 
 /*
  * get_sortgrouplist_exprs
- *		Given a list of SortGroupClauses, build a list
- *		of the referenced targetlist expressions.
+ * 		给定一个 SortGroupClause 列表，构建被引用的目标列表表达式列表。
  */
 List *
 get_sortgrouplist_exprs(List *sgClauses, List *targetList)
@@ -416,16 +411,15 @@ get_sortgrouplist_exprs(List *sgClauses, List *targetList)
 
 
 /*****************************************************************************
- *		Functions to extract data from a list of SortGroupClauses
+ * 		从 SortGroupClause 列表中提取数据的函数
  *
- * These don't really belong in tlist.c, but they are sort of related to the
- * functions just above, and they don't seem to deserve their own file.
+ * 这些函数其实不太属于 tlist.c，但它们与上面的函数多少有些相关，
+ * 而且似乎不值得单独为它们建一个文件。
  *****************************************************************************/
 
 /*
  * get_sortgroupref_clause
- *		Find the SortGroupClause matching the given SortGroupRef index,
- *		and return it.
+ * 		查找与给定 SortGroupRef 索引匹配的 SortGroupClause 并返回它。
  */
 SortGroupClause *
 get_sortgroupref_clause(Index sortref, List *clauses)
@@ -441,12 +435,12 @@ get_sortgroupref_clause(Index sortref, List *clauses)
 	}
 
 	elog(ERROR, "ORDER/GROUP BY expression not found in list");
-	return NULL;				/* keep compiler quiet */
+	return NULL;				/* 让编译器保持安静 */
 }
 
 /*
  * get_sortgroupref_clause_noerr
- *		As above, but return NULL rather than throwing an error if not found.
+ * 		与上面相同，但未找到时返回 NULL 而非抛出错误。
  */
 SortGroupClause *
 get_sortgroupref_clause_noerr(Index sortref, List *clauses)
@@ -465,8 +459,7 @@ get_sortgroupref_clause_noerr(Index sortref, List *clauses)
 }
 
 /*
- * extract_grouping_ops - make an array of the equality operator OIDs
- *		for a SortGroupClause list
+ * extract_grouping_ops - 为 SortGroupClause 列表生成相等操作符 OID 数组
  */
 Oid *
 extract_grouping_ops(List *groupClause)
@@ -491,8 +484,7 @@ extract_grouping_ops(List *groupClause)
 }
 
 /*
- * extract_grouping_collations - make an array of the grouping column collations
- *		for a SortGroupClause list
+ * extract_grouping_collations - 为 SortGroupClause 列表生成分组列排序规则数组
  */
 Oid *
 extract_grouping_collations(List *groupClause, List *tlist)
@@ -516,8 +508,7 @@ extract_grouping_collations(List *groupClause, List *tlist)
 }
 
 /*
- * extract_grouping_cols - make an array of the grouping column resnos
- *		for a SortGroupClause list
+ * extract_grouping_cols - 为 SortGroupClause 列表生成分组列 resno 数组
  */
 AttrNumber *
 extract_grouping_cols(List *groupClause, List *tlist)
@@ -541,9 +532,9 @@ extract_grouping_cols(List *groupClause, List *tlist)
 }
 
 /*
- * grouping_is_sortable - is it possible to implement grouping list by sorting?
+ * grouping_is_sortable - 是否可以通过排序实现分组列表？
  *
- * This is easy since the parser will have included a sortop if one exists.
+ * 这很简单，因为如果存在 sortop，解析器就已经将它包含进去了。
  */
 bool
 grouping_is_sortable(List *groupClause)
@@ -561,9 +552,9 @@ grouping_is_sortable(List *groupClause)
 }
 
 /*
- * grouping_is_hashable - is it possible to implement grouping list by hashing?
+ * grouping_is_hashable - 是否可以通过哈希实现分组列表？
  *
- * We rely on the parser to have set the hashable flag correctly.
+ * 我们依赖解析器正确设置了 hashable 标志。
  */
 bool
 grouping_is_hashable(List *groupClause)
@@ -582,19 +573,19 @@ grouping_is_hashable(List *groupClause)
 
 
 /*****************************************************************************
- *		PathTarget manipulation functions
+ * 		PathTarget 操作函数
  *
- * PathTarget is a somewhat stripped-down version of a full targetlist; it
- * omits all the TargetEntry decoration except (optionally) sortgroupref data,
- * and it adds evaluation cost and output data width info.
+ * PathTarget 是完整目标列表的某种精简版本；它省略了除（可选的）
+ * sortgroupref 数据外的所有 TargetEntry 修饰，并增加了求值代价和
+ * 输出数据宽度信息。
  *****************************************************************************/
 
 /*
  * make_pathtarget_from_tlist
- *	  Construct a PathTarget equivalent to the given targetlist.
+ * 	  构建等价于给定目标列表的 PathTarget。
  *
- * This leaves the cost and width fields as zeroes.  Most callers will want
- * to use create_pathtarget(), so as to get those set.
+ * 这将代价和宽度字段保留为零。大多数调用方会希望使用 create_pathtarget()
+ * 以便设置这些字段。
  */
 PathTarget *
 make_pathtarget_from_tlist(List *tlist)
@@ -616,9 +607,8 @@ make_pathtarget_from_tlist(List *tlist)
 	}
 
 	/*
-	 * Mark volatility as unknown.  The contain_volatile_functions function
-	 * will determine if there are any volatile functions when called for the
-	 * first time with this PathTarget.
+	 * 将易变性标记为未知。首次使用该 PathTarget 调用
+	 * contain_volatile_functions 函数时，会确定是否存在任何易变函数。
 	 */
 	target->has_volatile_expr = VOLATILITY_UNKNOWN;
 
@@ -627,7 +617,7 @@ make_pathtarget_from_tlist(List *tlist)
 
 /*
  * make_tlist_from_pathtarget
- *	  Construct a targetlist from a PathTarget.
+ * 	  从 PathTarget 构建目标列表。
  */
 List *
 make_tlist_from_pathtarget(PathTarget *target)
@@ -657,21 +647,20 @@ make_tlist_from_pathtarget(PathTarget *target)
 
 /*
  * copy_pathtarget
- *	  Copy a PathTarget.
+ * 	  复制一个 PathTarget。
  *
- * The new PathTarget has its own exprs List, but shares the underlying
- * target expression trees with the old one.
+ * 新的 PathTarget 拥有自己的 exprs List，但与旧的共享底层的目标表达式树。
  */
 PathTarget *
 copy_pathtarget(PathTarget *src)
 {
 	PathTarget *dst = makeNode(PathTarget);
 
-	/* Copy scalar fields */
+	/* 复制标量字段 */
 	memcpy(dst, src, sizeof(PathTarget));
-	/* Shallow-copy the expression list */
+	/* 浅拷贝表达式列表 */
 	dst->exprs = list_copy(src->exprs);
-	/* Duplicate sortgrouprefs if any (if not, the memcpy handled this) */
+	/* 如有 sortgrouprefs 则复制（若无，memcpy 已处理） */
 	if (src->sortgrouprefs)
 	{
 		Size		nbytes = list_length(src->exprs) * sizeof(Index);
@@ -684,40 +673,39 @@ copy_pathtarget(PathTarget *src)
 
 /*
  * create_empty_pathtarget
- *	  Create an empty (zero columns, zero cost) PathTarget.
+ * 	  创建一个空的（零列、零代价）PathTarget。
  */
 PathTarget *
 create_empty_pathtarget(void)
 {
-	/* This is easy, but we don't want callers to hard-wire this ... */
+	/* 这很简单，但我们不想让调用方硬编码它 ... */
 	return makeNode(PathTarget);
 }
 
 /*
  * add_column_to_pathtarget
- *		Append a target column to the PathTarget.
+ * 		向 PathTarget 追加一目标列。
  *
- * As with make_pathtarget_from_tlist, we leave it to the caller to update
- * the cost and width fields.
+ * 与 make_pathtarget_from_tlist 一样，更新代价和宽度字段的工作留给调用方。
  */
 void
 add_column_to_pathtarget(PathTarget *target, Expr *expr, Index sortgroupref)
 {
-	/* Updating the exprs list is easy ... */
+	/* 更新 exprs 列表很简单 ... */
 	target->exprs = lappend(target->exprs, expr);
-	/* ... the sortgroupref data, a bit less so */
+	/* ... 更新 sortgroupref 数据则没那么简单 */
 	if (target->sortgrouprefs)
 	{
 		int			nexprs = list_length(target->exprs);
 
-		/* This might look inefficient, but actually it's usually cheap */
+		/* 这看起来可能效率不高，但实际上通常开销很小 */
 		target->sortgrouprefs = (Index *)
 			repalloc(target->sortgrouprefs, nexprs * sizeof(Index));
 		target->sortgrouprefs[nexprs - 1] = sortgroupref;
 	}
 	else if (sortgroupref)
 	{
-		/* Adding sortgroupref labeling to a previously unlabeled target */
+		/* 向先前未标记的目标添加 sortgroupref 标签 */
 		int			nexprs = list_length(target->exprs);
 
 		target->sortgrouprefs = (Index *) palloc0(nexprs * sizeof(Index));
@@ -725,11 +713,9 @@ add_column_to_pathtarget(PathTarget *target, Expr *expr, Index sortgroupref)
 	}
 
 	/*
-	 * Reset has_volatile_expr to UNKNOWN.  We just leave it up to
-	 * contain_volatile_functions to set this properly again.  Technically we
-	 * could save some effort here and just check the new Expr, but it seems
-	 * better to keep the logic for setting this flag in one location rather
-	 * than duplicating the logic here.
+	 * 将 has_volatile_expr 重置为 UNKNOWN。我们留待 contain_volatile_functions
+	 * 再次正确设置此标志。从技术上讲，我们可以在这里省点力气，仅检查新的 Expr，
+	 * 但似乎最好将设置此标志的逻辑集中在一处，而不是在这里重复逻辑。
 	 */
 	if (target->has_volatile_expr == VOLATILITY_NOVOLATILE)
 		target->has_volatile_expr = VOLATILITY_UNKNOWN;
@@ -737,14 +723,12 @@ add_column_to_pathtarget(PathTarget *target, Expr *expr, Index sortgroupref)
 
 /*
  * add_new_column_to_pathtarget
- *		Append a target column to the PathTarget, but only if it's not
- *		equal() to any pre-existing target expression.
+ * 		向 PathTarget 追加一目标列，但仅当它与任何已有目标表达式都不
+ * 		equal() 时才追加。
  *
- * The caller cannot specify a sortgroupref, since it would be unclear how
- * to merge that with a pre-existing column.
+ * 调用方无法指定 sortgroupref，因为不清楚如何将其与已有列合并。
  *
- * As with make_pathtarget_from_tlist, we leave it to the caller to update
- * the cost and width fields.
+ * 与 make_pathtarget_from_tlist 一样，更新代价和宽度字段的工作留给调用方。
  */
 void
 add_new_column_to_pathtarget(PathTarget *target, Expr *expr)
@@ -755,7 +739,7 @@ add_new_column_to_pathtarget(PathTarget *target, Expr *expr)
 
 /*
  * add_new_columns_to_pathtarget
- *		Apply add_new_column_to_pathtarget() for each element of the list.
+ * 		对列表中的每个元素应用 add_new_column_to_pathtarget()。
  */
 void
 add_new_columns_to_pathtarget(PathTarget *target, List *exprs)
@@ -772,12 +756,11 @@ add_new_columns_to_pathtarget(PathTarget *target, List *exprs)
 
 /*
  * apply_pathtarget_labeling_to_tlist
- *		Apply any sortgrouprefs in the PathTarget to matching tlist entries
+ * 		将 PathTarget 中的所有 sortgrouprefs 应用到匹配的 tlist 项
  *
- * Here, we do not assume that the tlist entries are one-for-one with the
- * PathTarget.  The intended use of this function is to deal with cases
- * where createplan.c has decided to use some other tlist and we have
- * to identify what matches exist.
+ * 在这里，我们不假定 tlist 项与 PathTarget 一一对应。此函数的预期用途是
+ * 处理 createplan.c 决定使用其他某个 tlist、而我们必须找出存在哪些匹配项
+ * 的情况。
  */
 void
 apply_pathtarget_labeling_to_tlist(List *tlist, PathTarget *target)
@@ -785,7 +768,7 @@ apply_pathtarget_labeling_to_tlist(List *tlist, PathTarget *target)
 	int			i;
 	ListCell   *lc;
 
-	/* Nothing to do if PathTarget has no sortgrouprefs data */
+	/* 如果 PathTarget 没有 sortgrouprefs 数据，则无事可做 */
 	if (target->sortgrouprefs == NULL)
 		return;
 
@@ -798,13 +781,10 @@ apply_pathtarget_labeling_to_tlist(List *tlist, PathTarget *target)
 		if (target->sortgrouprefs[i])
 		{
 			/*
-			 * For Vars, use tlist_member_match_var's weakened matching rule;
-			 * this allows us to deal with some cases where a set-returning
-			 * function has been inlined, so that we now have more knowledge
-			 * about what it returns than we did when the original Var was
-			 * created.  Otherwise, use regular equal() to find the matching
-			 * TLE.  (In current usage, only the Var case is actually needed;
-			 * but it seems best to have sane behavior here for non-Vars too.)
+			 * 对于 Var，使用 tlist_member_match_var 的弱化匹配规则；这使我们能够
+			 * 处理某些集合返回函数已被内联的情况，此时我们比创建原始 Var 时更了解它
+			 * 返回什么。否则，使用常规 equal() 来查找匹配的 TLE。（在当前用法中，
+			 * 实际只需要 Var 的情况；但对于非 Var 也保持合理的行为似乎最好。）
 			 */
 			if (expr && IsA(expr, Var))
 				tle = tlist_member_match_var((Var *) expr, tlist);
@@ -812,10 +792,9 @@ apply_pathtarget_labeling_to_tlist(List *tlist, PathTarget *target)
 				tle = tlist_member(expr, tlist);
 
 			/*
-			 * Complain if noplace for the sortgrouprefs label, or if we'd
-			 * have to label a column twice.  (The case where it already has
-			 * the desired label probably can't happen, but we may as well
-			 * allow for it.)
+			 * 如果没有地方放置 sortgrouprefs 标签，或者我们不得不给同一列打两次
+			 * 标签，则报错。（它已经具有所需标签的情况可能不会发生，但我们不妨允许
+			 * 它。）
 			 */
 			if (!tle)
 				elog(ERROR, "ORDER/GROUP BY expression not found in targetlist");
@@ -831,15 +810,14 @@ apply_pathtarget_labeling_to_tlist(List *tlist, PathTarget *target)
 
 /*
  * split_pathtarget_at_srfs
- *		Split given PathTarget into multiple levels to position SRFs safely,
- *		performing exact matching against input_target.
+ * 		将给定的 PathTarget 拆分为多个层级以安全地放置 SRF，
+ * 		同时针对 input_target 执行精确匹配。
  *
- * This is a wrapper for split_pathtarget_at_srfs_extended() that is used when
- * both targets are on the same side of the grouping boundary (i.e., both are
- * pre-grouping or both are post-grouping).  In this case, no special handling
- * for the grouping nulling bit is required.
+ * 这是 split_pathtarget_at_srfs_extended() 的包装函数，用于两个目标位于
+ * 分组边界同一侧（即两者都在分组前或都在分组后）的情况。在这种情况下，
+ * 不需要对分组置空位（grouping nulling bit）进行特殊处理。
  *
- * See split_pathtarget_at_srfs_extended() for more details.
+ * 更多细节参见 split_pathtarget_at_srfs_extended()。
  */
 void
 split_pathtarget_at_srfs(PlannerInfo *root,
@@ -853,16 +831,14 @@ split_pathtarget_at_srfs(PlannerInfo *root,
 
 /*
  * split_pathtarget_at_srfs_grouping
- *		Split given PathTarget into multiple levels to position SRFs safely,
- *		ignoring the grouping nulling bit when matching against input_target.
+ * 		将给定的 PathTarget 拆分为多个层级以安全地放置 SRF，
+ * 		在与 input_target 匹配时忽略分组置空位。
  *
- * This variant is used when the targets cross the grouping boundary (i.e.,
- * target is post-grouping while input_target is pre-grouping).  In this case,
- * we need to ignore the grouping nulling bit when checking for expression
- * availability to avoid incorrectly re-evaluating SRFs that have already been
- * computed in input_target.
+ * 此变体用于目标跨越分组边界（即 target 在分组后，而 input_target 在
+ * 分组前）的情况。在这种情况下，我们在检查表达式可用性时需要忽略分组
+ * 置空位，以避免错误地重新求值已在 input_target 中计算过的 SRF。
  *
- * See split_pathtarget_at_srfs_extended() for more details.
+ * 更多细节参见 split_pathtarget_at_srfs_extended()。
  */
 void
 split_pathtarget_at_srfs_grouping(PlannerInfo *root,
@@ -876,67 +852,58 @@ split_pathtarget_at_srfs_grouping(PlannerInfo *root,
 
 /*
  * split_pathtarget_at_srfs_extended
- *		Split given PathTarget into multiple levels to position SRFs safely
+ * 		将给定的 PathTarget 拆分为多个层级以安全地放置 SRF
  *
- * The executor can only handle set-returning functions that appear at the
- * top level of the targetlist of a ProjectSet plan node.  If we have any SRFs
- * that are not at top level, we need to split up the evaluation into multiple
- * plan levels in which each level satisfies this constraint.  This function
- * creates appropriate PathTarget(s) for each level.
+ * 执行器只能处理出现在 ProjectSet 计划节点目标列表顶层的集合返回函数。
+ * 如果有任何 SRF 不在顶层，我们需要将求值拆分到多个计划层级，使每个层级
+ * 都满足这一约束。此函数为每个层级创建适当的 PathTarget。
  *
- * As an example, consider the tlist expression
- *		x + srf1(srf2(y + z))
- * This expression should appear as-is in the top PathTarget, but below that
- * we must have a PathTarget containing
- *		x, srf1(srf2(y + z))
- * and below that, another PathTarget containing
- *		x, srf2(y + z)
- * and below that, another PathTarget containing
- *		x, y, z
- * When these tlists are processed by setrefs.c, subexpressions that match
- * output expressions of the next lower tlist will be replaced by Vars,
- * so that what the executor gets are tlists looking like
- *		Var1 + Var2
- *		Var1, srf1(Var2)
- *		Var1, srf2(Var2 + Var3)
- *		x, y, z
- * which satisfy the desired property.
+ * 作为示例，考虑目标列表表达式
+ * 		x + srf1(srf2(y + z))
+ * 此表达式应当原样出现在顶层 PathTarget 中，但在其下方我们必须有一个
+ * 包含
+ * 		x, srf1(srf2(y + z))
+ * 的 PathTarget，在它下方还需要另一个包含
+ * 		x, srf2(y + z)
+ * 的 PathTarget，在它下方还需要另一个包含
+ * 		x, y, z
+ * 的 PathTarget。当这些目标列表由 setrefs.c 处理时，与下一较低层目标列表
+ * 输出表达式匹配的子表达式将被替换为 Var，因此执行器收到的目标列表看起来
+ * 像是
+ * 		Var1 + Var2
+ * 		Var1, srf1(Var2)
+ * 		Var1, srf2(Var2 + Var3)
+ * 		x, y, z
+ * 它们满足所需属性。
  *
- * Another example is
- *		srf1(x), srf2(srf3(y))
- * That must appear as-is in the top PathTarget, but below that we need
- *		srf1(x), srf3(y)
- * That is, each SRF must be computed at a level corresponding to the nesting
- * depth of SRFs within its arguments.
+ * 另一个示例是
+ * 		srf1(x), srf2(srf3(y))
+ * 它必须原样出现在顶层 PathTarget 中，但在其下方我们需要
+ * 		srf1(x), srf3(y)
+ * 也就是说，每个 SRF 都必须在与其参数中 SRF 嵌套深度相对应的层级计算。
  *
- * In some cases, a SRF has already been evaluated in some previous plan level
- * and we shouldn't expand it again (that is, what we see in the target is
- * already meant as a reference to a lower subexpression).  So, don't expand
- * any tlist expressions that appear in input_target, if that's not NULL.
+ * 在某些情况下，某个 SRF 已在之前的某个计划层级中求值过，我们不应再次
+ * 展开它（也就是说，我们在 target 中看到的内容本身就旨在引用更低层的
+ * 子表达式）。因此，如果 input_target 不为 NULL，不要展开出现在
+ * input_target 中的任何目标列表表达式。
  *
- * This check requires extra care when processing the grouping target
- * (indicated by the is_grouping_target flag).  In this case input_target is
- * pre-grouping while target is post-grouping, so the latter may carry
- * nullingrels bits from the grouping step that are absent in the former.  We
- * must ignore those bits to correctly recognize that the tlist expressions are
- * available in input_target.
+ * 在处理分组目标（由 is_grouping_target 标志指示）时，此检查需要格外小心。
+ * 在这种情况下，input_target 位于分组前而 target 位于分组后，因此后者
+ * 可能携带前者所没有的分组步骤 nullingrels 位。我们必须忽略这些位，才能
+ * 正确识别目标列表表达式在 input_target 中已可用。
  *
- * It's also important that we preserve any sortgroupref annotation appearing
- * in the given target, especially on expressions matching input_target items.
+ * 保留给定目标中出现的任何 sortgroupref 注解也很重要，尤其是在匹配
+ * input_target 项的表达式上。
  *
- * The outputs of this function are two parallel lists, one a list of
- * PathTargets and the other an integer list of bool flags indicating
- * whether the corresponding PathTarget contains any evaluable SRFs.
- * The lists are given in the order they'd need to be evaluated in, with
- * the "lowest" PathTarget first.  So the last list entry is always the
- * originally given PathTarget, and any entries before it indicate evaluation
- * levels that must be inserted below it.  The first list entry must not
- * contain any SRFs (other than ones duplicating input_target entries), since
- * it will typically be attached to a plan node that cannot evaluate SRFs.
+ * 此函数的输出是两个平行列表：一个是 PathTarget 列表，另一个是 bool
+ * 标志整数列表，指示相应的 PathTarget 是否包含任何可求值的 SRF。
+ * 列表按需要求值的顺序给出，"最低"的 PathTarget 排在最前。因此最后一个
+ * 列表元素总是原始给定的 PathTarget，它之前的任何元素都指示必须插入在
+ * 它下方的求值层级。第一个列表元素不得包含任何 SRF（与 input_target 项
+ * 重复的除外），因为它通常会附着在无法求值 SRF 的计划节点上。
  *
- * Note: using a list for the flags may seem like overkill, since there
- * are only a few possible patterns for which levels contain SRFs.
- * But this representation decouples callers from that knowledge.
+ * 注意：为标志使用列表似乎有点小题大做，因为哪些层级包含 SRF 只有少数
+ * 几种可能模式。但这种表示方式将调用方与该知识解耦。
  */
 static void
 split_pathtarget_at_srfs_extended(PlannerInfo *root,
@@ -955,10 +922,9 @@ split_pathtarget_at_srfs_extended(PlannerInfo *root,
 			   *lc3;
 
 	/*
-	 * It's not unusual for planner.c to pass us two physically identical
-	 * targets, in which case we can conclude without further ado that all
-	 * expressions are available from the input.  (The logic below would
-	 * arrive at the same conclusion, but much more tediously.)
+	 * planner.c 向我们传入两个物理上完全相同的目标并不罕见，在这种情况下
+	 * 我们可以无需多言直接得出所有表达式均可从输入获取的结论。（下面的逻辑
+	 * 会得出相同的结论，但要繁琐得多。）
 	 */
 	if (target == input_target)
 	{
@@ -968,56 +934,54 @@ split_pathtarget_at_srfs_extended(PlannerInfo *root,
 	}
 
 	/*
-	 * Pass 'root', the is_grouping_target flag, and any input_target exprs
-	 * down to split_pathtarget_walker().
+	 * 将 'root'、is_grouping_target 标志以及所有 input_target 表达式传递给
+	 * split_pathtarget_walker()。
 	 */
 	context.root = root;
 	context.is_grouping_target = is_grouping_target;
 	context.input_target_exprs = input_target ? input_target->exprs : NIL;
 
 	/*
-	 * Initialize with empty level-zero lists, and no levels after that.
-	 * (Note: we could dispense with representing level zero explicitly, since
-	 * it will never receive any SRFs, but then we'd have to special-case that
-	 * level when we get to building result PathTargets.  Level zero describes
-	 * the SRF-free PathTarget that will be given to the input plan node.)
+	 * 用空的第零层列表初始化，其后没有其他层级。（注意：我们本可以不显式
+	 * 表示第零层，因为它永远不会接收任何 SRF，但那样在构建结果 PathTarget
+	 * 时就必须对该层级做特殊处理。第零层描述将交给输入计划节点的不含 SRF
+	 * 的 PathTarget。）
 	 */
 	context.level_srfs = list_make1(NIL);
 	context.level_input_vars = list_make1(NIL);
 	context.level_input_srfs = list_make1(NIL);
 
-	/* Initialize data we'll accumulate across all the target expressions */
+	/* 初始化我们将在所有目标表达式之间累积的数据 */
 	context.current_input_vars = NIL;
 	context.current_input_srfs = NIL;
 	max_depth = 0;
 	need_extra_projection = false;
 
-	/* Scan each expression in the PathTarget looking for SRFs */
+	/* 扫描 PathTarget 中的每个表达式以查找 SRF */
 	lci = 0;
 	foreach(lc, target->exprs)
 	{
 		Node	   *node = (Node *) lfirst(lc);
 
-		/* Tell split_pathtarget_walker about this expr's sortgroupref */
+		/* 将此表达式的 sortgroupref 告知 split_pathtarget_walker */
 		context.current_sgref = get_pathtarget_sortgroupref(target, lci);
 		lci++;
 
 		/*
-		 * Find all SRFs and Vars (and Var-like nodes) in this expression, and
-		 * enter them into appropriate lists within the context struct.
+		 * 查找此表达式中的所有 SRF 和 Var（以及类似 Var 的节点），并将它们填入
+		 * context 结构体中的相应列表。
 		 */
 		context.current_depth = 0;
 		split_pathtarget_walker(node, &context);
 
-		/* An expression containing no SRFs is of no further interest */
+		/* 不包含任何 SRF 的表达式无需进一步关注 */
 		if (context.current_depth == 0)
 			continue;
 
 		/*
-		 * Track max SRF nesting depth over the whole PathTarget.  Also, if
-		 * this expression establishes a new max depth, we no longer care
-		 * whether previous expressions contained nested SRFs; we can handle
-		 * any required projection for them in the final ProjectSet node.
+		 * 跟踪整个 PathTarget 上的最大 SRF 嵌套深度。另外，如果此表达式确立了
+		 * 新的最大深度，我们就不再关心先前的表达式是否包含嵌套 SRF；我们可以在
+		 * 最终的 ProjectSet 节点中处理它们所需的任何投影。
 		 */
 		if (max_depth < context.current_depth)
 		{
@@ -1026,18 +990,16 @@ split_pathtarget_at_srfs_extended(PlannerInfo *root,
 		}
 
 		/*
-		 * If any maximum-depth SRF is not at the top level of its expression,
-		 * we'll need an extra Result node to compute the top-level scalar
-		 * expression.
+		 * 如果任何最大深度的 SRF 不在其表达式的顶层，我们就需要一个额外的 Result
+		 * 节点来计算顶层标量表达式。
 		 */
 		if (max_depth == context.current_depth && !IS_SRF_CALL(node))
 			need_extra_projection = true;
 	}
 
 	/*
-	 * If we found no SRFs needing evaluation (maybe they were all present in
-	 * input_target, or maybe they were all removed by const-simplification),
-	 * then no ProjectSet is needed; fall out.
+	 * 如果没有发现需要求值的 SRF（也许它们都已存在于 input_target 中，或者
+	 * 都已被常量简化移除了），那么不需要 ProjectSet；直接退出。
 	 */
 	if (max_depth == 0)
 	{
@@ -1047,9 +1009,9 @@ split_pathtarget_at_srfs_extended(PlannerInfo *root,
 	}
 
 	/*
-	 * The Vars and SRF outputs needed at top level can be added to the last
-	 * level_input lists if we don't need an extra projection step.  If we do
-	 * need one, add a SRF-free level to the lists.
+	 * 如果不需要额外的投影步骤，顶层所需的 Var 和 SRF 输出可以添加到最后的
+	 * level_input 列表中。如果需要额外的投影步骤，则向这些列表添加一个不含
+	 * SRF 的层级。
 	 */
 	if (need_extra_projection)
 	{
@@ -1068,10 +1030,9 @@ split_pathtarget_at_srfs_extended(PlannerInfo *root,
 	}
 
 	/*
-	 * Now construct the output PathTargets.  The original target can be used
-	 * as-is for the last one, but we need to construct a new SRF-free target
-	 * representing what the preceding plan node has to emit, as well as a
-	 * target for each intermediate ProjectSet node.
+	 * 现在构建输出 PathTarget。原始目标可以原样用作最后一个，但我们需要构建
+	 * 一个新的不含 SRF 的目标（表示前一个计划节点必须输出什么），以及为每个
+	 * 中间 ProjectSet 节点构建一个目标。
 	 */
 	*targets = *targets_contain_srfs = NIL;
 	prev_level_tlist = NIL;
@@ -1092,10 +1053,8 @@ split_pathtarget_at_srfs_extended(PlannerInfo *root,
 			ntarget = create_empty_pathtarget();
 
 			/*
-			 * This target should actually evaluate any SRFs of the current
-			 * level, and it needs to propagate forward any Vars needed by
-			 * later levels, as well as SRFs computed earlier and needed by
-			 * later levels.
+			 * 此目标应当实际求值当前层级的任何 SRF，并且需要将后续层级所需的所有
+			 * Var 以及更早计算且后续层级所需的 SRF 向前传播。
 			 */
 			add_sp_items_to_pathtarget(ntarget, level_srfs);
 			for_each_cell(lc, context.level_input_vars,
@@ -1123,22 +1082,21 @@ split_pathtarget_at_srfs_extended(PlannerInfo *root,
 		}
 
 		/*
-		 * Add current target and does-it-compute-SRFs flag to output lists.
+		 * 将当前目标以及它是否计算 SRF 的标志添加到输出列表。
 		 */
 		*targets = lappend(*targets, ntarget);
 		*targets_contain_srfs = lappend_int(*targets_contain_srfs,
 											(level_srfs != NIL));
 
-		/* Remember this level's output for next pass */
+		/* 记住此层级的输出以供下一趟使用 */
 		prev_level_tlist = ntarget->exprs;
 	}
 }
 
 /*
- * Recursively examine expressions for split_pathtarget_at_srfs.
+ * 为 split_pathtarget_at_srfs 递归检查表达式。
  *
- * Note we make no effort here to prevent duplicate entries in the output
- * lists.  Duplicates will be gotten rid of later.
+ * 注意我们在此处不做任何努力来防止输出列表中出现重复项。重复项将在稍后去除。
  */
 static bool
 split_pathtarget_walker(Node *node, split_pathtarget_context *context)
@@ -1149,10 +1107,9 @@ split_pathtarget_walker(Node *node, split_pathtarget_context *context)
 		return false;
 
 	/*
-	 * If we are crossing the grouping boundary (post-grouping target vs
-	 * pre-grouping input_target), we must ignore the grouping nulling bit to
-	 * correctly check if the subexpression is available in input_target. This
-	 * aligns with the matching logic in set_upper_references().
+	 * 如果正在跨越分组边界（分组后 target 与分组前 input_target），我们必须
+	 * 忽略分组置空位，以正确检查该子表达式在 input_target 中是否可用。这与
+	 * set_upper_references() 中的匹配逻辑一致。
 	 */
 	if (context->is_grouping_target &&
 		context->root->parse->hasGroupRTE &&
@@ -1165,12 +1122,10 @@ split_pathtarget_walker(Node *node, split_pathtarget_context *context)
 	}
 
 	/*
-	 * A subexpression that matches an expression already computed in
-	 * input_target can be treated like a Var (which indeed it will be after
-	 * setrefs.c gets done with it), even if it's actually a SRF.  Record it
-	 * as being needed for the current expression, and ignore any
-	 * substructure.  (Note in particular that this preserves the identity of
-	 * any expressions that appear as sortgrouprefs in input_target.)
+	 * 与 input_target 中已计算表达式相匹配的子表达式可以被视为 Var（在
+	 * setrefs.c 处理之后它确实会变成 Var），即使它实际上是一个 SRF。将其
+	 * 记录为当前表达式所需，并忽略任何子结构。（特别注意，这保留了在
+	 * input_target 中作为 sortgroupref 出现的任何表达式的标识。）
 	 */
 	if (list_member(context->input_target_exprs, sanitized_node))
 	{
@@ -1184,9 +1139,8 @@ split_pathtarget_walker(Node *node, split_pathtarget_context *context)
 	}
 
 	/*
-	 * Vars and Var-like constructs are expected to be gotten from the input,
-	 * too.  We assume that these constructs cannot contain any SRFs (if one
-	 * does, there will be an executor failure from a misplaced SRF).
+	 * Var 和类似 Var 的构造也预期从输入获取。我们假定这些构造不能包含任何
+	 * SRF（如果包含，则会因 SRF 位置错误导致执行器失败）。
 	 */
 	if (IsA(node, Var) ||
 		IsA(node, PlaceHolderVar) ||
@@ -1204,8 +1158,7 @@ split_pathtarget_walker(Node *node, split_pathtarget_context *context)
 	}
 
 	/*
-	 * If it's a SRF, recursively examine its inputs, determine its level, and
-	 * make appropriate entries in the output lists.
+	 * 如果它是 SRF，则递归检查其输入，确定其层级，并在输出列表中创建相应条目。
 	 */
 	if (IS_SRF_CALL(node))
 	{
@@ -1222,14 +1175,14 @@ split_pathtarget_walker(Node *node, split_pathtarget_context *context)
 		context->current_input_vars = NIL;
 		context->current_input_srfs = NIL;
 		context->current_depth = 0;
-		context->current_sgref = 0; /* subexpressions are not sortgroup items */
+		context->current_sgref = 0; /* 子表达式不是排序分组项 */
 
 		(void) expression_tree_walker(node, split_pathtarget_walker, context);
 
-		/* Depth is one more than any SRF below it */
+		/* 深度比其下方的任何 SRF 多 1 */
 		srf_depth = context->current_depth + 1;
 
-		/* If new record depth, initialize another level of output lists */
+		/* 如果达到新的最大深度，则初始化另一层输出列表 */
 		if (srf_depth >= list_length(context->level_srfs))
 		{
 			context->level_srfs = lappend(context->level_srfs, NIL);
@@ -1237,49 +1190,44 @@ split_pathtarget_walker(Node *node, split_pathtarget_context *context)
 			context->level_input_srfs = lappend(context->level_input_srfs, NIL);
 		}
 
-		/* Record this SRF as needing to be evaluated at appropriate level */
+		/* 将该 SRF 记录为需要在适当层级求值 */
 		lc = list_nth_cell(context->level_srfs, srf_depth);
 		lfirst(lc) = lappend(lfirst(lc), item);
 
-		/* Record its inputs as being needed at the same level */
+		/* 将其输入记录为在同一层级需要 */
 		lc = list_nth_cell(context->level_input_vars, srf_depth);
 		lfirst(lc) = list_concat(lfirst(lc), context->current_input_vars);
 		lc = list_nth_cell(context->level_input_srfs, srf_depth);
 		lfirst(lc) = list_concat(lfirst(lc), context->current_input_srfs);
 
 		/*
-		 * Restore caller-level state and update it for presence of this SRF.
-		 * Notice we report the SRF itself as being needed for evaluation of
-		 * surrounding expression.
+		 * 恢复调用方层级的状态，并针对该 SRF 的存在更新它。注意我们报告该 SRF
+		 * 本身为外围表达式求值所需。
 		 */
 		context->current_input_vars = save_input_vars;
 		context->current_input_srfs = lappend(save_input_srfs, item);
 		context->current_depth = Max(save_current_depth, srf_depth);
 
-		/* We're done here */
+		/* 此处完成 */
 		return false;
 	}
 
 	/*
-	 * Otherwise, the node is a scalar (non-set) expression, so recurse to
-	 * examine its inputs.
+	 * 否则，该节点是标量（非集合）表达式，因此递归检查其输入。
 	 */
-	context->current_sgref = 0; /* subexpressions are not sortgroup items */
+	context->current_sgref = 0; /* 子表达式不是排序分组项 */
 	return expression_tree_walker(node, split_pathtarget_walker, context);
 }
 
 /*
- * Add a split_pathtarget_item to the PathTarget, unless a matching item is
- * already present.  This is like add_new_column_to_pathtarget, but allows
- * for sortgrouprefs to be handled.  An item having zero sortgroupref can
- * be merged with one that has a sortgroupref, acquiring the latter's
- * sortgroupref.
+ * 将 split_pathtarget_item 添加到 PathTarget，除非已存在匹配项。这类似
+ * 于 add_new_column_to_pathtarget，但允许处理 sortgroupref。sortgroupref
+ * 为零的项可以与具有 sortgroupref 的项合并，并获得后者的 sortgroupref。
  *
- * Note that we don't worry about possibly adding duplicate sortgrouprefs
- * to the PathTarget.  That would be bad, but it should be impossible unless
- * the target passed to split_pathtarget_at_srfs already had duplicates.
- * As long as it didn't, we can have at most one split_pathtarget_item with
- * any particular nonzero sortgroupref.
+ * 注意，我们不担心可能会向 PathTarget 添加重复的 sortgroupref。那样会很糟，
+ * 但除非传入 split_pathtarget_at_srfs 的目标本来就有重复项，否则这应当是不
+ * 可能的。只要没有重复，对于任何特定的非零 sortgroupref，我们最多只能有
+ * 一个 split_pathtarget_item。
  */
 static void
 add_sp_item_to_pathtarget(PathTarget *target, split_pathtarget_item *item)
@@ -1288,8 +1236,7 @@ add_sp_item_to_pathtarget(PathTarget *target, split_pathtarget_item *item)
 	ListCell   *lc;
 
 	/*
-	 * Look for a pre-existing entry that is equal() and does not have a
-	 * conflicting sortgroupref already.
+	 * 查找一个与当前项 equal() 且尚不具有冲突 sortgroupref 的已有条目。
 	 */
 	lci = 0;
 	foreach(lc, target->exprs)
@@ -1302,7 +1249,7 @@ add_sp_item_to_pathtarget(PathTarget *target, split_pathtarget_item *item)
 			 sgref == 0) &&
 			equal(item->expr, node))
 		{
-			/* Found a match.  Assign item's sortgroupref if it has one. */
+			/* 找到匹配项。如果该项有 sortgroupref，则赋给它。 */
 			if (item->sortgroupref)
 			{
 				if (target->sortgrouprefs == NULL)
@@ -1318,14 +1265,14 @@ add_sp_item_to_pathtarget(PathTarget *target, split_pathtarget_item *item)
 	}
 
 	/*
-	 * No match, so add item to PathTarget.  Copy the expr for safety.
+	 * 未找到匹配项，因此将该项添加到 PathTarget。为安全起见复制 expr。
 	 */
 	add_column_to_pathtarget(target, (Expr *) copyObject(item->expr),
 							 item->sortgroupref);
 }
 
 /*
- * Apply add_sp_item_to_pathtarget to each element of list.
+ * 对列表中的每个元素应用 add_sp_item_to_pathtarget。
  */
 static void
 add_sp_items_to_pathtarget(PathTarget *target, List *items)

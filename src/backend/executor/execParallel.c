@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * execParallel.c
- *	  Support routines for parallel execution.
+ * 	  并行执行支持例程。
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -53,9 +53,8 @@
 #include "utils/snapmgr.h"
 
 /*
- * Magic numbers for parallel executor communication.  We use constants
- * greater than any 32-bit integer here so that values < 2^32 can be used
- * by individual parallel nodes to store their own state.
+ * 用于并行执行器通信的魔数。这里我们使用大于任何 32 位整数的常量，
+ * 以便各个并行节点可以使用小于 2^32 的值来存储各自的状态。
  */
 #define PARALLEL_KEY_EXECUTOR_FIXED		UINT64CONST(0xE000000000000001)
 #define PARALLEL_KEY_PLANNEDSTMT		UINT64CONST(0xE000000000000002)
@@ -71,31 +70,30 @@
 #define PARALLEL_TUPLE_QUEUE_SIZE		65536
 
 /*
- * Fixed-size random stuff that we need to pass to parallel workers.
+ * 需要传递给并行工作进程的固定大小杂项信息。
  */
 typedef struct FixedParallelExecutorState
 {
-	int64		tuples_needed;	/* tuple bound, see ExecSetTupleBound */
+	int64		tuples_needed;	/* 元组上限，参见 ExecSetTupleBound */
 	dsa_pointer param_exec;
 	int			eflags;
 	int			jit_flags;
 } FixedParallelExecutorState;
 
 /*
- * DSM structure for accumulating per-PlanState instrumentation.
+ * 用于累积每个 PlanState 统计信息的 DSM 结构。
  *
- * instrument_options: Same meaning here as in instrument.c.
+ * instrument_options：与 instrument.c 中的含义相同。
  *
- * instrument_offset: Offset, relative to the start of this structure,
- * of the first NodeInstrumentation object.  This will depend on the length of
- * the plan_node_id array.
+ * instrument_offset：首个 NodeInstrumentation 对象相对于本结构起始位置的
+ * 偏移量。这将取决于 plan_node_id 数组的长度。
  *
- * num_workers: Number of workers.
+ * num_workers：工作进程数量。
  *
- * num_plan_nodes: Number of plan nodes.
+ * num_plan_nodes：计划节点数量。
  *
- * plan_node_id: Array of plan nodes for which we are gathering instrumentation
- * from parallel workers.  The length of this array is given by num_plan_nodes.
+ * plan_node_id：我们正从中收集并行工作进程统计信息的计划节点数组。
+ * 该数组的长度由 num_plan_nodes 给出。
  */
 struct SharedExecutorInstrumentation
 {
@@ -106,22 +104,21 @@ struct SharedExecutorInstrumentation
 	int			plan_node_id[FLEXIBLE_ARRAY_MEMBER];
 
 	/*
-	 * Array of num_plan_nodes * num_workers NodeInstrumentation objects
-	 * follows.
+	 * 其后紧跟 num_plan_nodes * num_workers 个 NodeInstrumentation 对象的数组。
 	 */
 };
 #define GetInstrumentationArray(sei) \
 	(StaticAssertVariableIsOfTypeMacro(sei, SharedExecutorInstrumentation *), \
 	 (NodeInstrumentation *) (((char *) sei) + sei->instrument_offset))
 
-/* Context object for ExecParallelEstimate. */
+/* ExecParallelEstimate 的上下文对象。 */
 typedef struct ExecParallelEstimateContext
 {
 	ParallelContext *pcxt;
 	int			nnodes;
 } ExecParallelEstimateContext;
 
-/* Context object for ExecParallelInitializeDSM. */
+/* ExecParallelInitializeDSM 的上下文对象。 */
 typedef struct ExecParallelInitializeDSMContext
 {
 	ParallelContext *pcxt;
@@ -129,7 +126,7 @@ typedef struct ExecParallelInitializeDSMContext
 	int			nnodes;
 } ExecParallelInitializeDSMContext;
 
-/* Helper functions that run in the parallel leader. */
+/* 在并行主进程中运行的辅助函数。 */
 static char *ExecSerializePlan(Plan *plan, EState *estate);
 static bool ExecParallelEstimate(PlanState *planstate,
 								 ExecParallelEstimateContext *e);
@@ -142,11 +139,11 @@ static bool ExecParallelReInitializeDSM(PlanState *planstate,
 static bool ExecParallelRetrieveInstrumentation(PlanState *planstate,
 												SharedExecutorInstrumentation *instrumentation);
 
-/* Helper function that runs in the parallel worker. */
+/* 在并行工作进程中运行的辅助函数。 */
 static DestReceiver *ExecParallelGetReceiver(dsm_segment *seg, shm_toc *toc);
 
 /*
- * Create a serialized representation of the plan to be sent to each worker.
+ * 创建计划的序列化表示，以便发送给每个工作进程。
  */
 static char *
 ExecSerializePlan(Plan *plan, EState *estate)
@@ -154,17 +151,15 @@ ExecSerializePlan(Plan *plan, EState *estate)
 	PlannedStmt *pstmt;
 	ListCell   *lc;
 
-	/* We can't scribble on the original plan, so make a copy. */
+	/* 我们不能直接修改原始计划，因此先制作一份副本。 */
 	plan = copyObject(plan);
 
 	/*
-	 * The worker will start its own copy of the executor, and that copy will
-	 * insert a junk filter if the toplevel node has any resjunk entries. We
-	 * don't want that to happen, because while resjunk columns shouldn't be
-	 * sent back to the user, here the tuples are coming back to another
-	 * backend which may very well need them.  So mutate the target list
-	 * accordingly.  This is sort of a hack; there might be better ways to do
-	 * this...
+	 * 工作进程将启动自己的执行器副本，如果顶层节点有任何 resjunk 项，该副本会
+	 * 插入一个垃圾过滤器（junk filter）。我们不希望发生这种情况，因为虽然
+	 * resjunk 列不应发回给用户，但在这里元组是发回给另一个后端进程的，而该
+	 * 进程很可能需要它们。因此相应地修改目标列表。这算是一种权宜之计；也许
+	 * 有更好的办法来实现这一点...
 	 */
 	foreach(lc, plan->targetlist)
 	{
@@ -174,9 +169,8 @@ ExecSerializePlan(Plan *plan, EState *estate)
 	}
 
 	/*
-	 * Create a dummy PlannedStmt.  Most of the fields don't need to be valid
-	 * for our purposes, but the worker will need at least a minimal
-	 * PlannedStmt to start the executor.
+	 * 创建一个虚拟的 PlannedStmt。就我们的目的而言，大多数字段不需要有效，
+	 * 但工作进程至少需要一个最小的 PlannedStmt 才能启动执行器。
 	 */
 	pstmt = makeNode(PlannedStmt);
 	pstmt->commandType = CMD_SELECT;
@@ -197,11 +191,10 @@ ExecSerializePlan(Plan *plan, EState *estate)
 	pstmt->planOrigin = PLAN_STMT_INTERNAL;
 
 	/*
-	 * Transfer only parallel-safe subplans, leaving a NULL "hole" in the list
-	 * for unsafe ones (so that the list indexes of the safe ones are
-	 * preserved).  This positively ensures that the worker won't try to run,
-	 * or even do ExecInitNode on, an unsafe subplan.  That's important to
-	 * protect, eg, non-parallel-aware FDWs from getting into trouble.
+	 * 仅传输并行安全的子计划，为不安全的子计划在列表中留下一个 NULL "空洞"
+	 * （以便保留安全子计划的列表索引）。这明确确保工作进程不会尝试运行不安全
+	 * 的子计划，甚至不会对其执行 ExecInitNode。这对于保护诸如非并行感知的
+	 * FDW 免于陷入麻烦非常重要。
 	 */
 	pstmt->subplans = NIL;
 	foreach(lc, estate->es_plannedstmt->subplans)
@@ -217,30 +210,28 @@ ExecSerializePlan(Plan *plan, EState *estate)
 	pstmt->rowMarks = NIL;
 
 	/*
-	 * Pass the row mark and result relation relids to parallel workers. They
-	 * may need to check them to inform heuristics.
+	 * 将行标记和结果关系的 relids 传递给并行工作进程。它们可能需要检查这些
+	 * 信息以辅助启发式决策。
 	 */
 	pstmt->rowMarkRelids = estate->es_plannedstmt->rowMarkRelids;
 	pstmt->resultRelationRelids = estate->es_plannedstmt->resultRelationRelids;
 	pstmt->relationOids = NIL;
-	pstmt->invalItems = NIL;	/* workers can't replan anyway... */
+	pstmt->invalItems = NIL;	/* 反正工作进程也无法重新规划... */
 	pstmt->paramExecTypes = estate->es_plannedstmt->paramExecTypes;
 	pstmt->utilityStmt = NULL;
 	pstmt->stmt_location = -1;
 	pstmt->stmt_len = -1;
 
-	/* Return serialized copy of our dummy PlannedStmt. */
+	/* 返回虚拟 PlannedStmt 的序列化副本。 */
 	return nodeToString(pstmt);
 }
 
 /*
- * Parallel-aware plan nodes (and occasionally others) may need some state
- * which is shared across all parallel workers.  Before we size the DSM, give
- * them a chance to call shm_toc_estimate_chunk or shm_toc_estimate_keys on
- * &pcxt->estimator.
+ * 并行感知计划节点（偶尔也包括其他节点）可能需要一些在所有并行工作进程
+ * 之间共享的状态。在确定 DSM 大小之前，先给它们一次机会在
+ * &pcxt->estimator 上调用 shm_toc_estimate_chunk 或 shm_toc_estimate_keys。
  *
- * While we're at it, count the number of PlanState nodes in the tree, so
- * we know how many Instrumentation structures we need.
+ * 顺便统计树中 PlanState 节点的数量，以便知道需要多少个 Instrumentation 结构。
  */
 static bool
 ExecParallelEstimate(PlanState *planstate, ExecParallelEstimateContext *e)
@@ -248,7 +239,7 @@ ExecParallelEstimate(PlanState *planstate, ExecParallelEstimateContext *e)
 	if (planstate == NULL)
 		return false;
 
-	/* Count this node. */
+	/* 统计此节点。 */
 	e->nnodes++;
 
 	switch (nodeTag(planstate))
@@ -257,7 +248,7 @@ ExecParallelEstimate(PlanState *planstate, ExecParallelEstimateContext *e)
 			if (planstate->plan->parallel_aware)
 				ExecSeqScanEstimate((SeqScanState *) planstate,
 									e->pcxt);
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecSeqScanInstrumentEstimate((SeqScanState *) planstate,
 										  e->pcxt);
 			break;
@@ -265,7 +256,7 @@ ExecParallelEstimate(PlanState *planstate, ExecParallelEstimateContext *e)
 			if (planstate->plan->parallel_aware)
 				ExecIndexScanEstimate((IndexScanState *) planstate,
 									  e->pcxt);
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecIndexScanInstrumentEstimate((IndexScanState *) planstate,
 											e->pcxt);
 			break;
@@ -273,12 +264,12 @@ ExecParallelEstimate(PlanState *planstate, ExecParallelEstimateContext *e)
 			if (planstate->plan->parallel_aware)
 				ExecIndexOnlyScanEstimate((IndexOnlyScanState *) planstate,
 										  e->pcxt);
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecIndexOnlyScanInstrumentEstimate((IndexOnlyScanState *) planstate,
 												e->pcxt);
 			break;
 		case T_BitmapIndexScanState:
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecBitmapIndexScanEstimate((BitmapIndexScanState *) planstate,
 										e->pcxt);
 			break;
@@ -291,7 +282,7 @@ ExecParallelEstimate(PlanState *planstate, ExecParallelEstimateContext *e)
 			if (planstate->plan->parallel_aware)
 				ExecTidRangeScanEstimate((TidRangeScanState *) planstate,
 										 e->pcxt);
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecTidRangeScanInstrumentEstimate((TidRangeScanState *) planstate,
 											   e->pcxt);
 			break;
@@ -309,7 +300,7 @@ ExecParallelEstimate(PlanState *planstate, ExecParallelEstimateContext *e)
 			if (planstate->plan->parallel_aware)
 				ExecBitmapHeapEstimate((BitmapHeapScanState *) planstate,
 									   e->pcxt);
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecBitmapHeapInstrumentEstimate((BitmapHeapScanState *) planstate,
 											 e->pcxt);
 			break;
@@ -319,23 +310,23 @@ ExecParallelEstimate(PlanState *planstate, ExecParallelEstimateContext *e)
 									 e->pcxt);
 			break;
 		case T_HashState:
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecHashEstimate((HashState *) planstate, e->pcxt);
 			break;
 		case T_SortState:
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecSortEstimate((SortState *) planstate, e->pcxt);
 			break;
 		case T_IncrementalSortState:
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecIncrementalSortEstimate((IncrementalSortState *) planstate, e->pcxt);
 			break;
 		case T_AggState:
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecAggEstimate((AggState *) planstate, e->pcxt);
 			break;
 		case T_MemoizeState:
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecMemoizeEstimate((MemoizeState *) planstate, e->pcxt);
 			break;
 		default:
@@ -346,7 +337,7 @@ ExecParallelEstimate(PlanState *planstate, ExecParallelEstimateContext *e)
 }
 
 /*
- * Estimate the amount of space required to serialize the indicated parameters.
+ * 估算序列化指定参数所需的空间大小。
  */
 static Size
 EstimateParamExecSpace(EState *estate, Bitmapset *params)
@@ -366,14 +357,14 @@ EstimateParamExecSpace(EState *estate, Bitmapset *params)
 		typeOid = list_nth_oid(estate->es_plannedstmt->paramExecTypes,
 							   paramid);
 
-		sz = add_size(sz, sizeof(int)); /* space for paramid */
+		sz = add_size(sz, sizeof(int)); /* paramid 的空间 */
 
-		/* space for datum/isnull */
+		/* datum/isnull 的空间 */
 		if (OidIsValid(typeOid))
 			get_typlenbyval(typeOid, &typLen, &typByVal);
 		else
 		{
-			/* If no type OID, assume by-value, like copyParamList does. */
+			/* 如果没有类型 OID，则像 copyParamList 那样假定按值传递。 */
 			typLen = sizeof(Datum);
 			typByVal = true;
 		}
@@ -385,12 +376,11 @@ EstimateParamExecSpace(EState *estate, Bitmapset *params)
 }
 
 /*
- * Serialize specified PARAM_EXEC parameters.
+ * 序列化指定的 PARAM_EXEC 参数。
  *
- * We write the number of parameters first, as a 4-byte integer, and then
- * write details for each parameter in turn.  The details for each parameter
- * consist of a 4-byte paramid (location of param in execution time internal
- * parameter array) and then the datum as serialized by datumSerialize().
+ * 我们先以 4 字节整数写入参数个数，然后依次写入每个参数的详细信息。
+ * 每个参数的详细信息由一个 4 字节的 paramid（参数在执行期内部参数数组
+ * 中的位置）以及由 datumSerialize() 序列化的 datum 组成。
  */
 static dsa_pointer
 SerializeParamExecParams(EState *estate, Bitmapset *params, dsa_area *area)
@@ -402,17 +392,17 @@ SerializeParamExecParams(EState *estate, Bitmapset *params, dsa_area *area)
 	dsa_pointer handle;
 	char	   *start_address;
 
-	/* Allocate enough space for the current parameter values. */
+	/* 为当前参数值分配足够的空间。 */
 	size = EstimateParamExecSpace(estate, params);
 	handle = dsa_allocate(area, size);
 	start_address = dsa_get_address(area, handle);
 
-	/* First write the number of parameters as a 4-byte integer. */
+	/* 首先以 4 字节整数写入参数个数。 */
 	nparams = bms_num_members(params);
 	memcpy(start_address, &nparams, sizeof(int));
 	start_address += sizeof(int);
 
-	/* Write details for each parameter in turn. */
+	/* 依次写入每个参数的详细信息。 */
 	paramid = -1;
 	while ((paramid = bms_next_member(params, paramid)) >= 0)
 	{
@@ -424,16 +414,16 @@ SerializeParamExecParams(EState *estate, Bitmapset *params, dsa_area *area)
 		typeOid = list_nth_oid(estate->es_plannedstmt->paramExecTypes,
 							   paramid);
 
-		/* Write paramid. */
+		/* 写入 paramid。 */
 		memcpy(start_address, &paramid, sizeof(int));
 		start_address += sizeof(int);
 
-		/* Write datum/isnull */
+		/* 写入 datum/isnull */
 		if (OidIsValid(typeOid))
 			get_typlenbyval(typeOid, &typLen, &typByVal);
 		else
 		{
-			/* If no type OID, assume by-value, like copyParamList does. */
+			/* 如果没有类型 OID，则像 copyParamList 那样假定按值传递。 */
 			typLen = sizeof(Datum);
 			typByVal = true;
 		}
@@ -445,7 +435,7 @@ SerializeParamExecParams(EState *estate, Bitmapset *params, dsa_area *area)
 }
 
 /*
- * Restore specified PARAM_EXEC parameters.
+ * 恢复指定的 PARAM_EXEC 参数。
  */
 static void
 RestoreParamExecParams(char *start_address, EState *estate)
@@ -461,20 +451,19 @@ RestoreParamExecParams(char *start_address, EState *estate)
 	{
 		ParamExecData *prm;
 
-		/* Read paramid */
+		/* 读取 paramid */
 		memcpy(&paramid, start_address, sizeof(int));
 		start_address += sizeof(int);
 		prm = &(estate->es_param_exec_vals[paramid]);
 
-		/* Read datum/isnull. */
+		/* 读取 datum/isnull。 */
 		prm->value = datumRestore(&start_address, &prm->isnull);
 		prm->execPlan = NULL;
 	}
 }
 
 /*
- * Initialize the dynamic shared memory segment that will be used to control
- * parallel execution.
+ * 初始化用于控制并行执行的动态共享内存段。
  */
 static bool
 ExecParallelInitializeDSM(PlanState *planstate,
@@ -483,22 +472,21 @@ ExecParallelInitializeDSM(PlanState *planstate,
 	if (planstate == NULL)
 		return false;
 
-	/* If instrumentation is enabled, initialize slot for this node. */
+	/* 如果启用了统计信息收集，则为该节点初始化槽。 */
 	if (d->instrumentation != NULL)
 		d->instrumentation->plan_node_id[d->nnodes] =
 			planstate->plan->plan_node_id;
 
-	/* Count this node. */
+	/* 统计此节点。 */
 	d->nnodes++;
 
 	/*
-	 * Call initializers for DSM-using plan nodes.
+	 * 调用使用 DSM 的计划节点的初始化函数。
 	 *
-	 * Most plan nodes won't do anything here, but plan nodes that allocated
-	 * DSM may need to initialize shared state in the DSM before parallel
-	 * workers are launched.  They can allocate the space they previously
-	 * estimated using shm_toc_allocate, and add the keys they previously
-	 * estimated using shm_toc_insert, in each case targeting pcxt->toc.
+	 * 大多数计划节点在此不会做任何事情，但分配了 DSM 的计划节点可能需要在
+	 * 启动并行工作进程之前初始化 DSM 中的共享状态。它们可以使用
+	 * shm_toc_allocate 分配之前估算的空间，并使用 shm_toc_insert 添加之前
+	 * 估算的键，这两种操作的目标均为 pcxt->toc。
 	 */
 	switch (nodeTag(planstate))
 	{
@@ -506,7 +494,7 @@ ExecParallelInitializeDSM(PlanState *planstate,
 			if (planstate->plan->parallel_aware)
 				ExecSeqScanInitializeDSM((SeqScanState *) planstate,
 										 d->pcxt);
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecSeqScanInstrumentInitDSM((SeqScanState *) planstate,
 										 d->pcxt);
 			break;
@@ -514,7 +502,7 @@ ExecParallelInitializeDSM(PlanState *planstate,
 			if (planstate->plan->parallel_aware)
 				ExecIndexScanInitializeDSM((IndexScanState *) planstate,
 										   d->pcxt);
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecIndexScanInstrumentInitDSM((IndexScanState *) planstate,
 										   d->pcxt);
 			break;
@@ -522,12 +510,12 @@ ExecParallelInitializeDSM(PlanState *planstate,
 			if (planstate->plan->parallel_aware)
 				ExecIndexOnlyScanInitializeDSM((IndexOnlyScanState *) planstate,
 											   d->pcxt);
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecIndexOnlyScanInstrumentInitDSM((IndexOnlyScanState *) planstate,
 											   d->pcxt);
 			break;
 		case T_BitmapIndexScanState:
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecBitmapIndexScanInitializeDSM((BitmapIndexScanState *) planstate, d->pcxt);
 			break;
 		case T_ForeignScanState:
@@ -539,7 +527,7 @@ ExecParallelInitializeDSM(PlanState *planstate,
 			if (planstate->plan->parallel_aware)
 				ExecTidRangeScanInitializeDSM((TidRangeScanState *) planstate,
 											  d->pcxt);
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecTidRangeScanInstrumentInitDSM((TidRangeScanState *) planstate,
 											  d->pcxt);
 			break;
@@ -557,7 +545,7 @@ ExecParallelInitializeDSM(PlanState *planstate,
 			if (planstate->plan->parallel_aware)
 				ExecBitmapHeapInitializeDSM((BitmapHeapScanState *) planstate,
 											d->pcxt);
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecBitmapHeapInstrumentInitDSM((BitmapHeapScanState *) planstate,
 											d->pcxt);
 			break;
@@ -567,23 +555,23 @@ ExecParallelInitializeDSM(PlanState *planstate,
 										  d->pcxt);
 			break;
 		case T_HashState:
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecHashInitializeDSM((HashState *) planstate, d->pcxt);
 			break;
 		case T_SortState:
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecSortInitializeDSM((SortState *) planstate, d->pcxt);
 			break;
 		case T_IncrementalSortState:
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecIncrementalSortInitializeDSM((IncrementalSortState *) planstate, d->pcxt);
 			break;
 		case T_AggState:
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecAggInitializeDSM((AggState *) planstate, d->pcxt);
 			break;
 		case T_MemoizeState:
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecMemoizeInitializeDSM((MemoizeState *) planstate, d->pcxt);
 			break;
 		default:
@@ -594,8 +582,7 @@ ExecParallelInitializeDSM(PlanState *planstate,
 }
 
 /*
- * It sets up the response queues for backend workers to return tuples
- * to the main backend and start the workers.
+ * 为后台工作进程设置用于向主后端进程返回元组的响应队列，并启动工作进程。
  */
 static shm_mq_handle **
 ExecParallelSetupTupleQueues(ParallelContext *pcxt, bool reinitialize)
@@ -604,17 +591,17 @@ ExecParallelSetupTupleQueues(ParallelContext *pcxt, bool reinitialize)
 	char	   *tqueuespace;
 	int			i;
 
-	/* Skip this if no workers. */
+	/* 如果没有工作进程，则跳过。 */
 	if (pcxt->nworkers == 0)
 		return NULL;
 
-	/* Allocate memory for shared memory queue handles. */
+	/* 为共享内存队列句柄分配内存。 */
 	responseq = (shm_mq_handle **)
 		palloc(pcxt->nworkers * sizeof(shm_mq_handle *));
 
 	/*
-	 * If not reinitializing, allocate space from the DSM for the queues;
-	 * otherwise, find the already allocated space.
+	 * 如果不是重新初始化，则从 DSM 中为队列分配空间；否则，查找已经分配的
+	 * 空间。
 	 */
 	if (!reinitialize)
 		tqueuespace =
@@ -624,7 +611,7 @@ ExecParallelSetupTupleQueues(ParallelContext *pcxt, bool reinitialize)
 	else
 		tqueuespace = shm_toc_lookup(pcxt->toc, PARALLEL_KEY_TUPLE_QUEUE, false);
 
-	/* Create the queues, and become the receiver for each. */
+	/* 创建队列，并成为每个队列的接收方。 */
 	for (i = 0; i < pcxt->nworkers; ++i)
 	{
 		shm_mq	   *mq;
@@ -637,17 +624,16 @@ ExecParallelSetupTupleQueues(ParallelContext *pcxt, bool reinitialize)
 		responseq[i] = shm_mq_attach(mq, pcxt->seg, NULL);
 	}
 
-	/* Add array of queues to shm_toc, so others can find it. */
+	/* 将队列数组添加到 shm_toc，以便其他进程能够找到它。 */
 	if (!reinitialize)
 		shm_toc_insert(pcxt->toc, PARALLEL_KEY_TUPLE_QUEUE, tqueuespace);
 
-	/* Return array of handles. */
+	/* 返回句柄数组。 */
 	return responseq;
 }
 
 /*
- * Sets up the required infrastructure for backend workers to perform
- * execution and return results to the main backend.
+ * 为后台工作进程执行并返回结果给主后端进程建立所需的基础设施。
  */
 ParallelExecutorInfo *
 ExecInitParallelPlan(PlanState *planstate, EState *estate,
@@ -676,88 +662,83 @@ ExecInitParallelPlan(PlanState *planstate, EState *estate,
 	int			query_len;
 
 	/*
-	 * Force any initplan outputs that we're going to pass to workers to be
-	 * evaluated, if they weren't already.
+	 * 如果我们要传递给工作进程的任何 initplan 输出尚未求值，则强制对其求值。
 	 *
-	 * For simplicity, we use the EState's per-output-tuple ExprContext here.
-	 * That risks intra-query memory leakage, since we might pass through here
-	 * many times before that ExprContext gets reset; but ExecSetParamPlan
-	 * doesn't normally leak any memory in the context (see its comments), so
-	 * it doesn't seem worth complicating this function's API to pass it a
-	 * shorter-lived ExprContext.  This might need to change someday.
+	 * 为简单起见，这里我们使用 EState 的每输出元组 ExprContext。这存在查询内
+	 * 内存泄漏的风险，因为在该 ExprContext 重置之前我们可能会多次经过这里；
+	 * 但 ExecSetParamPlan 通常不会在该上下文中泄漏任何内存（见其注释），
+	 * 因此似乎不值得为了传入生命周期更短的 ExprContext 而使本函数的 API
+	 * 复杂化。将来某天可能需要修改这一点。
 	 */
 	ExecSetParamPlanMulti(sendParams, GetPerTupleExprContext(estate));
 
-	/* Allocate object for return value. */
+	/* 为返回值分配对象。 */
 	pei = palloc0_object(ParallelExecutorInfo);
 	pei->finished = false;
 	pei->planstate = planstate;
 
-	/* Fix up and serialize plan to be sent to workers. */
+	/* 修正并序列化将要发送给工作进程的计划。 */
 	pstmt_data = ExecSerializePlan(planstate->plan, estate);
 
-	/* Create a parallel context. */
+	/* 创建并行上下文。 */
 	pcxt = CreateParallelContext("postgres", "ParallelQueryMain", nworkers);
 	pei->pcxt = pcxt;
 
 	/*
-	 * Before telling the parallel context to create a dynamic shared memory
-	 * segment, we need to figure out how big it should be.  Estimate space
-	 * for the various things we need to store.
+	 * 在通知并行上下文创建动态共享内存段之前，我们需要计算它应该有多大。
+	 * 估算需要存储的各项数据的空间。
 	 */
 
-	/* Estimate space for fixed-size state. */
+	/* 估算固定大小状态的空间。 */
 	shm_toc_estimate_chunk(&pcxt->estimator,
 						   sizeof(FixedParallelExecutorState));
 	shm_toc_estimate_keys(&pcxt->estimator, 1);
 
-	/* Estimate space for query text. */
+	/* 估算查询文本的空间。 */
 	query_len = strlen(estate->es_sourceText);
 	shm_toc_estimate_chunk(&pcxt->estimator, query_len + 1);
 	shm_toc_estimate_keys(&pcxt->estimator, 1);
 
-	/* Estimate space for serialized PlannedStmt. */
+	/* 估算序列化后的 PlannedStmt 的空间。 */
 	pstmt_len = strlen(pstmt_data) + 1;
 	shm_toc_estimate_chunk(&pcxt->estimator, pstmt_len);
 	shm_toc_estimate_keys(&pcxt->estimator, 1);
 
-	/* Estimate space for serialized ParamListInfo. */
+	/* 估算序列化后的 ParamListInfo 的空间。 */
 	paramlistinfo_len = EstimateParamListSpace(estate->es_param_list_info);
 	shm_toc_estimate_chunk(&pcxt->estimator, paramlistinfo_len);
 	shm_toc_estimate_keys(&pcxt->estimator, 1);
 
 	/*
-	 * Estimate space for BufferUsage.
+	 * 估算 BufferUsage 的空间。
 	 *
-	 * If EXPLAIN is not in use and there are no extensions loaded that care,
-	 * we could skip this.  But we have no way of knowing whether anyone's
-	 * looking at pgBufferUsage, so do it unconditionally.
+	 * 如果未使用 EXPLAIN 且没有加载关心它的扩展，我们本可以跳过此项。
+	 * 但我们无法知道是否有人在查看 pgBufferUsage，因此无条件执行估算。
 	 */
 	shm_toc_estimate_chunk(&pcxt->estimator,
 						   mul_size(sizeof(BufferUsage), pcxt->nworkers));
 	shm_toc_estimate_keys(&pcxt->estimator, 1);
 
 	/*
-	 * Same thing for WalUsage.
+	 * WalUsage 同理。
 	 */
 	shm_toc_estimate_chunk(&pcxt->estimator,
 						   mul_size(sizeof(WalUsage), pcxt->nworkers));
 	shm_toc_estimate_keys(&pcxt->estimator, 1);
 
-	/* Estimate space for tuple queues. */
+	/* 估算元组队列的空间。 */
 	shm_toc_estimate_chunk(&pcxt->estimator,
 						   mul_size(PARALLEL_TUPLE_QUEUE_SIZE, pcxt->nworkers));
 	shm_toc_estimate_keys(&pcxt->estimator, 1);
 
 	/*
-	 * Give parallel-aware nodes a chance to add to the estimates, and get a
-	 * count of how many PlanState nodes there are.
+	 * 给并行感知节点机会追加空间估算，并统计 PlanState 节点的数量。
 	 */
 	e.pcxt = pcxt;
 	e.nnodes = 0;
 	ExecParallelEstimate(planstate, &e);
 
-	/* Estimate space for instrumentation, if required. */
+	/* 如果需要，估算统计信息收集所需的空间。 */
 	if (estate->es_instrument)
 	{
 		instrumentation_len =
@@ -771,7 +752,7 @@ ExecInitParallelPlan(PlanState *planstate, EState *estate,
 		shm_toc_estimate_chunk(&pcxt->estimator, instrumentation_len);
 		shm_toc_estimate_keys(&pcxt->estimator, 1);
 
-		/* Estimate space for JIT instrumentation, if required. */
+		/* 如果需要，估算 JIT 统计信息收集所需的空间。 */
 		if (estate->es_jit_flags != PGJIT_NONE)
 		{
 			jit_instrumentation_len =
@@ -782,29 +763,27 @@ ExecInitParallelPlan(PlanState *planstate, EState *estate,
 		}
 	}
 
-	/* Estimate space for DSA area. */
+	/* 估算 DSA 区域的空间。 */
 	shm_toc_estimate_chunk(&pcxt->estimator, dsa_minsize);
 	shm_toc_estimate_keys(&pcxt->estimator, 1);
 
 	/*
-	 * InitializeParallelDSM() passes the active snapshot to the parallel
-	 * worker, which uses it to set es_snapshot.  Make sure we don't set
-	 * es_snapshot differently in the child.
+	 * InitializeParallelDSM() 会将当前活跃快照传递给并行工作进程，后者用它来
+	 * 设置 es_snapshot。确保我们没有在子节点中将 es_snapshot 设置为不同的值。
 	 */
 	Assert(GetActiveSnapshot() == estate->es_snapshot);
 
-	/* Everyone's had a chance to ask for space, so now create the DSM. */
+	/* 各方都已经有机会申请空间，现在创建 DSM。 */
 	InitializeParallelDSM(pcxt);
 
 	/*
-	 * OK, now we have a dynamic shared memory segment, and it should be big
-	 * enough to store all of the data we estimated we would want to put into
-	 * it, plus whatever general stuff (not specifically executor-related) the
-	 * ParallelContext itself needs to store there.  None of the space we
-	 * asked for has been allocated or initialized yet, though, so do that.
+	 * 好了，现在我们有了一个动态共享内存段，它应该足够大，能够存放我们估算
+	 * 要放入其中的所有数据，加上 ParallelContext 自身需要存放的其他通用数据
+	 * （与执行器无特定关系）。不过，我们申请的空间尚未分配或初始化，因此
+	 * 现在完成这一步。
 	 */
 
-	/* Store fixed-size state. */
+	/* 存储固定大小的状态。 */
 	fpes = shm_toc_allocate(pcxt->toc, sizeof(FixedParallelExecutorState));
 	fpes->tuples_needed = tuples_needed;
 	fpes->param_exec = InvalidDsaPointer;
@@ -812,43 +791,42 @@ ExecInitParallelPlan(PlanState *planstate, EState *estate,
 	fpes->jit_flags = estate->es_jit_flags;
 	shm_toc_insert(pcxt->toc, PARALLEL_KEY_EXECUTOR_FIXED, fpes);
 
-	/* Store query string */
+	/* 存储查询字符串 */
 	query_string = shm_toc_allocate(pcxt->toc, query_len + 1);
 	memcpy(query_string, estate->es_sourceText, query_len + 1);
 	shm_toc_insert(pcxt->toc, PARALLEL_KEY_QUERY_TEXT, query_string);
 
-	/* Store serialized PlannedStmt. */
+	/* 存储序列化后的 PlannedStmt。 */
 	pstmt_space = shm_toc_allocate(pcxt->toc, pstmt_len);
 	memcpy(pstmt_space, pstmt_data, pstmt_len);
 	shm_toc_insert(pcxt->toc, PARALLEL_KEY_PLANNEDSTMT, pstmt_space);
 
-	/* Store serialized ParamListInfo. */
+	/* 存储序列化后的 ParamListInfo。 */
 	paramlistinfo_space = shm_toc_allocate(pcxt->toc, paramlistinfo_len);
 	shm_toc_insert(pcxt->toc, PARALLEL_KEY_PARAMLISTINFO, paramlistinfo_space);
 	SerializeParamList(estate->es_param_list_info, &paramlistinfo_space);
 
-	/* Allocate space for each worker's BufferUsage; no need to initialize. */
+	/* 为每个工作进程的 BufferUsage 分配空间；无需初始化。 */
 	bufusage_space = shm_toc_allocate(pcxt->toc,
 									  mul_size(sizeof(BufferUsage), pcxt->nworkers));
 	shm_toc_insert(pcxt->toc, PARALLEL_KEY_BUFFER_USAGE, bufusage_space);
 	pei->buffer_usage = bufusage_space;
 
-	/* Same for WalUsage. */
+	/* WalUsage 同理。 */
 	walusage_space = shm_toc_allocate(pcxt->toc,
 									  mul_size(sizeof(WalUsage), pcxt->nworkers));
 	shm_toc_insert(pcxt->toc, PARALLEL_KEY_WAL_USAGE, walusage_space);
 	pei->wal_usage = walusage_space;
 
-	/* Set up the tuple queues that the workers will write into. */
+	/* 设置工作进程将要写入的元组队列。 */
 	pei->tqueue = ExecParallelSetupTupleQueues(pcxt, false);
 
-	/* We don't need the TupleQueueReaders yet, though. */
+	/* 不过，我们还不需要 TupleQueueReaders。 */
 	pei->reader = NULL;
 
 	/*
-	 * If instrumentation options were supplied, allocate space for the data.
-	 * It only gets partially initialized here; the rest happens during
-	 * ExecParallelInitializeDSM.
+	 * 如果提供了统计信息收集选项，则为数据分配空间。这里只进行部分初始化；
+	 * 其余部分在 ExecParallelInitializeDSM 期间完成。
 	 */
 	if (estate->es_instrument)
 	{
@@ -881,9 +859,8 @@ ExecInitParallelPlan(PlanState *planstate, EState *estate,
 	}
 
 	/*
-	 * Create a DSA area that can be used by the leader and all workers.
-	 * (However, if we failed to create a DSM and are using private memory
-	 * instead, then skip this.)
+	 * 创建一个可供主进程和所有工作进程使用的 DSA 区域。（不过，如果创建 DSM
+	 * 失败而改用私有内存，则跳过此步。）
 	 */
 	if (pcxt->seg != NULL)
 	{
@@ -896,10 +873,9 @@ ExecInitParallelPlan(PlanState *planstate, EState *estate,
 										pcxt->seg);
 
 		/*
-		 * Serialize parameters, if any, using DSA storage.  We don't dare use
-		 * the main parallel query DSM for this because we might relaunch
-		 * workers after the values have changed (and thus the amount of
-		 * storage required has changed).
+		 * 如果有参数，则使用 DSA 存储对其进行序列化。我们不敢为此使用主并行查询
+		 * DSM，因为参数值发生变化后（从而所需存储空间也发生变化）可能会重新启动
+		 * 工作进程。
 		 */
 		if (!bms_is_empty(sendParams))
 		{
@@ -910,35 +886,34 @@ ExecInitParallelPlan(PlanState *planstate, EState *estate,
 	}
 
 	/*
-	 * Give parallel-aware nodes a chance to initialize their shared data.
-	 * This also initializes the elements of instrumentation->ps_instrument,
-	 * if it exists.
+	 * 给并行感知节点机会初始化其共享数据。如果 instrumentation->ps_instrument
+	 * 存在，此步也会初始化其中的元素。
 	 */
 	d.pcxt = pcxt;
 	d.instrumentation = instrumentation;
 	d.nnodes = 0;
 
-	/* Install our DSA area while initializing the plan. */
+	/* 在初始化计划期间安装我们的 DSA 区域。 */
 	estate->es_query_dsa = pei->area;
 	ExecParallelInitializeDSM(planstate, &d);
 	estate->es_query_dsa = NULL;
 
 	/*
-	 * Make sure that the world hasn't shifted under our feet.  This could
-	 * probably just be an Assert(), but let's be conservative for now.
+	 * 确保情况在我们脚下没有发生变化。这里大概用个 Assert() 就够了，但目前
+	 * 还是保守处理。
 	 */
 	if (e.nnodes != d.nnodes)
 		elog(ERROR, "inconsistent count of PlanState nodes");
 
-	/* OK, we're ready to rock and roll. */
+	/* 好了，一切准备就绪。 */
 	return pei;
 }
 
 /*
- * Set up tuple queue readers to read the results of a parallel subplan.
+ * 设置用于读取并行子计划结果的元组队列读取器。
  *
- * This is separate from ExecInitParallelPlan() because we can launch the
- * worker processes and let them start doing something before we do this.
+ * 之所以将其与 ExecInitParallelPlan() 分开，是因为我们可以在执行此步之前
+ * 就启动工作进程，让它们先开始干活。
  */
 void
 ExecParallelCreateReaders(ParallelExecutorInfo *pei)
@@ -963,8 +938,7 @@ ExecParallelCreateReaders(ParallelExecutorInfo *pei)
 }
 
 /*
- * Re-initialize the parallel executor shared memory state before launching
- * a fresh batch of workers.
+ * 在启动一批新的工作进程之前，重新初始化并行执行器共享内存状态。
  */
 void
 ExecParallelReinitialize(PlanState *planstate,
@@ -974,13 +948,12 @@ ExecParallelReinitialize(PlanState *planstate,
 	EState	   *estate = planstate->state;
 	FixedParallelExecutorState *fpes;
 
-	/* Old workers must already be shut down */
+	/* 旧的工作进程必须已经关闭 */
 	Assert(pei->finished);
 
 	/*
-	 * Force any initplan outputs that we're going to pass to workers to be
-	 * evaluated, if they weren't already (see comments in
-	 * ExecInitParallelPlan).
+	 * 如果我们要传递给工作进程的任何 initplan 输出尚未求值，则强制对其求值
+	 * （参见 ExecInitParallelPlan 中的注释）。
 	 */
 	ExecSetParamPlanMulti(sendParams, GetPerTupleExprContext(estate));
 
@@ -991,14 +964,14 @@ ExecParallelReinitialize(PlanState *planstate,
 
 	fpes = shm_toc_lookup(pei->pcxt->toc, PARALLEL_KEY_EXECUTOR_FIXED, false);
 
-	/* Free any serialized parameters from the last round. */
+	/* 释放上一轮中所有已序列化的参数。 */
 	if (DsaPointerIsValid(fpes->param_exec))
 	{
 		dsa_free(pei->area, fpes->param_exec);
 		fpes->param_exec = InvalidDsaPointer;
 	}
 
-	/* Serialize current parameter values if required. */
+	/* 如果需要，序列化当前参数值。 */
 	if (!bms_is_empty(sendParams))
 	{
 		pei->param_exec = SerializeParamExecParams(estate, sendParams,
@@ -1006,14 +979,14 @@ ExecParallelReinitialize(PlanState *planstate,
 		fpes->param_exec = pei->param_exec;
 	}
 
-	/* Traverse plan tree and let each child node reset associated state. */
+	/* 遍历计划树，让每个子节点重置关联状态。 */
 	estate->es_query_dsa = pei->area;
 	ExecParallelReInitializeDSM(planstate, pei->pcxt);
 	estate->es_query_dsa = NULL;
 }
 
 /*
- * Traverse plan tree to reinitialize per-node dynamic shared memory state
+ * 遍历计划树，以重新初始化每个节点的动态共享内存状态
  */
 static bool
 ExecParallelReInitializeDSM(PlanState *planstate,
@@ -1023,7 +996,7 @@ ExecParallelReInitializeDSM(PlanState *planstate,
 		return false;
 
 	/*
-	 * Call reinitializers for DSM-using plan nodes.
+	 * 调用使用 DSM 的计划节点的重新初始化函数。
 	 */
 	switch (nodeTag(planstate))
 	{
@@ -1076,7 +1049,7 @@ ExecParallelReInitializeDSM(PlanState *planstate,
 		case T_SortState:
 		case T_IncrementalSortState:
 		case T_MemoizeState:
-			/* these nodes have DSM state, but no reinitialization is required */
+			/* 这些节点有 DSM 状态，但无需重新初始化 */
 			break;
 
 		default:
@@ -1087,8 +1060,7 @@ ExecParallelReInitializeDSM(PlanState *planstate,
 }
 
 /*
- * Copy instrumentation information about this node and its descendants from
- * dynamic shared memory.
+ * 从动态共享内存中复制有关此节点及其后代节点的统计信息。
  */
 static bool
 ExecParallelRetrieveInstrumentation(PlanState *planstate,
@@ -1101,25 +1073,24 @@ ExecParallelRetrieveInstrumentation(PlanState *planstate,
 	int			plan_node_id = planstate->plan->plan_node_id;
 	MemoryContext oldcontext;
 
-	/* Find the instrumentation for this node. */
+	/* 查找此节点对应的统计信息。 */
 	for (i = 0; i < instrumentation->num_plan_nodes; ++i)
 		if (instrumentation->plan_node_id[i] == plan_node_id)
 			break;
 	if (i >= instrumentation->num_plan_nodes)
 		elog(ERROR, "plan node %d not found", plan_node_id);
 
-	/* Accumulate the statistics from all workers. */
+	/* 累积所有工作进程的统计数据。 */
 	instrument = GetInstrumentationArray(instrumentation);
 	instrument += i * instrumentation->num_workers;
 	for (n = 0; n < instrumentation->num_workers; ++n)
 		InstrAggNode(planstate->instrument, &instrument[n]);
 
 	/*
-	 * Also store the per-worker detail.
+	 * 同时存储每个工作进程的明细信息。
 	 *
-	 * Worker instrumentation should be allocated in the same context as the
-	 * regular instrumentation information, which is the per-query context.
-	 * Switch into per-query memory context.
+	 * 工作进程的统计信息应当与常规统计信息在同一个内存上下文中分配，即每查询
+	 * 上下文。切换到每查询内存上下文。
 	 */
 	oldcontext = MemoryContextSwitchTo(planstate->state->es_query_cxt);
 	ibytes = mul_size(instrumentation->num_workers, sizeof(NodeInstrumentation));
@@ -1130,7 +1101,7 @@ ExecParallelRetrieveInstrumentation(PlanState *planstate,
 	planstate->worker_instrument->num_workers = instrumentation->num_workers;
 	memcpy(&planstate->worker_instrument->instrument, instrument, ibytes);
 
-	/* Perform any node-type-specific work that needs to be done. */
+	/* 执行任何需要按节点类型完成的工作。 */
 	switch (nodeTag(planstate))
 	{
 		case T_IndexScanState:
@@ -1175,7 +1146,7 @@ ExecParallelRetrieveInstrumentation(PlanState *planstate,
 }
 
 /*
- * Add up the workers' JIT instrumentation from dynamic shared memory.
+ * 累加来自工作进程的动态共享内存 JIT 统计信息。
  */
 static void
 ExecParallelRetrieveJitInstrumentation(PlanState *planstate,
@@ -1187,23 +1158,22 @@ ExecParallelRetrieveJitInstrumentation(PlanState *planstate,
 	int			n;
 
 	/*
-	 * Accumulate worker JIT instrumentation into the combined JIT
-	 * instrumentation, allocating it if required.
+	 * 将工作进程的 JIT 统计信息累积到汇总的 JIT 统计信息中，如果需要则分配它。
 	 */
 	if (!planstate->state->es_jit_worker_instr)
 		planstate->state->es_jit_worker_instr =
 			MemoryContextAllocZero(planstate->state->es_query_cxt, sizeof(JitInstrumentation));
 	combined = planstate->state->es_jit_worker_instr;
 
-	/* Accumulate all the workers' instrumentations. */
+	/* 累积所有工作进程的统计信息。 */
 	for (n = 0; n < shared_jit->num_workers; ++n)
 		InstrJitAgg(combined, &shared_jit->jit_instr[n]);
 
 	/*
-	 * Store the per-worker detail.
+	 * 存储每个工作进程的明细信息。
 	 *
-	 * Similar to ExecParallelRetrieveInstrumentation(), allocate the
-	 * instrumentation in per-query context.
+	 * 与 ExecParallelRetrieveInstrumentation() 类似，在每查询内存上下文中分配
+	 * 该统计信息。
 	 */
 	ibytes = offsetof(SharedJitInstrumentation, jit_instr)
 		+ mul_size(shared_jit->num_workers, sizeof(JitInstrumentation));
@@ -1214,8 +1184,7 @@ ExecParallelRetrieveJitInstrumentation(PlanState *planstate,
 }
 
 /*
- * Finish parallel execution.  We wait for parallel workers to finish, and
- * accumulate their buffer/WAL usage.
+ * 结束并行执行。等待并行工作进程完成，并累积其缓冲区/WAL 使用情况。
  */
 void
 ExecParallelFinish(ParallelExecutorInfo *pei)
@@ -1223,13 +1192,12 @@ ExecParallelFinish(ParallelExecutorInfo *pei)
 	int			nworkers = pei->pcxt->nworkers_launched;
 	int			i;
 
-	/* Make this be a no-op if called twice in a row. */
+	/* 如果连续调用两次，使其成为空操作。 */
 	if (pei->finished)
 		return;
 
 	/*
-	 * Detach from tuple queues ASAP, so that any still-active workers will
-	 * notice that no further results are wanted.
+	 * 尽快分离元组队列，以便任何仍在运行的工作进程能注意到不再需要更多结果。
 	 */
 	if (pei->tqueue != NULL)
 	{
@@ -1240,8 +1208,8 @@ ExecParallelFinish(ParallelExecutorInfo *pei)
 	}
 
 	/*
-	 * While we're waiting for the workers to finish, let's get rid of the
-	 * tuple queue readers.  (Any other local cleanup could be done here too.)
+	 * 在等待工作进程完成的同时，清理元组队列读取器。（任何其他本地清理也可以
+	 * 在这里完成。）
 	 */
 	if (pei->reader != NULL)
 	{
@@ -1251,12 +1219,12 @@ ExecParallelFinish(ParallelExecutorInfo *pei)
 		pei->reader = NULL;
 	}
 
-	/* Now wait for the workers to finish. */
+	/* 现在等待工作进程完成。 */
 	WaitForParallelWorkersToFinish(pei->pcxt);
 
 	/*
-	 * Next, accumulate buffer/WAL usage.  (This must wait for the workers to
-	 * finish, or we might get incomplete data.)
+	 * 接下来累积缓冲区/WAL 使用情况。（这必须等待工作进程完成，否则可能会
+	 * 得到不完整的数据。）
 	 */
 	for (i = 0; i < nworkers; i++)
 		InstrAccumParallelQuery(&pei->buffer_usage[i], &pei->wal_usage[i]);
@@ -1265,25 +1233,24 @@ ExecParallelFinish(ParallelExecutorInfo *pei)
 }
 
 /*
- * Accumulate instrumentation, and then clean up whatever ParallelExecutorInfo
- * resources still exist after ExecParallelFinish.  We separate these
- * routines because someone might want to examine the contents of the DSM
- * after ExecParallelFinish and before calling this routine.
+ * 累积统计信息，然后清理在 ExecParallelFinish 之后仍然存在的任何
+ * ParallelExecutorInfo 资源。我们之所以将这些例程分开，是因为调用方可能
+ * 希望在 ExecParallelFinish 之后、调用本例程之前检查 DSM 的内容。
  */
 void
 ExecParallelCleanup(ParallelExecutorInfo *pei)
 {
-	/* Accumulate instrumentation, if any. */
+	/* 如有统计信息，则予以累积。 */
 	if (pei->instrumentation)
 		ExecParallelRetrieveInstrumentation(pei->planstate,
 											pei->instrumentation);
 
-	/* Accumulate JIT instrumentation, if any. */
+	/* 如有 JIT 统计信息，则予以累积。 */
 	if (pei->jit_instrumentation)
 		ExecParallelRetrieveJitInstrumentation(pei->planstate,
 											   pei->jit_instrumentation);
 
-	/* Free any serialized parameters. */
+	/* 释放所有已序列化的参数。 */
 	if (DsaPointerIsValid(pei->param_exec))
 	{
 		dsa_free(pei->area, pei->param_exec);
@@ -1303,8 +1270,7 @@ ExecParallelCleanup(ParallelExecutorInfo *pei)
 }
 
 /*
- * Create a DestReceiver to write tuples we produce to the shm_mq designated
- * for that purpose.
+ * 创建一个 DestReceiver，用于将我们产生的元组写入为此目的指定的 shm_mq。
  */
 static DestReceiver *
 ExecParallelGetReceiver(dsm_segment *seg, shm_toc *toc)
@@ -1320,7 +1286,7 @@ ExecParallelGetReceiver(dsm_segment *seg, shm_toc *toc)
 }
 
 /*
- * Create a QueryDesc for the PlannedStmt we are to execute, and return it.
+ * 为待执行的 PlannedStmt 创建一个 QueryDesc 并返回它。
  */
 static QueryDesc *
 ExecParallelGetQueryDesc(shm_toc *toc, DestReceiver *receiver,
@@ -1332,18 +1298,18 @@ ExecParallelGetQueryDesc(shm_toc *toc, DestReceiver *receiver,
 	ParamListInfo paramLI;
 	char	   *queryString;
 
-	/* Get the query string from shared memory */
+	/* 从共享内存获取查询字符串 */
 	queryString = shm_toc_lookup(toc, PARALLEL_KEY_QUERY_TEXT, false);
 
-	/* Reconstruct leader-supplied PlannedStmt. */
+	/* 重建主进程提供的 PlannedStmt。 */
 	pstmtspace = shm_toc_lookup(toc, PARALLEL_KEY_PLANNEDSTMT, false);
 	pstmt = (PlannedStmt *) stringToNode(pstmtspace);
 
-	/* Reconstruct ParamListInfo. */
+	/* 重建 ParamListInfo。 */
 	paramspace = shm_toc_lookup(toc, PARALLEL_KEY_PARAMLISTINFO, false);
 	paramLI = RestoreParamList(&paramspace);
 
-	/* Create a QueryDesc for the query. */
+	/* 为该查询创建 QueryDesc。 */
 	return CreateQueryDesc(pstmt,
 						   queryString,
 						   GetActiveSnapshot(), InvalidSnapshot,
@@ -1351,8 +1317,8 @@ ExecParallelGetQueryDesc(shm_toc *toc, DestReceiver *receiver,
 }
 
 /*
- * Copy instrumentation information from this node and its descendants into
- * dynamic shared memory, so that the parallel leader can retrieve it.
+ * 将此节点及其后代节点的统计信息复制到动态共享内存中，以便并行主进程
+ * 能够读取。
  */
 static bool
 ExecParallelReportInstrumentation(PlanState *planstate,
@@ -1365,10 +1331,9 @@ ExecParallelReportInstrumentation(PlanState *planstate,
 	InstrEndLoop(planstate->instrument);
 
 	/*
-	 * If we shuffled the plan_node_id values in ps_instrument into sorted
-	 * order, we could use binary search here.  This might matter someday if
-	 * we're pushing down sufficiently large plan trees.  For now, do it the
-	 * slow, dumb way.
+	 * 如果我们把 ps_instrument 中的 plan_node_id 值排好序，这里就可以使用
+	 * 二分查找。将来如果要下推足够大的计划树，这可能会很重要。目前先用简单
+	 * 粗暴的线性方式。
 	 */
 	for (i = 0; i < instrumentation->num_plan_nodes; ++i)
 		if (instrumentation->plan_node_id[i] == plan_node_id)
@@ -1377,8 +1342,8 @@ ExecParallelReportInstrumentation(PlanState *planstate,
 		elog(ERROR, "plan node %d not found", plan_node_id);
 
 	/*
-	 * Add our statistics to the per-node, per-worker totals.  It's possible
-	 * that this could happen more than once if we relaunched workers.
+	 * 将我们的统计数据累加到每节点、每工作进程的总计中。如果我们重新启动了
+	 * 工作进程，这里可能会执行不止一次。
 	 */
 	instrument = GetInstrumentationArray(instrumentation);
 	instrument += i * instrumentation->num_workers;
@@ -1391,9 +1356,8 @@ ExecParallelReportInstrumentation(PlanState *planstate,
 }
 
 /*
- * Initialize the PlanState and its descendants with the information
- * retrieved from shared memory.  This has to be done once the PlanState
- * is allocated and initialized by executor; that is, after ExecutorStart().
+ * 使用从共享内存中获取的信息初始化 PlanState 及其后代节点。这必须在执行器
+ * 分配并初始化 PlanState 之后完成，即在 ExecutorStart() 之后。
  */
 static bool
 ExecParallelInitializeWorker(PlanState *planstate, ParallelWorkerContext *pwcxt)
@@ -1406,14 +1370,14 @@ ExecParallelInitializeWorker(PlanState *planstate, ParallelWorkerContext *pwcxt)
 		case T_SeqScanState:
 			if (planstate->plan->parallel_aware)
 				ExecSeqScanInitializeWorker((SeqScanState *) planstate, pwcxt);
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecSeqScanInstrumentInitWorker((SeqScanState *) planstate, pwcxt);
 			break;
 		case T_IndexScanState:
 			if (planstate->plan->parallel_aware)
 				ExecIndexScanInitializeWorker((IndexScanState *) planstate,
 											  pwcxt);
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecIndexScanInstrumentInitWorker((IndexScanState *) planstate,
 											  pwcxt);
 			break;
@@ -1421,12 +1385,12 @@ ExecParallelInitializeWorker(PlanState *planstate, ParallelWorkerContext *pwcxt)
 			if (planstate->plan->parallel_aware)
 				ExecIndexOnlyScanInitializeWorker((IndexOnlyScanState *) planstate,
 												  pwcxt);
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecIndexOnlyScanInstrumentInitWorker((IndexOnlyScanState *) planstate,
 												  pwcxt);
 			break;
 		case T_BitmapIndexScanState:
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecBitmapIndexScanInitializeWorker((BitmapIndexScanState *) planstate,
 												pwcxt);
 			break;
@@ -1439,7 +1403,7 @@ ExecParallelInitializeWorker(PlanState *planstate, ParallelWorkerContext *pwcxt)
 			if (planstate->plan->parallel_aware)
 				ExecTidRangeScanInitializeWorker((TidRangeScanState *) planstate,
 												 pwcxt);
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecTidRangeScanInstrumentInitWorker((TidRangeScanState *) planstate,
 												 pwcxt);
 			break;
@@ -1456,7 +1420,7 @@ ExecParallelInitializeWorker(PlanState *planstate, ParallelWorkerContext *pwcxt)
 			if (planstate->plan->parallel_aware)
 				ExecBitmapHeapInitializeWorker((BitmapHeapScanState *) planstate,
 											   pwcxt);
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecBitmapHeapInstrumentInitWorker((BitmapHeapScanState *) planstate,
 											   pwcxt);
 			break;
@@ -1466,24 +1430,24 @@ ExecParallelInitializeWorker(PlanState *planstate, ParallelWorkerContext *pwcxt)
 											 pwcxt);
 			break;
 		case T_HashState:
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecHashInitializeWorker((HashState *) planstate, pwcxt);
 			break;
 		case T_SortState:
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecSortInitializeWorker((SortState *) planstate, pwcxt);
 			break;
 		case T_IncrementalSortState:
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecIncrementalSortInitializeWorker((IncrementalSortState *) planstate,
 												pwcxt);
 			break;
 		case T_AggState:
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecAggInitializeWorker((AggState *) planstate, pwcxt);
 			break;
 		case T_MemoizeState:
-			/* even when not parallel-aware, for EXPLAIN ANALYZE */
+			/* 即使不是并行感知的，也用于 EXPLAIN ANALYZE */
 			ExecMemoizeInitializeWorker((MemoizeState *) planstate, pwcxt);
 			break;
 		default:
@@ -1495,20 +1459,16 @@ ExecParallelInitializeWorker(PlanState *planstate, ParallelWorkerContext *pwcxt)
 }
 
 /*
- * Main entrypoint for parallel query worker processes.
+ * 并行查询工作进程的主入口点。
  *
- * We reach this function from ParallelWorkerMain, so the setup necessary to
- * create a sensible parallel environment has already been done;
- * ParallelWorkerMain worries about stuff like the transaction state, combo
- * CID mappings, and GUC values, so we don't need to deal with any of that
- * here.
+ * 我们从 ParallelWorkerMain 进入此函数，因此创建合理并行环境所需的设置
+ * 已经完成；ParallelWorkerMain 会处理事务状态、组合 CID 映射以及 GUC 值等
+ * 事务，所以我们在此无需关心这些内容。
  *
- * Our job is to deal with concerns specific to the executor.  The parallel
- * group leader will have stored a serialized PlannedStmt, and it's our job
- * to execute that plan and write the resulting tuples to the appropriate
- * tuple queue.  Various bits of supporting information that we need in order
- * to do this are also stored in the dsm_segment and can be accessed through
- * the shm_toc.
+ * 我们的任务是处理执行器特有的事务。并行组主进程会存入一个序列化后的
+ * PlannedStmt，我们的工作就是执行该计划并将结果元组写入相应的元组队列。
+ * 完成此任务所需的各种辅助信息也存储在 dsm_segment 中，可通过 shm_toc
+ * 访问。
  */
 void
 ParallelQueryMain(dsm_segment *seg, shm_toc *toc)
@@ -1525,10 +1485,10 @@ ParallelQueryMain(dsm_segment *seg, shm_toc *toc)
 	dsa_area   *area;
 	ParallelWorkerContext pwcxt;
 
-	/* Get fixed-size state. */
+	/* 获取固定大小状态。 */
 	fpes = shm_toc_lookup(toc, PARALLEL_KEY_EXECUTOR_FIXED, false);
 
-	/* Set up DestReceiver, SharedExecutorInstrumentation, and QueryDesc. */
+	/* 设置 DestReceiver、SharedExecutorInstrumentation 和 QueryDesc。 */
 	receiver = ExecParallelGetReceiver(seg, toc);
 	instrumentation = shm_toc_lookup(toc, PARALLEL_KEY_INSTRUMENTATION, true);
 	if (instrumentation != NULL)
@@ -1537,21 +1497,21 @@ ParallelQueryMain(dsm_segment *seg, shm_toc *toc)
 										 true);
 	queryDesc = ExecParallelGetQueryDesc(toc, receiver, instrument_options);
 
-	/* Setting debug_query_string for individual workers */
+	/* 为各个工作进程设置 debug_query_string */
 	debug_query_string = queryDesc->sourceText;
 
-	/* Report workers' query for monitoring purposes */
+	/* 上报工作进程的查询，以便监控 */
 	pgstat_report_activity(STATE_RUNNING, debug_query_string);
 
-	/* Attach to the dynamic shared memory area. */
+	/* 附加到动态共享内存区域。 */
 	area_space = shm_toc_lookup(toc, PARALLEL_KEY_DSA, false);
 	area = dsa_attach_in_place(area_space, seg);
 
-	/* Start up the executor */
+	/* 启动执行器 */
 	queryDesc->plannedstmt->jitFlags = fpes->jit_flags;
 	ExecutorStart(queryDesc, fpes->eflags);
 
-	/* Special executor initialization steps for parallel workers */
+	/* 并行工作进程的特殊执行器初始化步骤 */
 	queryDesc->planstate->state->es_query_dsa = area;
 	if (DsaPointerIsValid(fpes->param_exec))
 	{
@@ -1564,41 +1524,39 @@ ParallelQueryMain(dsm_segment *seg, shm_toc *toc)
 	pwcxt.seg = seg;
 	ExecParallelInitializeWorker(queryDesc->planstate, &pwcxt);
 
-	/* Pass down any tuple bound */
+	/* 向下传递元组上限（如有） */
 	ExecSetTupleBound(fpes->tuples_needed, queryDesc->planstate);
 
 	/*
-	 * Prepare to track buffer/WAL usage during query execution.
+	 * 准备在查询执行期间跟踪缓冲区/WAL 使用情况。
 	 *
-	 * We do this after starting up the executor to match what happens in the
-	 * leader, which also doesn't count buffer accesses and WAL activity that
-	 * occur during executor startup.
+	 * 我们在启动执行器之后执行此步，以与主进程保持一致；主进程同样不统计
+	 * 执行器启动期间发生的缓冲区访问和 WAL 活动。
 	 */
 	InstrStartParallelQuery();
 
 	/*
-	 * Run the plan.  If we specified a tuple bound, be careful not to demand
-	 * more tuples than that.
+	 * 运行计划。如果我们指定了元组上限，注意不要请求超过该数量的元组。
 	 */
 	ExecutorRun(queryDesc,
 				ForwardScanDirection,
 				fpes->tuples_needed < 0 ? (int64) 0 : fpes->tuples_needed);
 
-	/* Shut down the executor */
+	/* 关闭执行器 */
 	ExecutorFinish(queryDesc);
 
-	/* Report buffer/WAL usage during parallel execution. */
+	/* 上报并行执行期间的缓冲区/WAL 使用情况。 */
 	buffer_usage = shm_toc_lookup(toc, PARALLEL_KEY_BUFFER_USAGE, false);
 	wal_usage = shm_toc_lookup(toc, PARALLEL_KEY_WAL_USAGE, false);
 	InstrEndParallelQuery(&buffer_usage[ParallelWorkerNumber],
 						  &wal_usage[ParallelWorkerNumber]);
 
-	/* Report instrumentation data if any instrumentation options are set. */
+	/* 如果设置了任何统计信息收集选项，则上报统计数据。 */
 	if (instrumentation != NULL)
 		ExecParallelReportInstrumentation(queryDesc->planstate,
 										  instrumentation);
 
-	/* Report JIT instrumentation data if any */
+	/* 如有 JIT 统计数据，则予以上报 */
 	if (queryDesc->estate->es_jit && jit_instrumentation != NULL)
 	{
 		Assert(ParallelWorkerNumber < jit_instrumentation->num_workers);
@@ -1606,7 +1564,7 @@ ParallelQueryMain(dsm_segment *seg, shm_toc *toc)
 			queryDesc->estate->es_jit->instr;
 	}
 
-	/* Must do this after capturing instrumentation. */
+	/* 必须在捕获统计信息之后执行此步。 */
 	ExecutorEnd(queryDesc);
 
 	/* Cleanup. */

@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * allpaths.c
- *	  Routines to find possible search paths for processing a query
+ * 	  用于查找处理查询的可能搜索路径的例程
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -51,44 +51,43 @@
 #include "utils/selfuncs.h"
 
 
-/* Bitmask flags for pushdown_safety_info.unsafeFlags */
+/* pushdown_safety_info.unsafeFlags 的位掩码标志 */
 #define UNSAFE_HAS_VOLATILE_FUNC		(1 << 0)
 #define UNSAFE_HAS_SET_FUNC				(1 << 1)
 #define UNSAFE_NOTIN_DISTINCTON_CLAUSE	(1 << 2)
 #define UNSAFE_NOTIN_PARTITIONBY_CLAUSE	(1 << 3)
 #define UNSAFE_TYPE_MISMATCH			(1 << 4)
 
-/* results of subquery_is_pushdown_safe */
+/* subquery_is_pushdown_safe 的结果 */
 typedef struct pushdown_safety_info
 {
-	unsigned char *unsafeFlags; /* bitmask of reasons why this target list
-								 * column is unsafe for qual pushdown, or 0 if
-								 * no reason. */
-	bool		unsafeVolatile; /* don't push down volatile quals */
-	bool		unsafeLeaky;	/* don't push down leaky quals */
+	unsigned char *unsafeFlags; /* 表示该目标列表列对于过滤条件下推不安全的原因的位掩码；
+ * 如果没有原因，则为 0。 */
+	bool		unsafeVolatile; /* 不要下推易变（volatile）过滤条件 */
+	bool		unsafeLeaky;	/* 不要下推泄漏（leaky）过滤条件 */
 } pushdown_safety_info;
 
-/* Return type for qual_is_pushdown_safe */
+/* qual_is_pushdown_safe 的返回类型 */
 typedef enum pushdown_safe_type
 {
-	PUSHDOWN_UNSAFE,			/* unsafe to push qual into subquery */
-	PUSHDOWN_SAFE,				/* safe to push qual into subquery */
-	PUSHDOWN_WINDOWCLAUSE_RUNCOND,	/* unsafe, but may work as WindowClause
-									 * run condition */
+	PUSHDOWN_UNSAFE,			/* 将过滤条件下推到子查询不安全 */
+	PUSHDOWN_SAFE,				/* 将过滤条件下推到子查询是安全的 */
+	PUSHDOWN_WINDOWCLAUSE_RUNCOND,	/* 不安全，但或许可以作为 WindowClause
+ * 的运行条件（run condition） */
 } pushdown_safe_type;
 
-/* These parameters are set by GUC */
-bool		enable_geqo = false;	/* just in case GUC doesn't set it */
+/* 这些参数由 GUC 设置 */
+bool		enable_geqo = false;	/* 以防 GUC 未设置该参数 */
 bool		enable_eager_aggregate = true;
 int			geqo_threshold;
 double		min_eager_agg_group_size;
 int			min_parallel_table_scan_size;
 int			min_parallel_index_scan_size;
 
-/* Hook for plugins to get control in set_rel_pathlist() */
+/* 供插件在 set_rel_pathlist() 中获取控制权的钩子 */
 set_rel_pathlist_hook_type set_rel_pathlist_hook = NULL;
 
-/* Hook for plugins to replace standard_join_search() */
+/* 供插件替换 standard_join_search() 的钩子 */
 join_search_hook_type join_search_hook = NULL;
 
 
@@ -176,8 +175,8 @@ static void remove_unused_subquery_outputs(Query *subquery, RelOptInfo *rel,
 
 /*
  * make_one_rel
- *	  Finds all possible access paths for executing a query, returning a
- *	  single rel that represents the join of all base rels in the query.
+ * 	  查找执行查询的所有可能访问路径，返回表示查询中全部基关系连接结果的
+ * 	  单一关系。
  */
 RelOptInfo *
 make_one_rel(PlannerInfo *root, List *joinlist)
@@ -186,44 +185,40 @@ make_one_rel(PlannerInfo *root, List *joinlist)
 	Index		rti;
 	double		total_pages;
 
-	/* Mark base rels as to whether we care about fast-start plans */
+	/* 标记基关系是否关心快速启动计划 */
 	set_base_rel_consider_startup(root);
 
 	/*
-	 * Compute size estimates and consider_parallel flags for each base rel.
+	 * 计算每个基关系的规模估算以及 consider_parallel 标志。
 	 */
 	set_base_rel_sizes(root);
 
 	/*
-	 * Build grouped relations for simple rels (i.e., base or "other" member
-	 * relations) where possible.
+	 * 在可能的情况下，为简单关系（即基关系或 "other" 成员关系）构建分组关系。
 	 */
 	setup_simple_grouped_rels(root);
 
 	/*
-	 * We should now have size estimates for every actual table involved in
-	 * the query, and we also know which if any have been deleted from the
-	 * query by join removal, pruned by partition pruning, or eliminated by
-	 * constraint exclusion.  So we can now compute total_table_pages.
+	 * 此时我们应当已经拥有查询中涉及的每个实际表的规模估算，并且也知道哪些表
+	 * （如果有）已通过连接消除从查询中删除、通过分区剪枝被剪除，或通过约束排除
+	 * 被消除。因此现在可以计算 total_table_pages。
 	 *
-	 * Note that appendrels are not double-counted here, even though we don't
-	 * bother to distinguish RelOptInfos for appendrel parents, because the
-	 * parents will have pages = 0.
+	 * 注意这里不会重复统计 appendrel，尽管我们没有特意区分 appendrel 父关系的
+	 * RelOptInfo，因为父关系的 pages = 0。
 	 *
-	 * XXX if a table is self-joined, we will count it once per appearance,
-	 * which perhaps is the wrong thing ... but that's not completely clear,
-	 * and detecting self-joins here is difficult, so ignore it for now.
+	 * XXX 如果表进行了自连接，我们会在每次出现时统计一次，这或许是不合适的……
+	 * 但这一点并不完全清楚，而且在这里检测自连接比较困难，因此暂时忽略。
 	 */
 	total_pages = 0;
 	for (rti = 1; rti < root->simple_rel_array_size; rti++)
 	{
 		RelOptInfo *brel = root->simple_rel_array[rti];
 
-		/* there may be empty slots corresponding to non-baserel RTEs */
+		/* 可能存在对应于非基关系 RTE 的空槽 */
 		if (brel == NULL)
 			continue;
 
-		Assert(brel->relid == rti); /* sanity check on array */
+		Assert(brel->relid == rti); /* 数组健全性检查 */
 
 		if (IS_DUMMY_REL(brel))
 			continue;
@@ -234,17 +229,17 @@ make_one_rel(PlannerInfo *root, List *joinlist)
 	root->total_table_pages = total_pages;
 
 	/*
-	 * Generate access paths for each base rel.
+	 * 为每个基关系生成访问路径。
 	 */
 	set_base_rel_pathlists(root);
 
 	/*
-	 * Generate access paths for the entire join tree.
+	 * 为整个连接树生成访问路径。
 	 */
 	rel = make_rel_from_joinlist(root, joinlist);
 
 	/*
-	 * The result should join all and only the query's base + outer-join rels.
+	 * 结果应当连接查询中的全部且仅包含查询的基关系与外连接关系。
 	 */
 	Assert(bms_equal(rel->relids, root->all_query_rels));
 
@@ -253,29 +248,23 @@ make_one_rel(PlannerInfo *root, List *joinlist)
 
 /*
  * set_base_rel_consider_startup
- *	  Set the consider_[param_]startup flags for each base-relation entry.
+ * 	  为每个基关系条目设置 consider_[param_]startup 标志。
  *
- * For the moment, we only deal with consider_param_startup here; because the
- * logic for consider_startup is pretty trivial and is the same for every base
- * relation, we just let build_simple_rel() initialize that flag correctly to
- * start with.  If that logic ever gets more complicated it would probably
- * be better to move it here.
+ * 目前，我们在这里只处理 consider_param_startup；因为 consider_startup 的逻辑
+ * 相当简单，且对每个基关系都相同，所以我们直接让 build_simple_rel() 在一开始
+ * 就正确初始化该标志。如果该逻辑以后变得更复杂，最好把它移到这里。
  */
 static void
 set_base_rel_consider_startup(PlannerInfo *root)
 {
 	/*
-	 * Since parameterized paths can only be used on the inside of a nestloop
-	 * join plan, there is usually little value in considering fast-start
-	 * plans for them.  However, for relations that are on the RHS of a SEMI
-	 * or ANTI join, a fast-start plan can be useful because we're only going
-	 * to care about fetching one tuple anyway.
+	 * 由于参数化路径只能用于嵌套循环连接计划的内侧，因此通常很少有必要为它们
+	 * 考虑快速启动计划。不过，对于位于 SEMI 或 ANTI 连接右侧的关系，快速启动
+	 * 计划可能会很有用，因为无论如何我们只关心获取一条元组。
 	 *
-	 * To minimize growth of planning time, we currently restrict this to
-	 * cases where the RHS is a single base relation, not a join; there is no
-	 * provision for consider_param_startup to get set at all on joinrels.
-	 * Also we don't worry about appendrels.  costsize.c's costing rules for
-	 * nestloop semi/antijoins don't consider such cases either.
+	 * 为了尽量减少规划时间的增长，我们目前将其限制在右侧为单个基关系而非连接的
+	 * 情况；完全没有为 joinrel 设置 consider_param_startup 的机制。另外我们也不
+	 * 处理 appendrel。costsize.c 中嵌套循环半连接/反连接的代价规则也不考虑这类情况。
 	 */
 	ListCell   *lc;
 
@@ -296,13 +285,12 @@ set_base_rel_consider_startup(PlannerInfo *root)
 
 /*
  * set_base_rel_sizes
- *	  Set the size estimates (rows and widths) for each base-relation entry.
- *	  Also determine whether to consider parallel paths for base relations.
+ * 	  为每个基关系条目设置规模估算（行数和宽度）。
+ * 	  同时确定是否为基关系考虑并行路径。
  *
- * We do this in a separate pass over the base rels so that rowcount
- * estimates are available for parameterized path generation, and also so
- * that each rel's consider_parallel flag is set correctly before we begin to
- * generate paths.
+ * 我们在对基关系的独立一遍遍历中完成此操作，以便在生成参数化路径时行数估算
+ * 已经可用，同时也确保在开始生成路径之前每个关系的 consider_parallel 标志
+ * 已正确设置。
  */
 static void
 set_base_rel_sizes(PlannerInfo *root)
@@ -314,25 +302,23 @@ set_base_rel_sizes(PlannerInfo *root)
 		RelOptInfo *rel = root->simple_rel_array[rti];
 		RangeTblEntry *rte;
 
-		/* there may be empty slots corresponding to non-baserel RTEs */
+		/* 可能存在对应于非基关系 RTE 的空槽 */
 		if (rel == NULL)
 			continue;
 
-		Assert(rel->relid == rti);	/* sanity check on array */
+		Assert(rel->relid == rti);	/* 数组健全性检查 */
 
-		/* ignore RTEs that are "other rels" */
+		/* 忽略属于 "other rels" 的 RTE */
 		if (rel->reloptkind != RELOPT_BASEREL)
 			continue;
 
 		rte = root->simple_rte_array[rti];
 
 		/*
-		 * If parallelism is allowable for this query in general, see whether
-		 * it's allowable for this rel in particular.  We have to do this
-		 * before set_rel_size(), because (a) if this rel is an inheritance
-		 * parent, set_append_rel_size() will use and perhaps change the rel's
-		 * consider_parallel flag, and (b) for some RTE types, set_rel_size()
-		 * goes ahead and makes paths immediately.
+		 * 如果该查询总体上允许并行执行，则检查此关系是否特别允许并行。我们必须在
+		 * set_rel_size() 之前执行此操作，因为（a）如果该关系是继承父关系，
+		 * set_append_rel_size() 将使用并可能修改该关系的 consider_parallel 标志，
+		 * 以及（b）对于某些 RTE 类型，set_rel_size() 会直接继续生成路径。
 		 */
 		if (root->glob->parallelModeOK)
 			set_rel_consider_parallel(root, rel, rte);
@@ -343,8 +329,8 @@ set_base_rel_sizes(PlannerInfo *root)
 
 /*
  * setup_simple_grouped_rels
- *	  For each simple relation, build a grouped simple relation if eager
- *	  aggregation is possible and if this relation can produce grouped paths.
+ * 	  对于每个简单关系，如果可以进行急切聚合（eager aggregation）且该关系
+ * 	  能够生成分组路径，则构建一个分组简单关系。
  */
 static void
 setup_simple_grouped_rels(PlannerInfo *root)
@@ -352,8 +338,7 @@ setup_simple_grouped_rels(PlannerInfo *root)
 	Index		rti;
 
 	/*
-	 * If there are no aggregate expressions or grouping expressions, eager
-	 * aggregation is not possible.
+	 * 如果没有聚合表达式或分组表达式，则无法进行急切聚合。
 	 */
 	if (root->agg_clause_list == NIL ||
 		root->group_expr_list == NIL)
@@ -363,12 +348,12 @@ setup_simple_grouped_rels(PlannerInfo *root)
 	{
 		RelOptInfo *rel = root->simple_rel_array[rti];
 
-		/* there may be empty slots corresponding to non-baserel RTEs */
+		/* 可能存在对应于非基关系 RTE 的空槽 */
 		if (rel == NULL)
 			continue;
 
-		Assert(rel->relid == rti);	/* sanity check on array */
-		Assert(IS_SIMPLE_REL(rel)); /* sanity check on rel */
+		Assert(rel->relid == rti);	/* 数组健全性检查 */
+		Assert(IS_SIMPLE_REL(rel)); /* 关系的健全性检查 */
 
 		(void) build_simple_grouped_rel(root, rel);
 	}
@@ -376,9 +361,9 @@ setup_simple_grouped_rels(PlannerInfo *root)
 
 /*
  * set_base_rel_pathlists
- *	  Finds all paths available for scanning each base-relation entry.
- *	  Sequential scan and any available indices are considered.
- *	  Each useful path is attached to its relation's 'pathlist' field.
+ * 	  查找用于扫描每个基关系条目的所有可用路径。
+ * 	  会考虑顺序扫描以及所有可用索引。
+ * 	  每条有用的路径都会附加到其关系的 "pathlist" 字段上。
  */
 static void
 set_base_rel_pathlists(PlannerInfo *root)
@@ -389,13 +374,13 @@ set_base_rel_pathlists(PlannerInfo *root)
 	{
 		RelOptInfo *rel = root->simple_rel_array[rti];
 
-		/* there may be empty slots corresponding to non-baserel RTEs */
+		/* 可能存在对应于非基关系 RTE 的空槽 */
 		if (rel == NULL)
 			continue;
 
-		Assert(rel->relid == rti);	/* sanity check on array */
+		Assert(rel->relid == rti);	/* 数组健全性检查 */
 
-		/* ignore RTEs that are "other rels" */
+		/* 忽略属于 "other rels" 的 RTE */
 		if (rel->reloptkind != RELOPT_BASEREL)
 			continue;
 
@@ -405,7 +390,7 @@ set_base_rel_pathlists(PlannerInfo *root)
 
 /*
  * set_rel_size
- *	  Set size estimates for a base relation
+ * 	  为基关系设置规模估算
  */
 static void
 set_rel_size(PlannerInfo *root, RelOptInfo *rel,
@@ -415,21 +400,18 @@ set_rel_size(PlannerInfo *root, RelOptInfo *rel,
 		relation_excluded_by_constraints(root, rel, rte))
 	{
 		/*
-		 * We proved we don't need to scan the rel via constraint exclusion,
-		 * so set up a single dummy path for it.  Here we only check this for
-		 * regular baserels; if it's an otherrel, CE was already checked in
-		 * set_append_rel_size().
+		 * 我们已通过约束排除证明无需扫描该关系，因此为它设置一条单一的哑路径。
+		 * 这里我们仅对常规基关系检查此项；如果是 otherrel，则在 set_append_rel_size()
+		 * 中已经检查过约束排除。
 		 *
-		 * In this case, we go ahead and set up the relation's path right away
-		 * instead of leaving it for set_rel_pathlist to do.  This is because
-		 * we don't have a convention for marking a rel as dummy except by
-		 * assigning a dummy path to it.
+		 * 在这种情况下，我们立即继续设置该关系的路径，而不是留给 set_rel_pathlist
+		 * 处理。这是因为除了给关系赋予哑路径之外，我们没有将关系标记为哑关系的约定。
 		 */
 		set_dummy_rel_pathlist(rel);
 	}
 	else if (rte->inh)
 	{
-		/* It's an "append relation", process accordingly */
+		/* 这是一个 "append relation"，按相应方式处理 */
 		set_append_rel_size(root, rel, rti, rte);
 	}
 	else
@@ -439,35 +421,33 @@ set_rel_size(PlannerInfo *root, RelOptInfo *rel,
 			case RTE_RELATION:
 				if (rte->relkind == RELKIND_FOREIGN_TABLE)
 				{
-					/* Foreign table */
+					/* 外部表 */
 					set_foreign_size(root, rel, rte);
 				}
 				else if (rte->relkind == RELKIND_PARTITIONED_TABLE)
 				{
 					/*
-					 * We could get here if asked to scan a partitioned table
-					 * with ONLY.  In that case we shouldn't scan any of the
-					 * partitions, so mark it as a dummy rel.
+					 * 如果要求使用 ONLY 扫描分区表，就会到达这里。在这种情况下，我们不应扫描
+					 * 任何分区，因此将其标记为哑关系。
 					 */
 					set_dummy_rel_pathlist(rel);
 				}
 				else if (rte->tablesample != NULL)
 				{
-					/* Sampled relation */
+					/* 采样关系 */
 					set_tablesample_rel_size(root, rel, rte);
 				}
 				else
 				{
-					/* Plain relation */
+					/* 普通关系 */
 					set_plain_rel_size(root, rel, rte);
 				}
 				break;
 			case RTE_SUBQUERY:
 
 				/*
-				 * Subqueries don't support making a choice between
-				 * parameterized and unparameterized paths, so just go ahead
-				 * and build their paths immediately.
+				 * 子查询不支持在参数化路径与非参数化路径之间做选择，因此直接立即构建
+				 * 其路径。
 				 */
 				set_subquery_pathlist(root, rel, rti, rte);
 				break;
@@ -483,9 +463,8 @@ set_rel_size(PlannerInfo *root, RelOptInfo *rel,
 			case RTE_CTE:
 
 				/*
-				 * CTEs don't support making a choice between parameterized
-				 * and unparameterized paths, so just go ahead and build their
-				 * paths immediately.
+				 * CTE 不支持在参数化路径与非参数化路径之间做选择，因此直接立即构建
+				 * 其路径。
 				 */
 				if (rte->self_reference)
 					set_worktable_pathlist(root, rel, rte);
@@ -493,11 +472,11 @@ set_rel_size(PlannerInfo *root, RelOptInfo *rel,
 					set_cte_pathlist(root, rel, rte);
 				break;
 			case RTE_NAMEDTUPLESTORE:
-				/* Might as well just build the path immediately */
+				/* 不妨直接立即构建该路径 */
 				set_namedtuplestore_pathlist(root, rel, rte);
 				break;
 			case RTE_RESULT:
-				/* Might as well just build the path immediately */
+				/* 不妨直接立即构建该路径 */
 				set_result_pathlist(root, rel, rte);
 				break;
 			default:
@@ -507,14 +486,14 @@ set_rel_size(PlannerInfo *root, RelOptInfo *rel,
 	}
 
 	/*
-	 * We insist that all non-dummy rels have a nonzero rowcount estimate.
+	 * 我们要求所有非哑关系都必须有非零的行数估算值。
 	 */
 	Assert(rel->rows > 0 || IS_DUMMY_REL(rel));
 }
 
 /*
  * set_rel_pathlist
- *	  Build access paths for a base relation
+ * 	  为基关系构建访问路径
  */
 static void
 set_rel_pathlist(PlannerInfo *root, RelOptInfo *rel,
@@ -522,11 +501,11 @@ set_rel_pathlist(PlannerInfo *root, RelOptInfo *rel,
 {
 	if (IS_DUMMY_REL(rel))
 	{
-		/* We already proved the relation empty, so nothing more to do */
+		/* 我们已证明该关系为空，因此无需再做处理 */
 	}
 	else if (rte->inh)
 	{
-		/* It's an "append relation", process accordingly */
+		/* 这是一个 "append relation"，按相应方式处理 */
 		set_append_rel_pathlist(root, rel, rti, rte);
 	}
 	else
@@ -536,43 +515,43 @@ set_rel_pathlist(PlannerInfo *root, RelOptInfo *rel,
 			case RTE_RELATION:
 				if (rte->relkind == RELKIND_FOREIGN_TABLE)
 				{
-					/* Foreign table */
+					/* 外部表 */
 					set_foreign_pathlist(root, rel, rte);
 				}
 				else if (rte->tablesample != NULL)
 				{
-					/* Sampled relation */
+					/* 采样关系 */
 					set_tablesample_rel_pathlist(root, rel, rte);
 				}
 				else
 				{
-					/* Plain relation */
+					/* 普通关系 */
 					set_plain_rel_pathlist(root, rel, rte);
 				}
 				break;
 			case RTE_SUBQUERY:
-				/* Subquery --- fully handled during set_rel_size */
+				/* 子查询 —— 在 set_rel_size 期间已完全处理 */
 				break;
 			case RTE_FUNCTION:
 				/* RangeFunction */
 				set_function_pathlist(root, rel, rte);
 				break;
 			case RTE_TABLEFUNC:
-				/* Table Function */
+				/* 表函数 */
 				set_tablefunc_pathlist(root, rel, rte);
 				break;
 			case RTE_VALUES:
-				/* Values list */
+				/* 值列表 */
 				set_values_pathlist(root, rel, rte);
 				break;
 			case RTE_CTE:
-				/* CTE reference --- fully handled during set_rel_size */
+				/* CTE 引用 —— 在 set_rel_size 期间已完全处理 */
 				break;
 			case RTE_NAMEDTUPLESTORE:
-				/* tuplestore reference --- fully handled during set_rel_size */
+				/* tuplestore 引用 —— 在 set_rel_size 期间已完全处理 */
 				break;
 			case RTE_RESULT:
-				/* simple Result --- fully handled during set_rel_size */
+				/* 简单 Result —— 在 set_rel_size 期间已完全处理 */
 				break;
 			default:
 				elog(ERROR, "unexpected rtekind: %d", (int) rel->rtekind);
@@ -581,41 +560,37 @@ set_rel_pathlist(PlannerInfo *root, RelOptInfo *rel,
 	}
 
 	/*
-	 * Allow a plugin to editorialize on the set of Paths for this base
-	 * relation.  It could add new paths (such as CustomPaths) by calling
-	 * add_path(), or add_partial_path() if parallel aware.  It could also
-	 * delete or modify paths added by the core code.
+	 * 允许插件对这个基关系的路径集合进行修改。它可以通过调用 add_path()
+	 * 添加新路径（例如 CustomPath），或者如果支持并行感知则调用 add_partial_path()。
+	 * 它也可以删除或修改核心代码添加的路径。
 	 */
 	if (set_rel_pathlist_hook)
 		(*set_rel_pathlist_hook) (root, rel, rti, rte);
 
 	/*
-	 * If this is a baserel, we should normally consider gathering any partial
-	 * paths we may have created for it.  We have to do this after calling the
-	 * set_rel_pathlist_hook, else it cannot add partial paths to be included
-	 * here.
+	 * 如果这是一个基关系，我们通常应当考虑汇总（gather）为它创建的任何部分路径。
+	 * 我们必须在调用 set_rel_pathlist_hook 之后执行此操作，否则插件无法添加要包含在
+	 * 这里的部分路径。
 	 *
-	 * However, if this is an inheritance child, skip it.  Otherwise, we could
-	 * end up with a very large number of gather nodes, each trying to grab
-	 * its own pool of workers.  Instead, we'll consider gathering partial
-	 * paths for the parent appendrel.
+	 * 不过，如果这是一个继承子关系，则跳过此步骤。否则，我们最终可能会产生大量
+	 * Gather 节点，每个节点都试图获取自己的工作进程池。相反，我们将在父 appendrel
+	 * 上考虑汇总部分路径。
 	 *
-	 * Also, if this is the topmost scan/join rel, we postpone gathering until
-	 * the final scan/join targetlist is available (see grouping_planner).
+	 * 另外，如果这是最顶层的扫描/连接关系，我们会将汇总推迟到最终的扫描/连接目标列表
+	 * 可用之时（参见 grouping_planner）。
 	 */
 	if (rel->reloptkind == RELOPT_BASEREL &&
 		!bms_equal(rel->relids, root->all_query_rels))
 		generate_useful_gather_paths(root, rel, false);
 
-	/* Now find the cheapest of the paths for this rel */
+	/* 现在找出此关系代价最低的路径 */
 	set_cheapest(rel);
 
 	/*
-	 * If a grouped relation for this rel exists, build partial aggregation
-	 * paths for it.
+	 * 如果该关系存在分组关系，则为其构建部分聚合路径。
 	 *
-	 * Note that this can only happen after we've called set_cheapest() for
-	 * this base rel, because we need its cheapest paths.
+	 * 注意这只能在为该基关系调用过 set_cheapest() 之后进行，因为我们需要它代价
+	 * 最低的路径。
 	 */
 	set_grouped_rel_pathlist(root, rel);
 
@@ -626,62 +601,55 @@ set_rel_pathlist(PlannerInfo *root, RelOptInfo *rel,
 
 /*
  * set_plain_rel_size
- *	  Set size estimates for a plain relation (no subquery, no inheritance)
+ * 	  为普通关系（无子查询、无继承）设置规模估算
  */
 static void
 set_plain_rel_size(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 {
 	/*
-	 * Test any partial indexes of rel for applicability.  We must do this
-	 * first since partial unique indexes can affect size estimates.
+	 * 测试该关系上任何部分索引的适用性。我们必须先执行此操作，因为部分唯一索引
+	 * 可能会影响规模估算。
 	 */
 	check_index_predicates(root, rel);
 
-	/* Mark rel with estimated output rows, width, etc */
+	/* 为关系标记估算的输出行数、宽度等 */
 	set_baserel_size_estimates(root, rel);
 }
 
 /*
- * If this relation could possibly be scanned from within a worker, then set
- * its consider_parallel flag.
+ * 如果该关系可能从工作进程内部被扫描，则设置其 consider_parallel 标志。
  */
 static void
 set_rel_consider_parallel(PlannerInfo *root, RelOptInfo *rel,
 						  RangeTblEntry *rte)
 {
 	/*
-	 * The flag has previously been initialized to false, so we can just
-	 * return if it becomes clear that we can't safely set it.
+	 * 该标志此前已初始化为 false，因此如果明确无法安全地设置它，我们直接返回即可。
 	 */
 	Assert(!rel->consider_parallel);
 
-	/* Don't call this if parallelism is disallowed for the entire query. */
+	/* 如果整个查询禁止并行执行，不要调用此函数。 */
 	Assert(root->glob->parallelModeOK);
 
-	/* This should only be called for baserels and appendrel children. */
+	/* 此函数仅应对基关系和 appendrel 子关系调用。 */
 	Assert(IS_SIMPLE_REL(rel));
 
-	/* Assorted checks based on rtekind. */
+	/* 根据 rtekind 进行各类检查。 */
 	switch (rte->rtekind)
 	{
 		case RTE_RELATION:
 
 			/*
-			 * Currently, parallel workers can't access the leader's temporary
-			 * tables.  We could possibly relax this if we wrote all of its
-			 * local buffers at the start of the query and made no changes
-			 * thereafter (maybe we could allow hint bit changes), and if we
-			 * taught the workers to read them.  Writing a large number of
-			 * temporary buffers could be expensive, though, and we don't have
-			 * the rest of the necessary infrastructure right now anyway.  So
-			 * for now, bail out if we see a temporary table.
+			 * 目前，并行工作进程无法访问主进程（leader）的临时表。如果我们能在查询开始时
+			 * 将其全部本地缓冲区写出且此后不再做修改（也许可以允许提示位修改），并教会
+			 * 工作进程如何读取它们，那么或许可以放宽此限制。不过写出大量临时缓冲区可能
+			 * 代价很高，而且我们目前也没有其余必要的基础设施。因此目前看到临时表就直接放弃。
 			 */
 			if (get_rel_persistence(rte->relid) == RELPERSISTENCE_TEMP)
 				return;
 
 			/*
-			 * Table sampling can be pushed down to workers if the sample
-			 * function and its arguments are safe.
+			 * 如果采样函数及其参数是安全的，可以将表采样下推到工作进程。
 			 */
 			if (rte->tablesample != NULL)
 			{
@@ -694,12 +662,10 @@ set_rel_consider_parallel(PlannerInfo *root, RelOptInfo *rel,
 			}
 
 			/*
-			 * Ask FDWs whether they can support performing a ForeignScan
-			 * within a worker.  Most often, the answer will be no.  For
-			 * example, if the nature of the FDW is such that it opens a TCP
-			 * connection with a remote server, each parallel worker would end
-			 * up with a separate connection, and these connections might not
-			 * be appropriately coordinated between workers and the leader.
+			 * 询问 FDW 是否支持在工作进程内执行 ForeignScan。大多数情况下答案都是否定的。
+			 * 例如，如果 FDW 的本质是与远程服务器打开一个 TCP 连接，那么每个并行工作进程
+			 * 最终都会建立一个单独的连接，而且这些连接在工作进程与主进程之间可能无法得到
+			 * 适当协调。
 			 */
 			if (rte->relkind == RELKIND_FOREIGN_TABLE)
 			{
@@ -711,34 +677,26 @@ set_rel_consider_parallel(PlannerInfo *root, RelOptInfo *rel,
 			}
 
 			/*
-			 * There are additional considerations for appendrels, which we'll
-			 * deal with in set_append_rel_size and set_append_rel_pathlist.
-			 * For now, just set consider_parallel based on the rel's own
-			 * quals and targetlist.
+			 * 对于 appendrel 还有一些额外考虑，我们将在 set_append_rel_size 和
+			 * set_append_rel_pathlist 中处理。目前只需根据关系自身的过滤条件和目标列表
+			 * 来设置 consider_parallel。
 			 */
 			break;
 
 		case RTE_SUBQUERY:
 
 			/*
-			 * There's no intrinsic problem with scanning a subquery-in-FROM
-			 * (as distinct from a SubPlan or InitPlan) in a parallel worker.
-			 * If the subquery doesn't happen to have any parallel-safe paths,
-			 * then flagging it as consider_parallel won't change anything,
-			 * but that's true for plain tables, too.  We must set
-			 * consider_parallel based on the rel's own quals and targetlist,
-			 * so that if a subquery path is parallel-safe but the quals and
-			 * projection we're sticking onto it are not, we correctly mark
-			 * the SubqueryScanPath as not parallel-safe.  (Note that
-			 * set_subquery_pathlist() might push some of these quals down
-			 * into the subquery itself, but that doesn't change anything.)
+			 * 在并行工作进程中扫描 FROM 中的子查询（与 SubPlan 或 InitPlan 不同）本身
+			 * 没有本质问题。如果该子查询碰巧没有任何并行安全路径，将其标记为
+			 * consider_parallel 不会产生任何影响，但普通表也是如此。我们必须根据关系自身
+			 * 的过滤条件和目标列表来设置 consider_parallel，这样当子查询路径是并行安全的，
+			 * 但我们附加到其上的过滤条件和投影不是并行安全时，才能正确地将 SubqueryScanPath
+			 * 标记为非并行安全。（注意 set_subquery_pathlist() 可能会将其中部分过滤条件
+			 * 下推到子查询内部，但这不会改变任何情况。）
 			 *
-			 * We can't push sub-select containing LIMIT/OFFSET to workers as
-			 * there is no guarantee that the row order will be fully
-			 * deterministic, and applying LIMIT/OFFSET will lead to
-			 * inconsistent results at the top-level.  (In some cases, where
-			 * the result is ordered, we could relax this restriction.  But it
-			 * doesn't currently seem worth expending extra effort to do so.)
+			 * 我们无法将包含 LIMIT/OFFSET 的子选择下推到工作进程，因为无法保证行顺序完全
+			 * 确定，应用 LIMIT/OFFSET 会导致顶层结果不一致。（在某些结果有序的情况下，
+			 * 可以放宽这一限制；但目前看来为此付出额外工作量并不值得。）
 			 */
 			{
 				Query	   *subquery = castNode(Query, rte->subquery);
@@ -749,22 +707,22 @@ set_rel_consider_parallel(PlannerInfo *root, RelOptInfo *rel,
 			break;
 
 		case RTE_JOIN:
-			/* Shouldn't happen; we're only considering baserels here. */
+			/* 不应发生；这里只考虑基关系。 */
 			Assert(false);
 			return;
 
 		case RTE_FUNCTION:
-			/* Check for parallel-restricted functions. */
+			/* 检查并行受限函数。 */
 			if (!is_parallel_safe(root, (Node *) rte->functions))
 				return;
 			break;
 
 		case RTE_TABLEFUNC:
-			/* not parallel safe */
+			/* 非并行安全 */
 			return;
 
 		case RTE_VALUES:
-			/* Check for parallel-restricted functions. */
+			/* 检查并行受限函数。 */
 			if (!is_parallel_safe(root, (Node *) rte->values_lists))
 				return;
 			break;
@@ -772,57 +730,51 @@ set_rel_consider_parallel(PlannerInfo *root, RelOptInfo *rel,
 		case RTE_CTE:
 
 			/*
-			 * CTE tuplestores aren't shared among parallel workers, so we
-			 * force all CTE scans to happen in the leader.  Also, populating
-			 * the CTE would require executing a subplan that's not available
-			 * in the worker, might be parallel-restricted, and must get
-			 * executed only once.
+			 * CTE tuplestore 不会在并行工作进程之间共享，因此我们强制所有 CTE 扫描都在
+			 * 主进程中执行。此外，填充 CTE 需要执行一个工作进程中不可用、可能是并行受限、
+			 * 且必须仅执行一次的子计划。
 			 */
 			return;
 
 		case RTE_NAMEDTUPLESTORE:
 
 			/*
-			 * tuplestore cannot be shared, at least without more
-			 * infrastructure to support that.
+			 * tuplestore 无法共享，至少在没有更多基础设施支持之前是如此。
 			 */
 			return;
 
 		case RTE_RESULT:
-			/* RESULT RTEs, in themselves, are no problem. */
+			/* RESULT RTE 本身没有问题。 */
 			break;
 		case RTE_GROUP:
-			/* Shouldn't happen; we're only considering baserels here. */
+			/* 不应发生；这里只考虑基关系。 */
 			Assert(false);
 			return;
 	}
 
 	/*
-	 * If there's anything in baserestrictinfo that's parallel-restricted, we
-	 * give up on parallelizing access to this relation.  We could consider
-	 * instead postponing application of the restricted quals until we're
-	 * above all the parallelism in the plan tree, but it's not clear that
-	 * that would be a win in very many cases, and it might be tricky to make
-	 * outer join clauses work correctly.  It would likely break equivalence
-	 * classes, too.
+	 * 如果 baserestrictinfo 中存在任何并行受限的内容，我们就放弃对该关系的访问
+	 * 进行并行化。我们也可以考虑把受限过滤条件推迟到计划树中所有并行节点之上再
+	 * 应用，但不清楚在多少情况下这会带来收益，而且让外连接子句正确工作可能很棘手，
+	 * 也很可能会破坏等价类。
 	 */
 	if (!is_parallel_safe(root, (Node *) rel->baserestrictinfo))
 		return;
 
 	/*
-	 * Likewise, if the relation's outputs are not parallel-safe, give up.
-	 * (Usually, they're just Vars, but sometimes they're not.)
+	 * 同样，如果该关系的输出不是并行安全的，也放弃。（通常它们只是 Var，但有时
+	 * 并非如此。）
 	 */
 	if (!is_parallel_safe(root, (Node *) rel->reltarget->exprs))
 		return;
 
-	/* We have a winner. */
+	/* 可以并行化。 */
 	rel->consider_parallel = true;
 }
 
 /*
  * set_plain_rel_pathlist
- *	  Build access paths for a plain relation (no subquery, no inheritance)
+ * 	  为普通关系（无子查询、无继承）构建访问路径
  */
 static void
 set_plain_rel_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
@@ -830,37 +782,35 @@ set_plain_rel_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 	Relids		required_outer;
 
 	/*
-	 * We don't support pushing join clauses into the quals of a seqscan, but
-	 * it could still have required parameterization due to LATERAL refs in
-	 * its tlist.
+	 * 我们不支持将连接子句下推到顺序扫描的过滤条件中，但由于其目标列表中的
+	 * LATERAL 引用，它仍可能需要参数化。
 	 */
 	required_outer = rel->lateral_relids;
 
 	/*
-	 * Consider TID scans.
+	 * 考虑 TID 扫描。
 	 *
-	 * If create_tidscan_paths returns true, then a TID scan path is forced.
-	 * This happens when rel->baserestrictinfo contains CurrentOfExpr, because
-	 * the executor can't handle any other type of path for such queries.
-	 * Hence, we return without adding any other paths.
+	 * 如果 create_tidscan_paths 返回 true，则强制使用 TID 扫描路径。这会在
+	 * rel->baserestrictinfo 包含 CurrentOfExpr 时发生，因为执行器无法为此类
+	 * 查询处理任何其他类型的路径。因此，我们直接返回而不再添加其他路径。
 	 */
 	if (create_tidscan_paths(root, rel))
 		return;
 
-	/* Consider sequential scan */
+	/* 考虑顺序扫描 */
 	add_path(rel, create_seqscan_path(root, rel, required_outer, 0));
 
-	/* If appropriate, consider parallel sequential scan */
+	/* 如果合适，考虑并行顺序扫描 */
 	if (rel->consider_parallel && required_outer == NULL)
 		create_plain_partial_paths(root, rel);
 
-	/* Consider index scans */
+	/* 考虑索引扫描 */
 	create_index_paths(root, rel);
 }
 
 /*
  * create_plain_partial_paths
- *	  Build partial access paths for parallel scan of a plain relation
+ * 	  为普通关系的并行扫描构建部分访问路径
  */
 static void
 create_plain_partial_paths(PlannerInfo *root, RelOptInfo *rel)
@@ -870,17 +820,17 @@ create_plain_partial_paths(PlannerInfo *root, RelOptInfo *rel)
 	parallel_workers = compute_parallel_worker(rel, rel->pages, -1,
 											   max_parallel_workers_per_gather);
 
-	/* If any limit was set to zero, the user doesn't want a parallel scan. */
+	/* 如果任何限制被设为零，说明用户不希望进行并行扫描。 */
 	if (parallel_workers <= 0)
 		return;
 
-	/* Add an unordered partial path based on a parallel sequential scan. */
+	/* 添加一条基于并行顺序扫描的无序部分路径。 */
 	add_partial_path(rel, create_seqscan_path(root, rel, NULL, parallel_workers));
 }
 
 /*
  * set_tablesample_rel_size
- *	  Set size estimates for a sampled relation
+ * 	  为采样关系设置规模估算
  */
 static void
 set_tablesample_rel_size(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
@@ -891,36 +841,33 @@ set_tablesample_rel_size(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 	double		tuples;
 
 	/*
-	 * Test any partial indexes of rel for applicability.  We must do this
-	 * first since partial unique indexes can affect size estimates.
+	 * 测试该关系上任何部分索引的适用性。我们必须先执行此操作，因为部分唯一索引
+	 * 可能会影响规模估算。
 	 */
 	check_index_predicates(root, rel);
 
 	/*
-	 * Call the sampling method's estimation function to estimate the number
-	 * of pages it will read and the number of tuples it will return.  (Note:
-	 * we assume the function returns sane values.)
+	 * 调用采样方法的估算函数来估算它将读取的页数和返回的元组数。（注意：我们
+	 * 假定该函数返回合理的值。）
 	 */
 	tsm = GetTsmRoutine(tsc->tsmhandler);
 	tsm->SampleScanGetSampleSize(root, rel, tsc->args,
 								 &pages, &tuples);
 
 	/*
-	 * For the moment, because we will only consider a SampleScan path for the
-	 * rel, it's okay to just overwrite the pages and tuples estimates for the
-	 * whole relation.  If we ever consider multiple path types for sampled
-	 * rels, we'll need more complication.
+	 * 目前，由于我们只为该关系考虑 SampleScan 路径，因此直接覆盖整个关系的页数和
+	 * 元组数估算没有问题。如果以后要为采样关系考虑多种路径类型，就需要更复杂的处理。
 	 */
 	rel->pages = pages;
 	rel->tuples = tuples;
 
-	/* Mark rel with estimated output rows, width, etc */
+	/* 为关系标记估算的输出行数、宽度等 */
 	set_baserel_size_estimates(root, rel);
 }
 
 /*
  * set_tablesample_rel_pathlist
- *	  Build access paths for a sampled relation
+ * 	  为采样关系构建访问路径
  */
 static void
 set_tablesample_rel_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
@@ -929,30 +876,25 @@ set_tablesample_rel_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *
 	Path	   *path;
 
 	/*
-	 * We don't support pushing join clauses into the quals of a samplescan,
-	 * but it could still have required parameterization due to LATERAL refs
-	 * in its tlist or TABLESAMPLE arguments.
+	 * 我们不支持将连接子句下推到采样扫描的过滤条件中，但由于其目标列表或
+	 * TABLESAMPLE 参数中的 LATERAL 引用，它仍可能需要参数化。
 	 */
 	required_outer = rel->lateral_relids;
 
-	/* Consider sampled scan */
+	/* 考虑采样扫描 */
 	path = create_samplescan_path(root, rel, required_outer);
 
 	/*
-	 * If the sampling method does not support repeatable scans, we must avoid
-	 * plans that would scan the rel multiple times.  Ideally, we'd simply
-	 * avoid putting the rel on the inside of a nestloop join; but adding such
-	 * a consideration to the planner seems like a great deal of complication
-	 * to support an uncommon usage of second-rate sampling methods.  Instead,
-	 * if there is a risk that the query might perform an unsafe join, just
-	 * wrap the SampleScan in a Materialize node.  We can check for joins by
-	 * counting the membership of all_query_rels (note that this correctly
-	 * counts inheritance trees as single rels).  If we're inside a subquery,
-	 * we can't easily check whether a join might occur in the outer query, so
-	 * just assume one is possible.
+	 * 如果采样方法不支持可重复扫描，我们必须避免会多次扫描该关系的计划。理想情况下，
+	 * 我们只需避免将该关系放在嵌套循环连接的内侧；但向规划器添加这种考虑似乎太过复杂，
+	 * 只为支持劣质采样方法的不常见用法不划算。相反，如果查询存在执行不安全连接的风险，
+	 * 只需将 SampleScan 包裹在 Materialize 节点中即可。我们可以通过统计
+	 * all_query_rels 的成员数来检查是否存在连接（注意这会正确地将继承树统计为单个
+	 * 关系）。如果当前在子查询内部，我们无法轻松检查外层查询中是否可能发生连接，因此
+	 * 直接假定可能存在。
 	 *
-	 * GetTsmRoutine is relatively expensive compared to the other tests here,
-	 * so check repeatable_across_scans last, even though that's a bit odd.
+	 * 与这里的其他测试相比，GetTsmRoutine 的开销相对较高，因此最后再检查
+	 * repeatable_across_scans，尽管顺序看起来有点奇怪。
 	 */
 	if ((root->query_level > 1 ||
 		 bms_membership(root->all_query_rels) != BMS_SINGLETON) &&
@@ -963,54 +905,51 @@ set_tablesample_rel_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *
 
 	add_path(rel, path);
 
-	/* For the moment, at least, there are no other paths to consider */
+	/* 至少目前没有其他路径需要考虑 */
 }
 
 /*
  * set_foreign_size
- *		Set size estimates for a foreign table RTE
+ * 		为外部表 RTE 设置规模估算
  */
 static void
 set_foreign_size(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 {
-	/* Mark rel with estimated output rows, width, etc */
+	/* 为关系标记估算的输出行数、宽度等 */
 	set_foreign_size_estimates(root, rel);
 
-	/* Let FDW adjust the size estimates, if it can */
+	/* 如果 FDW 可以，允许其调整规模估算 */
 	rel->fdwroutine->GetForeignRelSize(root, rel, rte->relid);
 
-	/* ... but do not let it set the rows estimate to zero */
+	/* ……但不要让它将行数估算设为零 */
 	rel->rows = clamp_row_est(rel->rows);
 
 	/*
-	 * Also, make sure rel->tuples is not insane relative to rel->rows.
-	 * Notably, this ensures sanity if pg_class.reltuples contains -1 and the
-	 * FDW doesn't do anything to replace that.
+	 * 另外，确保 rel->tuples 相对于 rel->rows 不是不合理的。特别是，这能保证当
+	 * pg_class.reltuples 包含 -1 且 FDW 未做任何替换处理时结果仍然合理。
 	 */
 	rel->tuples = Max(rel->tuples, rel->rows);
 }
 
 /*
  * set_foreign_pathlist
- *		Build access paths for a foreign table RTE
+ * 		为外部表 RTE 构建访问路径
  */
 static void
 set_foreign_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 {
-	/* Call the FDW's GetForeignPaths function to generate path(s) */
+	/* 调用 FDW 的 GetForeignPaths 函数生成路径 */
 	rel->fdwroutine->GetForeignPaths(root, rel, rte->relid);
 }
 
 /*
  * set_append_rel_size
- *	  Set size estimates for a simple "append relation"
+ * 	  为简单 "append relation" 设置规模估算
  *
- * The passed-in rel and RTE represent the entire append relation.  The
- * relation's contents are computed by appending together the output of the
- * individual member relations.  Note that in the non-partitioned inheritance
- * case, the first member relation is actually the same table as is mentioned
- * in the parent RTE ... but it has a different RTE and RelOptInfo.  This is
- * a good thing because their outputs are not the same size.
+ * 传入的 rel 和 RTE 表示整个 append 关系。该关系的内容通过追加各个成员关系
+ * 的输出得到。注意在非分区继承的情况下，第一个成员关系实际上与父 RTE 中提到的
+ * 是同一张表……但它拥有不同的 RTE 和 RelOptInfo。这是好事，因为它们的输出规模
+ * 并不相同。
  */
 static void
 set_append_rel_size(PlannerInfo *root, RelOptInfo *rel,
@@ -1025,15 +964,14 @@ set_append_rel_size(PlannerInfo *root, RelOptInfo *rel,
 	int			nattrs;
 	ListCell   *l;
 
-	/* Guard against stack overflow due to overly deep inheritance tree. */
+	/* 防止因继承树过深导致的栈溢出。 */
 	check_stack_depth();
 
 	Assert(IS_SIMPLE_REL(rel));
 
 	/*
-	 * If this is a partitioned baserel, set the consider_partitionwise_join
-	 * flag; currently, we only consider partitionwise joins with the baserel
-	 * if its targetlist doesn't contain a whole-row Var.
+	 * 如果这是分区基关系，则设置 consider_partitionwise_join 标志；目前仅当该
+	 * 基关系的目标列表不包含整行 Var 时，才考虑对它执行分区连接。
 	 */
 	if (enable_partitionwise_join &&
 		rel->reloptkind == RELOPT_BASEREL &&
@@ -1042,27 +980,21 @@ set_append_rel_size(PlannerInfo *root, RelOptInfo *rel,
 		rel->consider_partitionwise_join = true;
 
 	/*
-	 * Initialize to compute size estimates for whole append relation.
+	 * 初始化以计算整个 append 关系的规模估算。
 	 *
-	 * We handle tuples estimates by setting "tuples" to the total number of
-	 * tuples accumulated from each live child, rather than using "rows".
-	 * Although an appendrel itself doesn't directly enforce any quals, its
-	 * child relations may.  Therefore, setting "tuples" equal to "rows" for
-	 * an appendrel isn't always appropriate, and can lead to inaccurate cost
-	 * estimates.  For example, when estimating the number of distinct values
-	 * from an appendrel, we would be unable to adjust the estimate based on
-	 * the restriction selectivity (see estimate_num_groups).
+	 * 我们处理 tuples 估算的方式是将 "tuples" 设为从每个存活子关系累加得到的总元组
+	 * 数，而不是使用 "rows"。虽然 appendrel 本身不直接强制任何过滤条件，但其子关系
+	 * 可能会。因此，对 appendrel 将 "tuples" 设为等于 "rows" 并不总是合适的，且
+	 * 可能导致不准确的代价估算。例如，当估算 appendrel 的非重复值数量时，我们将无法
+	 * 根据约束选择率调整估算值（参见 estimate_num_groups）。
 	 *
-	 * We handle width estimates by weighting the widths of different child
-	 * rels proportionally to their number of rows.  This is sensible because
-	 * the use of width estimates is mainly to compute the total relation
-	 * "footprint" if we have to sort or hash it.  To do this, we sum the
-	 * total equivalent size (in "double" arithmetic) and then divide by the
-	 * total rowcount estimate.  This is done separately for the total rel
-	 * width and each attribute.
+	 * 我们处理宽度估算的方式是按各子关系的行数比例对宽度进行加权。这是合理的，因为
+	 * 宽度估算主要用于在需要排序或哈希时计算关系的总 "footprint"。为此，我们（以
+	 * "double" 算术）对总等效大小求和，然后再除以总行数估算。这一计算对关系总宽度
+	 * 和每个属性分别进行。
 	 *
-	 * Note: if you consider changing this logic, beware that child rels could
-	 * have zero rows and/or width, if they were excluded by constraints.
+	 * 注意：如果你考虑修改此逻辑，请注意如果子关系被约束排除，它们的行数和/或宽度
+	 * 可能为零。
 	 */
 	has_live_children = false;
 	parent_tuples = 0;
@@ -1082,7 +1014,7 @@ set_append_rel_size(PlannerInfo *root, RelOptInfo *rel,
 		ListCell   *childvars;
 		ListCell   *lc;
 
-		/* append_rel_list contains all append rels; ignore others */
+		/* append_rel_list 包含全部 append 关系；忽略其他关系 */
 		if (appinfo->parent_relid != parentRTindex)
 			continue;
 
@@ -1090,42 +1022,36 @@ set_append_rel_size(PlannerInfo *root, RelOptInfo *rel,
 		childRTE = root->simple_rte_array[childRTindex];
 
 		/*
-		 * The child rel's RelOptInfo was already created during
-		 * add_other_rels_to_query.
+		 * 子关系的 RelOptInfo 在 add_other_rels_to_query 期间已经创建。
 		 */
 		childrel = find_base_rel(root, childRTindex);
 		Assert(childrel->reloptkind == RELOPT_OTHER_MEMBER_REL);
 
-		/* We may have already proven the child to be dummy. */
+		/* 我们可能已经证明该子关系是哑关系。 */
 		if (IS_DUMMY_REL(childrel))
 			continue;
 
 		/*
-		 * We have to copy the parent's targetlist and quals to the child,
-		 * with appropriate substitution of variables.  However, the
-		 * baserestrictinfo quals were already copied/substituted when the
-		 * child RelOptInfo was built.  So we don't need any additional setup
-		 * before applying constraint exclusion.
+		 * 我们必须将父关系的目标列表和过滤条件复制到子关系，并进行适当的变量替换。
+		 * 不过，在构建子关系的 RelOptInfo 时，baserestrictinfo 过滤条件已经完成复制/
+		 * 替换。因此在应用约束排除之前无需进行额外准备。
 		 */
 		if (relation_excluded_by_constraints(root, childrel, childRTE))
 		{
 			/*
-			 * This child need not be scanned, so we can omit it from the
-			 * appendrel.
+			 * 无需扫描此子关系，因此我们可以将其从 appendrel 中省略。
 			 */
 			set_dummy_rel_pathlist(childrel);
 			continue;
 		}
 
 		/*
-		 * Constraint exclusion failed, so copy the parent's join quals and
-		 * targetlist to the child, with appropriate variable substitutions.
+		 * 约束排除失败，因此将父关系的连接过滤条件和目标列表复制到子关系，并进行适当的
+		 * 变量替换。
 		 *
-		 * We skip join quals that came from above outer joins that can null
-		 * this rel, since they would be of no value while generating paths
-		 * for the child.  This saves some effort while processing the child
-		 * rel, and it also avoids an implementation restriction in
-		 * adjust_appendrel_attrs (it can't apply nullingrels to a non-Var).
+		 * 我们跳过来自能够将该关系置空的更高层外连接的连接过滤条件，因为它们在为子关系
+		 * 生成路径时没有价值。这在处理子关系时节省了一些工作，同时也避免了
+		 * adjust_appendrel_attrs 中的一个实现限制（它无法对非 Var 应用 nullingrels）。
 		 */
 		childrinfos = NIL;
 		foreach(lc, rel->joininfo)
@@ -1141,14 +1067,13 @@ set_append_rel_size(PlannerInfo *root, RelOptInfo *rel,
 		childrel->joininfo = childrinfos;
 
 		/*
-		 * Now for the child's targetlist.
+		 * 接下来处理子关系的目标列表。
 		 *
-		 * NB: the resulting childrel->reltarget->exprs may contain arbitrary
-		 * expressions, which otherwise would not occur in a rel's targetlist.
-		 * Code that might be looking at an appendrel child must cope with
-		 * such.  (Normally, a rel's targetlist would only include Vars and
-		 * PlaceHolderVars.)  XXX we do not bother to update the cost or width
-		 * fields of childrel->reltarget; not clear if that would be useful.
+		 * 注意：生成的 childrel->reltarget->exprs 可能包含任意表达式，而在其他情况下
+		 * 关系的 targetlist 中不会出现这些表达式。可能查看 appendrel 子关系的代码必须
+		 * 能够处理这种情况。（通常，关系的 targetlist 只会包含 Var 和 PlaceHolderVar。）
+		 * XXX 我们没有特意更新 childrel->reltarget 的 cost 或 width 字段；不清楚这样
+		 * 做是否有用。
 		 */
 		childrel->reltarget->exprs = (List *)
 			adjust_appendrel_attrs(root,
@@ -1156,79 +1081,66 @@ set_append_rel_size(PlannerInfo *root, RelOptInfo *rel,
 								   1, &appinfo);
 
 		/*
-		 * We have to make child entries in the EquivalenceClass data
-		 * structures as well.  This is needed either if the parent
-		 * participates in some eclass joins (because we will want to consider
-		 * inner-indexscan joins on the individual children) or if the parent
-		 * has useful pathkeys (because we should try to build MergeAppend
-		 * paths that produce those sort orderings).
+		 * 我们还必须在 EquivalenceClass 数据结构中创建子条目。如果父关系参与了某些等价类
+		 * 连接（因为我们希望考虑对各子关系进行内侧索引扫描连接），或者父关系拥有有用的
+		 * 路径键（因为我们应该尝试构建产生这些排序顺序的 MergeAppend 路径），就需要这样做。
 		 */
 		if (rel->has_eclass_joins || has_useful_pathkeys(root, rel))
 			add_child_rel_equivalences(root, appinfo, rel, childrel);
 		childrel->has_eclass_joins = rel->has_eclass_joins;
 
 		/*
-		 * Note: we could compute appropriate attr_needed data for the child's
-		 * variables, by transforming the parent's attr_needed through the
-		 * translated_vars mapping.  However, currently there's no need
-		 * because attr_needed is only examined for base relations not
-		 * otherrels.  So we just leave the child's attr_needed empty.
+		 * 注意：我们可以通过 translated_vars 映射转换父关系的 attr_needed，来为子关系
+		 * 的变量计算适当的 attr_needed 数据。不过目前没有这个必要，因为 attr_needed 仅
+		 * 针对基关系而非 otherrel 进行检查。因此我们直接将子关系的 attr_needed 留空。
 		 */
 
 		/*
-		 * If we consider partitionwise joins with the parent rel, do the same
-		 * for partitioned child rels.
+		 * 如果对父关系考虑分区连接，则对分区的子关系也做同样处理。
 		 *
-		 * Note: here we abuse the consider_partitionwise_join flag by setting
-		 * it for child rels that are not themselves partitioned.  We do so to
-		 * tell try_partitionwise_join() that the child rel is sufficiently
-		 * valid to be used as a per-partition input, even if it later gets
-		 * proven to be dummy.  (It's not usable until we've set up the
-		 * reltarget and EC entries, which we just did.)
+		 * 注意：这里我们借用了 consider_partitionwise_join 标志，为本身并非分区表的
+		 * 子关系也设置了该标志。这样做是为了告诉 try_partitionwise_join() 该子关系已经
+		 * 足够有效，可以作为按分区输入使用，即使它后来被证明是哑关系。（在我们刚刚完成
+		 * reltarget 和 EC 条目的设置之前，它是不可用的。）
 		 */
 		if (rel->consider_partitionwise_join)
 			childrel->consider_partitionwise_join = true;
 
 		/*
-		 * If parallelism is allowable for this query in general, see whether
-		 * it's allowable for this childrel in particular.  But if we've
-		 * already decided the appendrel is not parallel-safe as a whole,
-		 * there's no point in considering parallelism for this child.  For
-		 * consistency, do this before calling set_rel_size() for the child.
+		 * 如果该查询总体上允许并行执行，则检查此子关系是否特别允许并行。但如果已经确定
+		 * 该 appendrel 整体不是并行安全的，就没有必要再为此子关系考虑并行。为保持一致，
+		 * 请在为子关系调用 set_rel_size() 之前执行此操作。
 		 */
 		if (root->glob->parallelModeOK && rel->consider_parallel)
 			set_rel_consider_parallel(root, childrel, childRTE);
 
 		/*
-		 * Compute the child's size.
+		 * 计算子关系的规模。
 		 */
 		set_rel_size(root, childrel, childRTindex, childRTE);
 
 		/*
-		 * It is possible that constraint exclusion detected a contradiction
-		 * within a child subquery, even though we didn't prove one above. If
-		 * so, we can skip this child.
+		 * 尽管我们上面没能证明存在矛盾，但约束排除仍可能在子查询内部检测到矛盾。如果是
+		 * 这样，我们可以跳过此子关系。
 		 */
 		if (IS_DUMMY_REL(childrel))
 			continue;
 
-		/* We have at least one live child. */
+		/* 我们至少有一个存活的子关系。 */
 		has_live_children = true;
 
 		/*
-		 * If any live child is not parallel-safe, treat the whole appendrel
-		 * as not parallel-safe.  In future we might be able to generate plans
-		 * in which some children are farmed out to workers while others are
-		 * not; but we don't have that today, so it's a waste to consider
-		 * partial paths anywhere in the appendrel unless it's all safe.
-		 * (Child rels visited before this one will be unmarked in
-		 * set_append_rel_pathlist().)
+		 * 如果任何存活子关系不是并行安全的，就将整个 appendrel 视为非并行安全。将来我们
+		 * 也许能够生成将部分子关系交给工作进程执行而其余子关系不交给工作进程的计划；但
+		 * 目前还没有这个能力，因此除非整个 appendrel 都安全，否则在其中任何地方考虑部分
+		 * 路径都是浪费。（在此之前访问过的子关系将在 set_append_rel_pathlist() 中取消
+		 * 标记。）
 		 */
 		if (!childrel->consider_parallel)
 			rel->consider_parallel = false;
 
 		/*
-		 * Accumulate size information from each live child.
+		 * 累加每个存活子关系的规模信息。
 		 */
 		Assert(childrel->rows > 0);
 
@@ -1237,12 +1149,10 @@ set_append_rel_size(PlannerInfo *root, RelOptInfo *rel,
 		parent_size += childrel->reltarget->width * childrel->rows;
 
 		/*
-		 * Accumulate per-column estimates too.  We need not do anything for
-		 * PlaceHolderVars in the parent list.  If child expression isn't a
-		 * Var, or we didn't record a width estimate for it, we have to fall
-		 * back on a datatype-based estimate.
+		 * 同时累加各列的估算值。对于父列表中的 PlaceHolderVar 无需做任何处理。如果子
+		 * 表达式不是 Var，或者我们没有为其记录宽度估算值，就必须回退到基于数据类型的估算。
 		 *
-		 * By construction, child's targetlist is 1-to-1 with parent's.
+		 * 按构造方式，子关系的目标列表与父关系是 1-to-1 对应的。
 		 */
 		forboth(parentvars, rel->reltarget->exprs,
 				childvars, childrel->reltarget->exprs)
@@ -1274,7 +1184,7 @@ set_append_rel_size(PlannerInfo *root, RelOptInfo *rel,
 	if (has_live_children)
 	{
 		/*
-		 * Save the finished size estimates.
+		 * 保存完成的规模估算。
 		 */
 		int			i;
 
@@ -1286,16 +1196,15 @@ set_append_rel_size(PlannerInfo *root, RelOptInfo *rel,
 			rel->attr_widths[i] = rint(parent_attrsizes[i] / parent_rows);
 
 		/*
-		 * Note that we leave rel->pages as zero; this is important to avoid
-		 * double-counting the appendrel tree in total_table_pages.
+		 * 注意我们将 rel->pages 留为零；这对于避免在 total_table_pages 中重复统计
+		 * appendrel 树非常重要。
 		 */
 	}
 	else
 	{
 		/*
-		 * All children were excluded by constraints, so mark the whole
-		 * appendrel dummy.  We must do this in this phase so that the rel's
-		 * dummy-ness is visible when we generate paths for other rels.
+		 * 所有子关系均已被约束排除，因此将整个 appendrel 标记为哑关系。我们必须在这个
+		 * 阶段完成此操作，以便在为其他关系生成路径时能看到该关系的哑关系状态。
 		 */
 		set_dummy_rel_pathlist(rel);
 	}
@@ -1305,7 +1214,7 @@ set_append_rel_size(PlannerInfo *root, RelOptInfo *rel,
 
 /*
  * set_append_rel_pathlist
- *	  Build access paths for an "append relation"
+ * 	  为 "append relation" 构建访问路径
  */
 static void
 set_append_rel_pathlist(PlannerInfo *root, RelOptInfo *rel,
@@ -1316,8 +1225,7 @@ set_append_rel_pathlist(PlannerInfo *root, RelOptInfo *rel,
 	ListCell   *l;
 
 	/*
-	 * Generate access paths for each member relation, and remember the
-	 * non-dummy children.
+	 * 为每个成员关系生成访问路径，并记住非哑子关系。
 	 */
 	foreach(l, root->append_rel_list)
 	{
@@ -1326,49 +1234,47 @@ set_append_rel_pathlist(PlannerInfo *root, RelOptInfo *rel,
 		RangeTblEntry *childRTE;
 		RelOptInfo *childrel;
 
-		/* append_rel_list contains all append rels; ignore others */
+		/* append_rel_list 包含全部 append 关系；忽略其他关系 */
 		if (appinfo->parent_relid != parentRTindex)
 			continue;
 
-		/* Re-locate the child RTE and RelOptInfo */
+		/* 重新定位子关系的 RTE 和 RelOptInfo */
 		childRTindex = appinfo->child_relid;
 		childRTE = root->simple_rte_array[childRTindex];
 		childrel = root->simple_rel_array[childRTindex];
 
 		/*
-		 * If set_append_rel_size() decided the parent appendrel was
-		 * parallel-unsafe at some point after visiting this child rel, we
-		 * need to propagate the unsafety marking down to the child, so that
-		 * we don't generate useless partial paths for it.
+		 * 如果 set_append_rel_size() 在访问该子关系之后的某个时刻决定父 appendrel 是
+		 * 并行不安全的，我们需要将该不安全标记向下传播给子关系，以免为它生成无用的部分
+		 * 路径。
 		 */
 		if (!rel->consider_parallel)
 			childrel->consider_parallel = false;
 
 		/*
-		 * Compute the child's access paths.
+		 * 计算子关系的访问路径。
 		 */
 		set_rel_pathlist(root, childrel, childRTindex, childRTE);
 
 		/*
-		 * If child is dummy, ignore it.
+		 * 如果子关系是哑关系，则忽略它。
 		 */
 		if (IS_DUMMY_REL(childrel))
 			continue;
 
 		/*
-		 * Child is live, so add it to the live_childrels list for use below.
+		 * 子关系存活，因此将其加入 live_childrels 列表以供下文使用。
 		 */
 		live_childrels = lappend(live_childrels, childrel);
 	}
 
-	/* Add paths to the append relation. */
+	/* 向 append 关系添加路径。 */
 	add_paths_to_append_rel(root, rel, live_childrels);
 }
 
 /*
  * set_grouped_rel_pathlist
- *	  If a grouped relation for the given 'rel' exists, build partial
- *	  aggregation paths for it.
+ * 	  如果给定的 "rel" 存在分组关系，则为其构建部分聚合路径。
  */
 static void
 set_grouped_rel_pathlist(PlannerInfo *root, RelOptInfo *rel)
@@ -1376,14 +1282,13 @@ set_grouped_rel_pathlist(PlannerInfo *root, RelOptInfo *rel)
 	RelOptInfo *grouped_rel;
 
 	/*
-	 * If there are no aggregate expressions or grouping expressions, eager
-	 * aggregation is not possible.
+	 * 如果没有聚合表达式或分组表达式，则无法进行急切聚合。
 	 */
 	if (root->agg_clause_list == NIL ||
 		root->group_expr_list == NIL)
 		return;
 
-	/* Add paths to the grouped base relation if one exists. */
+	/* 如果存在分组基关系，则向其添加路径。 */
 	grouped_rel = rel->grouped_rel;
 	if (grouped_rel)
 	{
@@ -1397,14 +1302,11 @@ set_grouped_rel_pathlist(PlannerInfo *root, RelOptInfo *rel)
 
 /*
  * add_paths_to_append_rel
- *		Generate paths for the given append relation given the set of non-dummy
- *		child rels.
+ * 		根据非哑子关系集合为给定的 append 关系生成路径。
  *
- * The function collects all parameterizations and orderings supported by the
- * non-dummy children. For every such parameterization or ordering, it creates
- * an append path collecting one path from each non-dummy child with given
- * parameterization or ordering. Similarly it collects partial paths from
- * non-dummy children to create partial append paths.
+ * 该函数收集非哑子关系支持的所有参数化和排序方式。对于每一种这样的参数化或
+ * 排序方式，它创建一条 append 路径，从每个非哑子关系中收集具有该参数化或排序
+ * 方式的一条路径。同样，它从非哑子关系中收集部分路径以创建部分 append 路径。
  */
 void
 add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
@@ -1423,13 +1325,12 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 	ListCell   *l;
 	double		partial_rows = -1;
 
-	/* If appropriate, consider parallel append */
+	/* 如果合适，考虑并行追加（Parallel Append） */
 	parallel_append_valid = enable_parallel_append && rel->consider_parallel;
 
 	/*
-	 * For every non-dummy child, remember the cheapest path.  Also, identify
-	 * all pathkeys (orderings) and parameterizations (required_outer sets)
-	 * available for the non-dummy member relations.
+	 * 对于每个非哑子关系，记住代价最低的路径。同时识别非哑成员关系可用的所有
+	 * 路径键（排序方式）和参数化（required_outer 集合）。
 	 */
 	foreach(l, live_childrels)
 	{
@@ -1438,12 +1339,10 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 		Path	   *cheapest_partial_path = NULL;
 
 		/*
-		 * If child has an unparameterized cheapest-total path, add that to
-		 * the unparameterized Append path we are constructing for the parent.
-		 * If not, there's no workable unparameterized path.
+		 * 如果子关系具有非参数化的总代价最低路径，则将其加入我们正在为父关系构造的
+		 * 非参数化 Append 路径中。否则，就没有可用的非参数化路径。
 		 *
-		 * With partitionwise aggregates, the child rel's pathlist may be
-		 * empty, so don't assume that a path exists here.
+		 * 使用分区聚合时，子关系的 pathlist 可能为空，因此不要假定这里一定存在路径。
 		 */
 		if (childrel->pathlist != NIL &&
 			childrel->cheapest_total_path->param_info == NULL)
@@ -1453,18 +1352,15 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 			unparameterized_valid = false;
 
 		/*
-		 * When the planner is considering cheap startup plans, we'll also
-		 * collect all the cheapest_startup_paths (if set) and build an
-		 * AppendPath containing those as subpaths.
+		 * 当规划器考虑低启动代价计划时，我们也会收集全部 cheapest_startup_path（如果
+		 * 已设置），并构建一个包含这些路径作为子路径的 AppendPath。
 		 */
 		if (rel->consider_startup && childrel->cheapest_startup_path != NULL)
 		{
 			Path	   *cheapest_path;
 
 			/*
-			 * With an indication of how many tuples the query should provide,
-			 * the optimizer tries to choose the path optimal for that
-			 * specific number of tuples.
+			 * 当有查询需要提供的元组数量提示时，规划器会尝试为该特定元组数量选择最优路径。
 			 */
 			if (root->tuple_fraction > 0.0)
 				cheapest_path =
@@ -1473,7 +1369,7 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 			else
 				cheapest_path = childrel->cheapest_startup_path;
 
-			/* cheapest_startup_path must not be a parameterized path. */
+			/* cheapest_startup_path 不得是参数化路径。 */
 			Assert(cheapest_path->param_info == NULL);
 			accumulate_append_subpath(cheapest_path,
 									  &startup.subpaths,
@@ -1484,7 +1380,7 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 			startup_valid = false;
 
 
-		/* Same idea, but for a partial plan. */
+		/* 同样的思路，但用于部分计划。 */
 		if (childrel->partial_pathlist != NIL)
 		{
 			cheapest_partial_path = linitial(childrel->partial_pathlist);
@@ -1496,8 +1392,7 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 			partial_only_valid = false;
 
 		/*
-		 * Same idea, but for a parallel append mixing partial and non-partial
-		 * paths.
+		 * 同样的思路，但用于混合部分路径和非部分路径的并行追加。
 		 */
 		if (parallel_append_valid)
 		{
@@ -1508,14 +1403,14 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 
 			if (cheapest_partial_path == NULL && nppath == NULL)
 			{
-				/* Neither a partial nor a parallel-safe path?  Forget it. */
+				/* 既不是部分路径也不是并行安全路径？放弃。 */
 				parallel_append_valid = false;
 			}
 			else if (nppath == NULL ||
 					 (cheapest_partial_path != NULL &&
 					  cheapest_partial_path->total_cost < nppath->total_cost))
 			{
-				/* Partial path is cheaper or the only option. */
+				/* 部分路径代价更低，或者是唯一选项。 */
 				Assert(cheapest_partial_path != NULL);
 				accumulate_append_subpath(cheapest_partial_path,
 										  &parallel_append.partial_subpaths,
@@ -1525,17 +1420,12 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 			else
 			{
 				/*
-				 * Either we've got only a non-partial path, or we think that
-				 * a single backend can execute the best non-partial path
-				 * faster than all the parallel backends working together can
-				 * execute the best partial path.
+				 * 要么我们只有一条非部分路径，要么我们认为单个后端执行最佳非部分路径的速度
+				 * 比所有并行后端协同执行最佳部分路径更快。
 				 *
-				 * It might make sense to be more aggressive here.  Even if
-				 * the best non-partial path is more expensive than the best
-				 * partial path, it could still be better to choose the
-				 * non-partial path if there are several such paths that can
-				 * be given to different workers.  For now, we don't try to
-				 * figure that out.
+				 * 这里也许可以更激进一些。即使最佳非部分路径比最佳部分路径代价更高，如果有
+				 * 多条这样的路径可以分配给不同的工作进程，选择非部分路径仍然可能更好。目前我们
+				 * 不尝试计算这一点。
 				 */
 				accumulate_append_subpath(nppath,
 										  &parallel_append.subpaths,
@@ -1545,10 +1435,8 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 		}
 
 		/*
-		 * Collect lists of all the available path orderings and
-		 * parameterizations for all the children.  We use these as a
-		 * heuristic to indicate which sort orderings and parameterizations we
-		 * should build Append and MergeAppend paths for.
+		 * 收集所有子关系全部可用的路径排序和参数化列表。我们将这些作为启发式信息，
+		 * 以指示应当为哪些排序顺序和参数化构建 Append 和 MergeAppend 路径。
 		 */
 		foreach(lcp, childrel->pathlist)
 		{
@@ -1556,13 +1444,13 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 			List	   *childkeys = childpath->pathkeys;
 			Relids		childouter = PATH_REQ_OUTER(childpath);
 
-			/* Unsorted paths don't contribute to pathkey list */
+			/* 无序路径对路径键列表没有贡献 */
 			if (childkeys != NIL)
 			{
 				ListCell   *lpk;
 				bool		found = false;
 
-				/* Have we already seen this ordering? */
+				/* 我们是否已经见过这种排序？ */
 				foreach(lpk, all_child_pathkeys)
 				{
 					List	   *existing_pathkeys = (List *) lfirst(lpk);
@@ -1576,19 +1464,19 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 				}
 				if (!found)
 				{
-					/* No, so add it to all_child_pathkeys */
+					/* 没有，因此将其添加到 all_child_pathkeys */
 					all_child_pathkeys = lappend(all_child_pathkeys,
 												 childkeys);
 				}
 			}
 
-			/* Unparameterized paths don't contribute to param-set list */
+			/* 非参数化路径对参数集合列表没有贡献 */
 			if (childouter)
 			{
 				ListCell   *lco;
 				bool		found = false;
 
-				/* Have we already seen this param set? */
+				/* 我们是否已经见过这个参数集合？ */
 				foreach(lco, all_child_outers)
 				{
 					Relids		existing_outers = (Relids) lfirst(lco);
@@ -1601,7 +1489,7 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 				}
 				if (!found)
 				{
-					/* No, so add it to all_child_outers */
+					/* 没有，因此将其添加到 all_child_outers */
 					all_child_outers = lappend(all_child_outers,
 											   childouter);
 				}
@@ -1610,23 +1498,21 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 	}
 
 	/*
-	 * If we found unparameterized paths for all children, build an unordered,
-	 * unparameterized Append path for the rel.  (Note: this is correct even
-	 * if we have zero or one live subpath due to constraint exclusion.)
+	 * 如果为所有子关系都找到了非参数化路径，则为该关系构建一条无序、非参数化的
+	 * Append 路径。（注意：即使由于约束排除只有零条或一条存活子路径，这也是正确的。）
 	 */
 	if (unparameterized_valid)
 		add_path(rel, (Path *) create_append_path(root, rel, unparameterized,
 												  NIL, NULL, 0, false,
 												  -1));
 
-	/* build an AppendPath for the cheap startup paths, if valid */
+	/* 如果有效，为低启动代价路径构建一个 AppendPath */
 	if (startup_valid)
 		add_path(rel, (Path *) create_append_path(root, rel, startup,
 												  NIL, NULL, 0, false, -1));
 
 	/*
-	 * Consider an append of unordered, unparameterized partial paths.  Make
-	 * it parallel-aware if possible.
+	 * 考虑由无序、非参数化部分路径组成的 append。如果可能，使其支持并行感知。
 	 */
 	if (partial_only_valid && partial_only.partial_subpaths != NIL)
 	{
@@ -1634,7 +1520,7 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 		ListCell   *lc;
 		int			parallel_workers = 0;
 
-		/* Find the highest number of workers requested for any subpath. */
+		/* 找出任何子路径所请求的最高工作进程数。 */
 		foreach(lc, partial_only.partial_subpaths)
 		{
 			Path	   *path = lfirst(lc);
@@ -1644,13 +1530,10 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 		Assert(parallel_workers > 0);
 
 		/*
-		 * If the use of parallel append is permitted, always request at least
-		 * log2(# of children) workers.  We assume it can be useful to have
-		 * extra workers in this case because they will be spread out across
-		 * the children.  The precise formula is just a guess, but we don't
-		 * want to end up with a radically different answer for a table with N
-		 * partitions vs. an unpartitioned table with the same data, so the
-		 * use of some kind of log-scaling here seems to make some sense.
+		 * 如果允许使用并行追加，始终至少请求 log2(子关系数) 个工作进程。我们假定在
+		 * 这种情况下拥有额外工作进程可能有用，因为它们将被分散到各个子关系上。精确公式
+		 * 只是一个猜测，但我们不希望对于有 N 个分区的表与具有相同数据的非分区表得出
+		 * 截然不同的答案，因此这里使用某种对数缩放似乎有一定道理。
 		 */
 		if (enable_parallel_append)
 		{
@@ -1661,27 +1544,25 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 		}
 		Assert(parallel_workers > 0);
 
-		/* Generate a partial append path. */
+		/* 生成一条部分 append 路径。 */
 		appendpath = create_append_path(root, rel, partial_only,
 										NIL, NULL, parallel_workers,
 										enable_parallel_append,
 										-1);
 
 		/*
-		 * Make sure any subsequent partial paths use the same row count
-		 * estimate.
+		 * 确保后续的任何部分路径使用相同的行数估算值。
 		 */
 		partial_rows = appendpath->path.rows;
 
-		/* Add the path. */
+		/* 添加该路径。 */
 		add_partial_path(rel, (Path *) appendpath);
 	}
 
 	/*
-	 * Consider a parallel-aware append using a mix of partial and non-partial
-	 * paths.  (This only makes sense if there's at least one child which has
-	 * a non-partial path that is substantially cheaper than any partial path;
-	 * otherwise, we should use the append path added in the previous step.)
+	 * 考虑使用部分路径和非部分路径混合的并行感知追加。（这仅在至少有一个子关系拥有
+	 * 比任何部分路径代价显著更低的非部分路径时才有意义；否则，应当使用上一步添加的
+	 * append 路径。）
 	 */
 	if (parallel_append_valid && parallel_append.subpaths != NIL)
 	{
@@ -1690,8 +1571,7 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 		int			parallel_workers = 0;
 
 		/*
-		 * Find the highest number of workers requested for any partial
-		 * subpath.
+		 * 找出任何部分子路径所请求的最高工作进程数。
 		 */
 		foreach(lc, parallel_append.partial_subpaths)
 		{
@@ -1701,9 +1581,8 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 		}
 
 		/*
-		 * Same formula here as above.  It's even more important in this
-		 * instance because the non-partial paths won't contribute anything to
-		 * the planned number of parallel workers.
+		 * 这里采用与上文相同的公式。在这种情况下这一点更加重要，因为非部分路径对
+		 * 计划的并行工作进程数没有任何贡献。
 		 */
 		parallel_workers = Max(parallel_workers,
 							   pg_leftmost_one_pos32(list_length(live_childrels)) + 1);
@@ -1718,25 +1597,21 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 	}
 
 	/*
-	 * Also build unparameterized ordered append paths based on the collected
-	 * list of child pathkeys.
+	 * 同时根据收集到的子路径键列表构建非参数化的有序 append 路径。
 	 */
 	if (unparameterized_valid)
 		generate_orderedappend_paths(root, rel, live_childrels,
 									 all_child_pathkeys);
 
 	/*
-	 * Build Append paths for each parameterization seen among the child rels.
-	 * (This may look pretty expensive, but in most cases of practical
-	 * interest, the child rels will expose mostly the same parameterizations,
-	 * so that not that many cases actually get considered here.)
+	 * 为在子关系中见到的每种参数化构建 Append 路径。（这看起来可能相当昂贵，但在
+	 * 大多数实际感兴趣的情形中，各子关系暴露的参数化大多相同，因此这里实际需要考虑
+	 * 的情况并不多。）
 	 *
-	 * The Append node itself cannot enforce quals, so all qual checking must
-	 * be done in the child paths.  This means that to have a parameterized
-	 * Append path, we must have the exact same parameterization for each
-	 * child path; otherwise some children might be failing to check the
-	 * moved-down quals.  To make them match up, we can try to increase the
-	 * parameterization of lesser-parameterized paths.
+	 * Append 节点本身不能强制过滤条件，因此所有过滤条件检查都必须在子路径中完成。
+	 * 这意味着要拥有一条参数化 Append 路径，每个子路径必须具有完全相同的参数化；
+	 * 否则某些子关系可能无法检查下移的过滤条件。为了使它们匹配，我们可以尝试增加
+	 * 参数化程度较低的路径的参数化。
 	 */
 	foreach(l, all_child_outers)
 	{
@@ -1745,7 +1620,7 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 		AppendPathInput parameterized = {0};
 		bool		parameterized_valid = true;
 
-		/* Select the child paths for an Append with this parameterization */
+		/* 为此参数化的 Append 选择子路径 */
 		foreach(lcr, live_childrels)
 		{
 			RelOptInfo *childrel = (RelOptInfo *) lfirst(lcr);
@@ -1753,7 +1628,7 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 
 			if (childrel->pathlist == NIL)
 			{
-				/* failed to make a suitable path for this child */
+				/* 无法为此子关系生成合适的路径 */
 				parameterized_valid = false;
 				break;
 			}
@@ -1763,7 +1638,7 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 															required_outer);
 			if (subpath == NULL)
 			{
-				/* failed to make a suitable path for this child */
+				/* 无法为此子关系生成合适的路径 */
 				parameterized_valid = false;
 				break;
 			}
@@ -1779,24 +1654,22 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 	}
 
 	/*
-	 * When there is only a single child relation, the Append path can inherit
-	 * any ordering available for the child rel's path, so that it's useful to
-	 * consider ordered partial paths.  Above we only considered the cheapest
-	 * partial path for each child, but let's also make paths using any
-	 * partial paths that have pathkeys.
+	 * 当只有一个子关系时，Append 路径可以继承该子关系路径可用的任何排序，因此考虑
+	 * 有序部分路径是有用的。上文我们只为每个子关系考虑了代价最低的部分路径，但我们
+	 * 也应当使用任何带有路径键的部分路径来构建路径。
 	 */
 	if (list_length(live_childrels) == 1)
 	{
 		RelOptInfo *childrel = (RelOptInfo *) linitial(live_childrels);
 
-		/* skip the cheapest partial path, since we already used that above */
+		/* 跳过代价最低的部分路径，因为上文已经使用过它 */
 		for_each_from(l, childrel->partial_pathlist, 1)
 		{
 			Path	   *path = (Path *) lfirst(l);
 			AppendPath *appendpath;
 			AppendPathInput append = {0};
 
-			/* skip paths with no pathkeys. */
+			/* 跳过没有路径键的路径。 */
 			if (path->pathkeys == NIL)
 				continue;
 
@@ -1811,32 +1684,25 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 
 /*
  * generate_orderedappend_paths
- *		Generate ordered append paths for an append relation
+ * 		为 append 关系生成有序 append 路径
  *
- * Usually we generate MergeAppend paths here, but there are some special
- * cases where we can generate simple Append paths, because the subpaths
- * can provide tuples in the required order already.
+ * 通常我们在这里生成 MergeAppend 路径，但在某些特殊情况下可以生成简单的
+ * Append 路径，因为子路径已经能够按所需顺序提供元组。
  *
- * We generate a path for each ordering (pathkey list) appearing in
- * all_child_pathkeys.
+ * 我们为 all_child_pathkeys 中出现的每种排序（路径键列表）生成一条路径。
  *
- * We consider the cheapest-startup and cheapest-total cases, and also the
- * cheapest-fractional case when not all tuples need to be retrieved.  For each
- * interesting ordering, we collect all the cheapest startup subpaths, all the
- * cheapest total paths, and, if applicable, all the cheapest fractional paths,
- * and build a suitable path for each case.
+ * 我们考虑启动代价最低和总代价最低的情况，在不需要获取全部元组时还会考虑按比例
+ * （fractional）代价最低的情况。对于每种感兴趣的排序，我们收集所有启动代价最低
+ * 的子路径、所有总代价最低的子路径，以及（若适用）所有按比例代价最低的子路径，
+ * 并为每种情况构建合适的路径。
  *
- * We don't currently generate any parameterized ordered paths here.  While
- * it would not take much more code here to do so, it's very unclear that it
- * is worth the planning cycles to investigate such paths: there's little
- * use for an ordered path on the inside of a nestloop.  In fact, it's likely
- * that the current coding of add_path would reject such paths out of hand,
- * because add_path gives no credit for sort ordering of parameterized paths,
- * and a parameterized MergeAppend is going to be more expensive than the
- * corresponding parameterized Append path.  If we ever try harder to support
- * parameterized mergejoin plans, it might be worth adding support for
- * parameterized paths here to feed such joins.  (See notes in
- * optimizer/README for why that might not ever happen, though.)
+ * 目前我们不在这里生成任何参数化的有序路径。虽然在这里多写一点代码就能做到，但
+ * 非常不清楚是否值得花费规划周期去研究这类路径：嵌套循环内侧很少会用到有序路径。
+ * 事实上，当前 add_path 的编码很可能直接拒绝这类路径，因为 add_path 不对参数化
+ * 路径的排序给予加分，而参数化 MergeAppend 会比对应的参数化 Append 路径代价更高。
+ * 如果我们以后更努力地支持参数化归并连接计划，也许值得在这里添加对这类路径的支持，
+ * 以便为这种连接提供输入。（不过请参见 optimizer/README 中关于为何这可能永远不会
+ * 发生的说明。）
  */
 static void
 generate_orderedappend_paths(PlannerInfo *root, RelOptInfo *rel,
@@ -1850,12 +1716,9 @@ generate_orderedappend_paths(PlannerInfo *root, RelOptInfo *rel,
 	bool		partition_pathkeys_desc_partial = true;
 
 	/*
-	 * Some partitioned table setups may allow us to use an Append node
-	 * instead of a MergeAppend.  This is possible in cases such as RANGE
-	 * partitioned tables where it's guaranteed that an earlier partition must
-	 * contain rows which come earlier in the sort order.  To detect whether
-	 * this is relevant, build pathkey descriptions of the partition ordering,
-	 * for both forward and reverse scans.
+	 * 某些分区表配置可能允许我们使用 Append 节点代替 MergeAppend。这在 RANGE 分区表
+	 * 等情形中是可能的，因为可以保证较早的分区一定包含排序顺序更靠前的行。为了检测
+	 * 这是否相关，请同时针对正向和反向扫描构建分区排序的路径键描述。
 	 */
 	if (rel->part_scheme != NULL && IS_SIMPLE_REL(rel) &&
 		partitions_are_ordered(rel->boundinfo, rel->live_parts))
@@ -1869,17 +1732,14 @@ generate_orderedappend_paths(PlannerInfo *root, RelOptInfo *rel,
 														   &partition_pathkeys_desc_partial);
 
 		/*
-		 * You might think we should truncate_useless_pathkeys here, but
-		 * allowing partition keys which are a subset of the query's pathkeys
-		 * can often be useful.  For example, consider a table partitioned by
-		 * RANGE (a, b), and a query with ORDER BY a, b, c.  If we have child
-		 * paths that can produce the a, b, c ordering (perhaps via indexes on
-		 * (a, b, c)) then it works to consider the appendrel output as
-		 * ordered by a, b, c.
+		 * 你可能会认为我们应当在这里调用 truncate_useless_pathkeys，但允许作为查询路径键
+		 * 子集的分区键往往很有用。例如，考虑按 RANGE (a, b) 分区的表以及带有 ORDER BY a, b, c
+		 * 的查询。如果我们有能产生 a, b, c 排序的子路径（也许通过 (a, b, c) 上的索引），
+		 * 那么将 appendrel 的输出视为按 a, b, c 有序是可行的。
 		 */
 	}
 
-	/* Now consider each interesting sort ordering */
+	/* 现在考虑每种感兴趣的排序顺序 */
 	foreach(lcp, all_child_pathkeys)
 	{
 		List	   *pathkeys = (List *) lfirst(lcp);
@@ -1895,13 +1755,10 @@ generate_orderedappend_paths(PlannerInfo *root, RelOptInfo *rel,
 		int			direction;
 
 		/*
-		 * Determine if this sort ordering matches any partition pathkeys we
-		 * have, for both ascending and descending partition order.  If the
-		 * partition pathkeys happen to be contained in pathkeys then it still
-		 * works, as described above, providing that the partition pathkeys
-		 * are complete and not just a prefix of the partition keys.  (In such
-		 * cases we'll be relying on the child paths to have sorted the
-		 * lower-order columns of the required pathkeys.)
+		 * 确定该排序顺序是否匹配我们拥有的任何分区路径键（包括升序和降序分区顺序）。
+		 * 如上所述，如果分区路径键恰好包含在 pathkeys 中，它仍然有效，前提是分区路径键
+		 * 是完整的，而不仅仅是分区键的前缀。（在这种情况下，我们将依赖子路径对所需路径键
+		 * 中较低顺序的列进行排序。）
 		 */
 		match_partition_order =
 			pathkeys_contained_in(pathkeys, partition_pathkeys) ||
@@ -1914,34 +1771,31 @@ generate_orderedappend_paths(PlannerInfo *root, RelOptInfo *rel,
 			  pathkeys_contained_in(partition_pathkeys_desc, pathkeys)));
 
 		/*
-		 * When the required pathkeys match the reverse of the partition
-		 * order, we must build the list of paths in reverse starting with the
-		 * last matching partition first.  We can get away without making any
-		 * special cases for this in the loop below by just looping backward
-		 * over the child relations in this case.
+		 * 当所需路径键匹配分区顺序的逆序时，我们必须从最后一个匹配的分区开始反向构建
+		 * 路径列表。在这种情况下，只要在下面的循环中反向遍历子关系，就无需为此增加任何
+		 * 特殊分支。
 		 */
 		if (match_partition_order_desc)
 		{
-			/* loop backward */
+			/* 反向循环 */
 			first_index = list_length(live_childrels) - 1;
 			end_index = -1;
 			direction = -1;
 
 			/*
-			 * Set this to true to save us having to check for
-			 * match_partition_order_desc in the loop below.
+			 * 将其设为 true，以免我们在下面的循环中再去检查 match_partition_order_desc。
 			 */
 			match_partition_order = true;
 		}
 		else
 		{
-			/* for all other case, loop forward */
+			/* 对于所有其他情况，正向循环 */
 			first_index = 0;
 			end_index = list_length(live_childrels);
 			direction = 1;
 		}
 
-		/* Select the child paths for this ordering... */
+		/* 为此排序选择子路径…… */
 		for (int i = first_index; i != end_index; i += direction)
 		{
 			RelOptInfo *childrel = list_nth_node(RelOptInfo, live_childrels, i);
@@ -1949,7 +1803,7 @@ generate_orderedappend_paths(PlannerInfo *root, RelOptInfo *rel,
 					   *cheapest_total,
 					   *cheapest_fractional = NULL;
 
-			/* Locate the right paths, if they are available. */
+			/* 如果可用，定位合适的路径。 */
 			cheapest_startup =
 				get_cheapest_path_for_pathkeys(childrel->pathlist,
 											   pathkeys,
@@ -1964,42 +1818,35 @@ generate_orderedappend_paths(PlannerInfo *root, RelOptInfo *rel,
 											   false);
 
 			/*
-			 * If we can't find any paths with the right order just use the
-			 * cheapest-total path; we'll have to sort it later.
+			 * 如果找不到具有正确顺序的路径，就直接使用总代价最低的路径；我们稍后不得不对它排序。
 			 */
 			if (cheapest_startup == NULL || cheapest_total == NULL)
 			{
 				cheapest_startup = cheapest_total =
 					childrel->cheapest_total_path;
-				/* Assert we do have an unparameterized path for this child */
+				/* 断言我们确实拥有此子关系的非参数化路径 */
 				Assert(cheapest_total->param_info == NULL);
 			}
 
 			/*
-			 * When building a fractional path, determine a cheapest
-			 * fractional path for each child relation too. Looking at startup
-			 * and total costs is not enough, because the cheapest fractional
-			 * path may be dominated by two separate paths (one for startup,
-			 * one for total).
+			 * 构建按比例（fractional）路径时，也要为每个子关系确定按比例代价最低的路径。
+			 * 仅查看启动代价和总代价是不够的，因为按比例代价最低的路径可能被两条不同的路径
+			 * （一条启动代价最低，一条总代价最低）所支配。
 			 *
-			 * When needed (building fractional path), determine the cheapest
-			 * fractional path too.
+			 * 在需要时（构建按比例路径），也确定按比例代价最低的路径。
 			 */
 			if (root->tuple_fraction > 0)
 			{
 				double		path_fraction = root->tuple_fraction;
 
 				/*
-				 * We should not have a dummy child relation here.  However,
-				 * we cannot use childrel->rows to compute the tuple fraction,
-				 * as childrel can be an upper relation with an unset row
-				 * estimate.  Instead, we use the row estimate from the
-				 * cheapest_total path, which should already have been forced
-				 * to a sane value.
+				 * 这里不应该有哑子关系。不过，我们无法使用 childrel->rows 来计算元组比例，因为
+				 * childrel 可能是一个行数估算未设置的上层关系。相反，我们使用 cheapest_total
+				 * 路径中的行数估算值，该值应该已经被强制为合理值。
 				 */
 				Assert(cheapest_total->rows > 0);
 
-				/* Convert absolute limit to a path fraction */
+				/* 将绝对限制转换为路径比例 */
 				if (path_fraction >= 1.0)
 					path_fraction /= cheapest_total->rows;
 
@@ -2010,16 +1857,13 @@ generate_orderedappend_paths(PlannerInfo *root, RelOptInfo *rel,
 															  path_fraction);
 
 				/*
-				 * If we found no path with matching pathkeys, use the
-				 * cheapest total path instead.
+				 * 如果找不到路径键匹配的路径，就改用总代价最低的路径。
 				 *
-				 * XXX We might consider partially sorted paths too (with an
-				 * incremental sort on top). But we'd have to build all the
-				 * incremental paths, do the costing etc.
+				 * XXX 我们也可以考虑部分排序的路径（顶部加一个增量排序）。但那样我们就得构建
+				 * 所有增量路径、计算代价等。
 				 *
-				 * Also, notice whether we actually have different paths for
-				 * the "fractional" and "total" cases.  This helps avoid
-				 * generating two identical ordered append paths.
+				 * 另外，注意 "fractional" 和 "total" 两种情况下的路径是否实际上不同。这有助于
+				 * 避免生成两条完全相同的有序 append 路径。
 				 */
 				if (cheapest_fractional == NULL)
 					cheapest_fractional = cheapest_total;
@@ -2028,25 +1872,21 @@ generate_orderedappend_paths(PlannerInfo *root, RelOptInfo *rel,
 			}
 
 			/*
-			 * Notice whether we actually have different paths for the
-			 * "cheapest" and "total" cases.  This helps avoid generating two
-			 * identical ordered append paths.
+			 * 注意 "cheapest" 和 "total" 两种情况下的路径是否实际上不同。这有助于避免生成
+			 * 两条完全相同的有序 append 路径。
 			 */
 			if (cheapest_startup != cheapest_total)
 				startup_neq_total = true;
 
 			/*
-			 * Collect the appropriate child paths.  The required logic varies
-			 * for the Append and MergeAppend cases.
+			 * 收集合适的子路径。Append 和 MergeAppend 两种情况所需的逻辑有所不同。
 			 */
 			if (match_partition_order)
 			{
 				/*
-				 * We're going to make a plain Append path.  We don't need
-				 * most of what accumulate_append_subpath would do, but we do
-				 * want to cut out child Appends or MergeAppends if they have
-				 * just a single subpath (and hence aren't doing anything
-				 * useful).
+				 * 我们将构建一条普通的 Append 路径。我们不需要 accumulate_append_subpath 所做的
+				 * 大部分工作，但确实希望去掉仅含单一子路径（因此没有做任何有用工作）的子 Append
+				 * 或 MergeAppend。
 				 */
 				cheapest_startup =
 					get_singleton_append_subpath(cheapest_startup,
@@ -2070,8 +1910,7 @@ generate_orderedappend_paths(PlannerInfo *root, RelOptInfo *rel,
 			else
 			{
 				/*
-				 * Otherwise, rely on accumulate_append_subpath to collect the
-				 * child paths for the MergeAppend.
+				 * 否则，依赖 accumulate_append_subpath 为 MergeAppend 收集子路径。
 				 */
 				accumulate_append_subpath(cheapest_startup,
 										  &startup.subpaths, NULL,
@@ -2087,10 +1926,10 @@ generate_orderedappend_paths(PlannerInfo *root, RelOptInfo *rel,
 			}
 		}
 
-		/* ... and build the Append or MergeAppend paths */
+		/* ……并构建 Append 或 MergeAppend 路径 */
 		if (match_partition_order)
 		{
-			/* We only need Append */
+			/* 我们只需要 Append */
 			add_path(rel, (Path *) create_append_path(root,
 													  rel,
 													  startup,
@@ -2121,7 +1960,7 @@ generate_orderedappend_paths(PlannerInfo *root, RelOptInfo *rel,
 		}
 		else
 		{
-			/* We need MergeAppend */
+			/* 我们需要 MergeAppend */
 			add_path(rel, (Path *) create_merge_append_path(root,
 															rel,
 															startup.subpaths,
@@ -2149,10 +1988,9 @@ generate_orderedappend_paths(PlannerInfo *root, RelOptInfo *rel,
 
 /*
  * get_cheapest_parameterized_child_path
- *		Get cheapest path for this relation that has exactly the requested
- *		parameterization.
+ * 		获取该关系上具有完全符合请求参数化的代价最低路径。
  *
- * Returns NULL if unable to create such a path.
+ * 如果无法创建这样的路径，则返回 NULL。
  */
 static Path *
 get_cheapest_parameterized_child_path(PlannerInfo *root, RelOptInfo *rel,
@@ -2162,9 +2000,8 @@ get_cheapest_parameterized_child_path(PlannerInfo *root, RelOptInfo *rel,
 	ListCell   *lc;
 
 	/*
-	 * Look up the cheapest existing path with no more than the needed
-	 * parameterization.  If it has exactly the needed parameterization, we're
-	 * done.
+	 * 查找所需参数化不超过请求范围的代价最低现有路径。如果它恰好具有所需的参数化，
+	 * 我们就完成了。
 	 */
 	cheapest = get_cheapest_path_for_pathkeys(rel->pathlist,
 											  NIL,
@@ -2176,36 +2013,33 @@ get_cheapest_parameterized_child_path(PlannerInfo *root, RelOptInfo *rel,
 		return cheapest;
 
 	/*
-	 * Otherwise, we can "reparameterize" an existing path to match the given
-	 * parameterization, which effectively means pushing down additional
-	 * joinquals to be checked within the path's scan.  However, some existing
-	 * paths might check the available joinquals already while others don't;
-	 * therefore, it's not clear which existing path will be cheapest after
-	 * reparameterization.  We have to go through them all and find out.
+	 * 否则，我们可以将现有路径 "reparameterize" 以匹配给定参数化，这实际上意味着下推
+	 * 额外的连接过滤条件以在路径扫描期间检查。然而，某些现有路径可能已经检查了可用的
+	 * 连接过滤条件，而其他路径可能没有；因此，不清楚哪条现有路径在重新参数化后代价
+	 * 最低。我们必须遍历它们全部来找出来。
 	 */
 	cheapest = NULL;
 	foreach(lc, rel->pathlist)
 	{
 		Path	   *path = (Path *) lfirst(lc);
 
-		/* Can't use it if it needs more than requested parameterization */
+		/* 如果它需要的参数化超出请求范围，则无法使用 */
 		if (!bms_is_subset(PATH_REQ_OUTER(path), required_outer))
 			continue;
 
 		/*
-		 * Reparameterization can only increase the path's cost, so if it's
-		 * already more expensive than the current cheapest, forget it.
+		 * 重新参数化只会增加路径的代价，因此如果它已经比当前代价最低的路径更贵，就放弃它。
 		 */
 		if (cheapest != NULL &&
 			compare_path_costs(cheapest, path, TOTAL_COST) <= 0)
 			continue;
 
-		/* Reparameterize if needed, then recheck cost */
+		/* 如有需要则重新参数化，然后重新检查代价 */
 		if (!bms_equal(PATH_REQ_OUTER(path), required_outer))
 		{
 			path = reparameterize_path(root, path, required_outer, 1.0);
 			if (path == NULL)
-				continue;		/* failed to reparameterize this one */
+				continue;		/* 无法重新参数化此路径 */
 			Assert(bms_equal(PATH_REQ_OUTER(path), required_outer));
 
 			if (cheapest != NULL &&
@@ -2213,34 +2047,30 @@ get_cheapest_parameterized_child_path(PlannerInfo *root, RelOptInfo *rel,
 				continue;
 		}
 
-		/* We have a new best path */
+		/* 我们找到了一条新的最优路径 */
 		cheapest = path;
 	}
 
-	/* Return the best path, or NULL if we found no suitable candidate */
+	/* 返回最优路径，如果未找到合适的候选路径则返回 NULL */
 	return cheapest;
 }
 
 /*
  * accumulate_append_subpath
- *		Add a subpath to the list being built for an Append or MergeAppend.
+ * 		将子路径添加到正在为 Append 或 MergeAppend 构建的列表中。
  *
- * It's possible that the child is itself an Append or MergeAppend path, in
- * which case we can "cut out the middleman" and just add its child paths to
- * our own list.  (We don't try to do this earlier because we need to apply
- * both levels of transformation to the quals.)
+ * 子路径本身可能是 Append 或 MergeAppend 路径，在这种情况下我们可以 "去掉中间层"，
+ * 直接将其子路径添加到我们自己的列表中。（我们不尝试更早执行此操作，因为我们需要
+ * 对过滤条件应用两个层级的转换。）
  *
- * Note that if we omit a child MergeAppend in this way, we are effectively
- * omitting a sort step, which seems fine: if the parent is to be an Append,
- * its result would be unsorted anyway, while if the parent is to be a
- * MergeAppend, there's no point in a separate sort on a child.
+ * 注意如果以这种方式省略子 MergeAppend，我们实际上省略了一个排序步骤，这看起来
+ * 没问题：如果父节点是 Append，其结果本来就是无序的；而如果父节点是 MergeAppend，
+ * 在子关系上单独排序就没有意义。
  *
- * Normally, either path is a partial path and subpaths is a list of partial
- * paths, or else path is a non-partial plan and subpaths is a list of those.
- * However, if path is a parallel-aware Append, then we add its partial path
- * children to subpaths and the rest to special_subpaths.  If the latter is
- * NULL, we don't flatten the path at all (unless it contains only partial
- * paths).
+ * 通常，要么 path 是部分路径且 subpaths 是部分路径列表，要么 path 是非部分计划
+ * 且 subpaths 是非部分计划列表。不过，如果 path 是并行感知的 Append，则将其部分
+ * 路径子项添加到 subpaths，其余子项添加到 special_subpaths。如果后者为 NULL，
+ * 则我们根本不展平该路径（除非它仅包含部分路径）。
  */
 static void
 accumulate_append_subpath(Path *path, List **subpaths, List **special_subpaths,
@@ -2264,7 +2094,7 @@ accumulate_append_subpath(Path *path, List **subpaths, List **special_subpaths,
 		{
 			List	   *new_special_subpaths;
 
-			/* Split Parallel Append into partial and non-partial subpaths */
+			/* 将 Parallel Append 拆分为部分子路径和非部分子路径 */
 			*subpaths = list_concat(*subpaths,
 									list_copy_tail(apath->subpaths,
 												   apath->first_partial_path));
@@ -2298,15 +2128,13 @@ accumulate_append_subpath(Path *path, List **subpaths, List **special_subpaths,
 
 /*
  * get_singleton_append_subpath
- *		Returns the single subpath of an Append/MergeAppend, or just
- *		return 'path' if it's not a single sub-path Append/MergeAppend.
+ * 		返回 Append/MergeAppend 的单一子路径；如果它不是单子路径的
+ * 		Append/MergeAppend，则直接返回 "path"。
  *
- * As a side effect, whenever we return a single subpath rather than the
- * original path, add the relid sets for the original path to
- * child_append_relid_sets, so that those relids don't entirely disappear
- * from the final plan.
+ * 作为副作用，每当我们返回单一子路径而非原始路径时，都将原始路径的 relid 集合
+ * 添加到 child_append_relid_sets，以便这些 relid 不会从最终计划中完全消失。
  *
- * Note: 'path' must not be a parallel-aware path.
+ * 注意："path" 不得是并行感知路径。
  */
 static Path *
 get_singleton_append_subpath(Path *path, List **child_append_relid_sets)
@@ -2347,64 +2175,57 @@ get_singleton_append_subpath(Path *path, List **child_append_relid_sets)
 
 /*
  * set_dummy_rel_pathlist
- *	  Build a dummy path for a relation that's been excluded by constraints
+ * 	  为已被约束排除的关系构建哑路径
  *
- * Rather than inventing a special "dummy" path type, we represent this as an
- * AppendPath with no members (see also IS_DUMMY_APPEND/IS_DUMMY_REL macros).
+ * 我们没有发明特殊的 "dummy" 路径类型，而是将其表示为没有成员的 AppendPath
+ * （另见 IS_DUMMY_APPEND/IS_DUMMY_REL 宏）。
  *
- * (See also mark_dummy_rel, which does basically the same thing, but is
- * typically used to change a rel into dummy state after we already made
- * paths for it.)
+ * （另见 mark_dummy_rel，它做的基本上是同一件事，但通常用于在我们已经为关系生成
+ * 路径之后将其改为哑状态。）
  */
 static void
 set_dummy_rel_pathlist(RelOptInfo *rel)
 {
 	AppendPathInput in = {0};
 
-	/* Set dummy size estimates --- we leave attr_widths[] as zeroes */
+	/* 设置哑规模估算 —— 我们将 attr_widths[] 保留为零 */
 	rel->rows = 0;
 	rel->reltarget->width = 0;
 
-	/* Discard any pre-existing paths; no further need for them */
+	/* 丢弃任何预先存在的路径；不再需要它们 */
 	rel->pathlist = NIL;
 	rel->partial_pathlist = NIL;
 
-	/* Set up the dummy path */
+	/* 设置哑路径 */
 	add_path(rel, (Path *) create_append_path(NULL, rel, in,
 											  NIL, rel->lateral_relids,
 											  0, false, -1));
 
 	/*
-	 * We set the cheapest-path fields immediately, just in case they were
-	 * pointing at some discarded path.  This is redundant in current usage
-	 * because set_rel_pathlist will do it later, but it's cheap so we keep it
-	 * for safety and consistency with mark_dummy_rel.
+	 * 我们立即设置代价最低路径字段，以防它们还指向某条已被丢弃的路径。这在当前用法中
+	 * 是冗余的，因为 set_rel_pathlist 稍后会执行它，但代价很低，因此我们保留它以确保
+	 * 安全并与 mark_dummy_rel 保持一致。
 	 */
 	set_cheapest(rel);
 }
 
 /*
  * find_window_run_conditions
- *		Determine if 'wfunc' is really a WindowFunc and call its prosupport
- *		function to determine the function's monotonic properties.  We then
- *		see if 'opexpr' can be used to short-circuit execution.
+ * 		确定 "wfunc" 是否确实为 WindowFunc，并调用其 prosupport 函数以确定
+ * 		该函数的单调属性。然后查看 "opexpr" 是否可用于短路执行。
  *
- * For example row_number() over (order by ...) always produces a value one
- * higher than the previous.  If someone has a window function in a subquery
- * and has a WHERE clause in the outer query to filter rows <= 10, then we may
- * as well stop processing the windowagg once the row number reaches 11.  Here
- * we check if 'opexpr' might help us to stop doing needless extra processing
- * in WindowAgg nodes.
+ * 例如 row_number() over (order by ...) 总是产生比前一个大 1 的值。如果某人在
+ * 子查询中使用了窗口函数，并在外层查询中用 WHERE 子句过滤行号 <= 10，那么一旦
+ * 行号达到 11，我们不妨停止处理 windowagg。在这里我们检查 "opexpr" 是否可能帮助
+ * 我们停止在 WindowAgg 节点中做无谓的额外处理。
  *
- * '*keep_original' is set to true if the caller should also use 'opexpr' for
- * its original purpose.  This is set to false if the caller can assume that
- * the run condition will handle all of the required filtering.
+ * 如果调用者也应将 "opexpr" 用于其原始用途，则 "*keep_original" 设为 true。如果
+ * 调用者可以假定运行条件将处理全部所需的过滤，则设为 false。
  *
- * Returns true if 'opexpr' was found to be useful and was added to the
- * WindowFunc's runCondition.  We also set *keep_original accordingly and add
- * 'attno' to *run_cond_attrs offset by FirstLowInvalidHeapAttributeNumber.
- * If the 'opexpr' cannot be used then we set *keep_original to true and
- * return false.
+ * 如果发现 "opexpr" 有用并已将其添加到 WindowFunc 的 runCondition，则返回 true。
+ * 我们也会相应设置 *keep_original，并将 "attno"（偏移 FirstLowInvalidHeapAttributeNumber）
+ * 添加到 *run_cond_attrs。如果无法使用 "opexpr"，则将 *keep_original 设为 true
+ * 并返回 false。
  */
 static bool
 find_window_run_conditions(Query *subquery, AttrNumber attno,
@@ -2426,34 +2247,33 @@ find_window_run_conditions(Query *subquery, AttrNumber attno,
 	while (IsA(wfunc, RelabelType))
 		wfunc = (WindowFunc *) ((RelabelType *) wfunc)->arg;
 
-	/* we can only work with window functions */
+	/* 我们只能处理窗口函数 */
 	if (!IsA(wfunc, WindowFunc))
 		return false;
 
-	/* can't use it if there are subplans in the WindowFunc */
+	/* 如果 WindowFunc 中包含子计划，则无法使用 */
 	if (contain_subplans((Node *) wfunc))
 		return false;
 
 	prosupport = get_func_support(wfunc->winfnoid);
 
-	/* Check if there's a support function for 'wfunc' */
+	/* 检查 "wfunc" 是否有支持函数 */
 	if (!OidIsValid(prosupport))
 		return false;
 
-	/* get the Expr from the other side of the OpExpr */
+	/* 获取 OpExpr 另一侧的 Expr */
 	if (wfunc_left)
 		otherexpr = lsecond(opexpr->args);
 	else
 		otherexpr = linitial(opexpr->args);
 
 	/*
-	 * The value being compared must not change during the evaluation of the
-	 * window partition.
+	 * 被比较的值在窗口分区的求值过程中不得变化。
 	 */
 	if (!is_pseudo_constant_clause((Node *) otherexpr))
 		return false;
 
-	/* find the window clause belonging to the window function */
+	/* 查找属于该窗口函数的窗口子句 */
 	wclause = (WindowClause *) list_nth(subquery->windowClause,
 										wfunc->winref - 1);
 
@@ -2461,14 +2281,13 @@ find_window_run_conditions(Query *subquery, AttrNumber attno,
 	req.window_func = wfunc;
 	req.window_clause = wclause;
 
-	/* call the support function */
+	/* 调用支持函数 */
 	res = (SupportRequestWFuncMonotonic *)
 		DatumGetPointer(OidFunctionCall1(prosupport,
 										 PointerGetDatum(&req)));
 
 	/*
-	 * Nothing to do if the function is neither monotonically increasing nor
-	 * monotonically decreasing.
+	 * 如果该函数既非单调递增也非单调递减，则无需处理。
 	 */
 	if (res == NULL || res->monotonic == MONOTONICFUNC_NONE)
 		return false;
@@ -2486,9 +2305,8 @@ find_window_run_conditions(Query *subquery, AttrNumber attno,
 		if (cmptype == COMPARE_LT || cmptype == COMPARE_LE)
 		{
 			/*
-			 * < / <= is supported for monotonically increasing functions in
-			 * the form <wfunc> op <pseudoconst> and <pseudoconst> op <wfunc>
-			 * for monotonically decreasing functions.
+			 * 对于单调递增函数支持 <wfunc> op <pseudoconst> 形式的 < / <=，
+			 * 对于单调递减函数支持 <pseudoconst> op <wfunc> 形式的 < / <=。
 			 */
 			if ((wfunc_left && (res->monotonic & MONOTONICFUNC_INCREASING)) ||
 				(!wfunc_left && (res->monotonic & MONOTONICFUNC_DECREASING)))
@@ -2503,9 +2321,8 @@ find_window_run_conditions(Query *subquery, AttrNumber attno,
 		else if (cmptype == COMPARE_GT || cmptype == COMPARE_GE)
 		{
 			/*
-			 * > / >= is supported for monotonically decreasing functions in
-			 * the form <wfunc> op <pseudoconst> and <pseudoconst> op <wfunc>
-			 * for monotonically increasing functions.
+			 * 对于单调递减函数支持 <wfunc> op <pseudoconst> 形式的 > / >=，
+			 * 对于单调递增函数支持 <pseudoconst> op <wfunc> 形式的 > / >=。
 			 */
 			if ((wfunc_left && (res->monotonic & MONOTONICFUNC_DECREASING)) ||
 				(!wfunc_left && (res->monotonic & MONOTONICFUNC_INCREASING)))
@@ -2522,10 +2339,8 @@ find_window_run_conditions(Query *subquery, AttrNumber attno,
 			CompareType newcmptype;
 
 			/*
-			 * When both monotonically increasing and decreasing then the
-			 * return value of the window function will be the same each time.
-			 * We can simply use 'opexpr' as the run condition without
-			 * modifying it.
+			 * 当同时单调递增和递减时，窗口函数的返回值每次都相同。我们可以直接将 "opexpr"
+			 * 用作运行条件而无需修改它。
 			 */
 			if ((res->monotonic & MONOTONICFUNC_BOTH) == MONOTONICFUNC_BOTH)
 			{
@@ -2536,22 +2351,20 @@ find_window_run_conditions(Query *subquery, AttrNumber attno,
 			}
 
 			/*
-			 * When monotonically increasing we make a qual with <wfunc> <=
-			 * <value> or <value> >= <wfunc> in order to filter out values
-			 * which are above the value in the equality condition.  For
-			 * monotonically decreasing functions we want to filter values
-			 * below the value in the equality condition.
+			 * 当单调递增时，我们构造一个 <wfunc> <= <value> 或 <value> >= <wfunc> 的过滤条件，
+			 * 以过滤掉高于等值条件中该值的结果。对于单调递减函数，我们希望过滤掉低于等值条件
+			 * 中该值的结果。
 			 */
 			if (res->monotonic & MONOTONICFUNC_INCREASING)
 				newcmptype = wfunc_left ? COMPARE_LE : COMPARE_GE;
 			else
 				newcmptype = wfunc_left ? COMPARE_GE : COMPARE_LE;
 
-			/* We must keep the original equality qual */
+			/* 我们必须保留原始等值过滤条件 */
 			*keep_original = true;
 			runopexpr = opexpr;
 
-			/* determine the operator to use for the WindowFuncRunCondition */
+			/* 确定用于 WindowFuncRunCondition 的操作符 */
 			runoperator = get_opfamily_member_for_cmptype(opinfo->opfamily_id,
 														  opinfo->oplefttype,
 														  opinfo->oprighttype,
@@ -2572,29 +2385,26 @@ find_window_run_conditions(Query *subquery, AttrNumber attno,
 
 		wfunc->runCondition = lappend(wfunc->runCondition, wfuncrc);
 
-		/* record that this attno was used in a run condition */
+		/* 记录此 attno 已用于运行条件 */
 		*run_cond_attrs = bms_add_member(*run_cond_attrs,
 										 attno - FirstLowInvalidHeapAttributeNumber);
 		return true;
 	}
 
-	/* unsupported OpExpr */
+	/* 不支持的 OpExpr */
 	return false;
 }
 
 /*
  * check_and_push_window_quals
- *		Check if 'clause' is a qual that can be pushed into a WindowFunc
- *		as a 'runCondition' qual.  These, when present, allow some unnecessary
- *		work to be skipped during execution.
+ * 		检查 "clause" 是否为可以作为 "runCondition" 过滤条件推入 WindowFunc
+ * 		的过滤条件。此类条件存在时，可以在执行期间跳过一些不必要的工作。
  *
- * 'run_cond_attrs' will be populated with all targetlist resnos of subquery
- * targets (offset by FirstLowInvalidHeapAttributeNumber) that we pushed
- * window quals for.
+ * "run_cond_attrs" 将填充我们为其下推了窗口过滤条件的子查询目标的所有目标列表
+ * resno（偏移 FirstLowInvalidHeapAttributeNumber）。
  *
- * Returns true if the caller still must keep the original qual or false if
- * the caller can safely ignore the original qual because the WindowAgg node
- * will use the runCondition to stop returning tuples.
+ * 如果调用者仍必须保留原始过滤条件则返回 true；如果调用者可以安全地忽略原始
+ * 过滤条件（因为 WindowAgg 节点将使用 runCondition 停止返回元组）则返回 false。
  */
 static bool
 check_and_push_window_quals(Query *subquery, Node *clause,
@@ -2605,7 +2415,7 @@ check_and_push_window_quals(Query *subquery, Node *clause,
 	Var		   *var1;
 	Var		   *var2;
 
-	/* We're only able to use OpExprs with 2 operands */
+	/* 我们只能使用带有 2 个操作数的 OpExpr */
 	if (!IsA(opexpr, OpExpr))
 		return true;
 
@@ -2613,24 +2423,21 @@ check_and_push_window_quals(Query *subquery, Node *clause,
 		return true;
 
 	/*
-	 * Currently, we restrict this optimization to strict OpExprs.  The reason
-	 * for this is that during execution, once the runcondition becomes false,
-	 * we stop evaluating WindowFuncs.  To avoid leaving around stale window
-	 * function result values, we set them to NULL.  Having only strict
-	 * OpExprs here ensures that we properly filter out the tuples with NULLs
-	 * in the top-level WindowAgg.
+	 * 目前，我们将此优化限制为严格（strict）的 OpExpr。原因是执行期间一旦
+	 * runcondition 变为 false，我们就会停止求值 WindowFunc。为了避免留下陈旧的窗口
+	 * 函数结果值，我们将其设为 NULL。这里仅允许严格 OpExpr 可确保我们在顶层 WindowAgg
+	 * 中正确过滤掉带有 NULL 的元组。
 	 */
 	set_opfuncid(opexpr);
 	if (!func_strict(opexpr->opfuncid))
 		return true;
 
 	/*
-	 * Check for plain Vars that reference window functions in the subquery.
-	 * If we find any, we'll ask find_window_run_conditions() if 'opexpr' can
-	 * be used as part of the run condition.
+	 * 检查引用子查询中窗口函数的普通 Var。如果找到任何此类 Var，我们将询问
+	 * find_window_run_conditions() "opexpr" 是否可用作运行条件的一部分。
 	 */
 
-	/* Check the left side of the OpExpr */
+	/* 检查 OpExpr 的左侧 */
 	var1 = linitial(opexpr->args);
 	if (IsA(var1, Var) && var1->varattno > 0)
 	{
@@ -2642,7 +2449,7 @@ check_and_push_window_quals(Query *subquery, Node *clause,
 			return keep_original;
 	}
 
-	/* and check the right side */
+	/* 并检查右侧 */
 	var2 = lsecond(opexpr->args);
 	if (IsA(var2, Var) && var2->varattno > 0)
 	{
@@ -2659,15 +2466,13 @@ check_and_push_window_quals(Query *subquery, Node *clause,
 
 /*
  * set_subquery_pathlist
- *		Generate SubqueryScan access paths for a subquery RTE
+ * 		为子查询 RTE 生成 SubqueryScan 访问路径
  *
- * We don't currently support generating parameterized paths for subqueries
- * by pushing join clauses down into them; it seems too expensive to re-plan
- * the subquery multiple times to consider different alternatives.
- * (XXX that could stand to be reconsidered, now that we use Paths.)
- * So the paths made here will be parameterized if the subquery contains
- * LATERAL references, otherwise not.  As long as that's true, there's no need
- * for a separate set_subquery_size phase: just make the paths right away.
+ * 目前我们不支持通过将连接子句下推到子查询中来为子查询生成参数化路径；多次重新
+ * 规划子查询以考虑不同备选方案似乎代价太高。（XXX 既然我们现在使用 Path，这一点
+ * 值得重新考虑。）因此这里生成的路径仅在子查询包含 LATERAL 引用时才是参数化的，
+ * 否则是非参数化的。只要这一点成立，就不需要独立的 set_subquery_size 阶段：
+ * 直接立即生成路径即可。
  */
 static void
 set_subquery_pathlist(PlannerInfo *root, RelOptInfo *rel,
@@ -2685,64 +2490,52 @@ set_subquery_pathlist(PlannerInfo *root, RelOptInfo *rel,
 	char	   *plan_name;
 
 	/*
-	 * Must copy the Query so that planning doesn't mess up the RTE contents
-	 * (really really need to fix the planner to not scribble on its input,
-	 * someday ... but see remove_unused_subquery_outputs to start with).
+	 * 必须复制 Query，以便规划过程不会破坏 RTE 内容（确实非常需要修复规划器，使其
+	 * 不要涂改输入……但可以先看看 remove_unused_subquery_outputs）。
 	 */
 	subquery = copyObject(subquery);
 
 	/*
-	 * If it's a LATERAL subquery, it might contain some Vars of the current
-	 * query level, requiring it to be treated as parameterized, even though
-	 * we don't support pushing down join quals into subqueries.
+	 * 如果是 LATERAL 子查询，它可能包含当前查询层的一些 Var，因此即使我们不支持将
+	 * 连接过滤条件下推到子查询中，也仍需要将其视为参数化路径。
 	 */
 	required_outer = rel->lateral_relids;
 
 	/*
-	 * Zero out result area for subquery_is_pushdown_safe, so that it can set
-	 * flags as needed while recursing.  In particular, we need a workspace
-	 * for keeping track of the reasons why columns are unsafe to reference.
-	 * These reasons are stored in the bits inside unsafeFlags[i] when we
-	 * discover reasons that column i of the subquery is unsafe to be used in
-	 * a pushed-down qual.
+	 * 清零 subquery_is_pushdown_safe 的结果区域，以便它在递归时按需设置标志。
+	 * 特别是，我们需要一个工作空间来跟踪列为何无法安全引用的原因。当我们发现子查询
+	 * 第 i 列不适合用于下推的过滤条件时，这些原因会存储在 unsafeFlags[i] 内的位中。
 	 */
 	memset(&safetyInfo, 0, sizeof(safetyInfo));
 	safetyInfo.unsafeFlags = (unsigned char *)
 		palloc0((list_length(subquery->targetList) + 1) * sizeof(unsigned char));
 
 	/*
-	 * If the subquery has the "security_barrier" flag, it means the subquery
-	 * originated from a view that must enforce row-level security.  Then we
-	 * must not push down quals that contain leaky functions.  (Ideally this
-	 * would be checked inside subquery_is_pushdown_safe, but since we don't
-	 * currently pass the RTE to that function, we must do it here.)
+	 * 如果子查询带有 "security_barrier" 标志，意味着它源自一个必须强制行级安全的
+	 * 视图。那么我们不得下推包含泄漏函数的过滤条件。（理想情况下应在
+	 * subquery_is_pushdown_safe 内部检查，但由于我们目前未将 RTE 传递给该函数，因此
+	 * 必须在这里处理。）
 	 */
 	safetyInfo.unsafeLeaky = rte->security_barrier;
 
 	/*
-	 * If there are any restriction clauses that have been attached to the
-	 * subquery relation, consider pushing them down to become WHERE or HAVING
-	 * quals of the subquery itself.  This transformation is useful because it
-	 * may allow us to generate a better plan for the subquery than evaluating
-	 * all the subquery output rows and then filtering them.
+	 * 如果存在附加到子查询关系的任何约束子句，考虑将它们下推，使其成为子查询自身的
+	 * WHERE 或 HAVING 过滤条件。此转换非常有用，因为与先计算所有子查询输出行再进行
+	 * 过滤相比，它或许能让我们为子查询生成更好的计划。
 	 *
-	 * There are several cases where we cannot push down clauses. Restrictions
-	 * involving the subquery are checked by subquery_is_pushdown_safe().
-	 * Restrictions on individual clauses are checked by
-	 * qual_is_pushdown_safe().  Also, we don't want to push down
-	 * pseudoconstant clauses; better to have the gating node above the
-	 * subquery.
+	 * 有几种情况我们不能下推子句。涉及子查询本身的限制由 subquery_is_pushdown_safe()
+	 * 检查；针对单个子句的限制由 qual_is_pushdown_safe() 检查。此外，我们不希望下推
+	 * 伪常量（pseudoconstant）子句；最好让门控（gating）节点位于子查询之上。
 	 *
-	 * Non-pushed-down clauses will get evaluated as qpquals of the
-	 * SubqueryScan node.
+	 * 未下推的子句将作为 SubqueryScan 节点的 qpqual 进行求值。
 	 *
-	 * XXX Are there any cases where we want to make a policy decision not to
-	 * push down a pushable qual, because it'd result in a worse plan?
+	 * XXX 是否存在某些情况，我们希望出于策略决策而不下推某个可下推的过滤条件，因为
+	 * 那样会导致更差的计划？
 	 */
 	if (rel->baserestrictinfo != NIL &&
 		subquery_is_pushdown_safe(subquery, subquery, &safetyInfo))
 	{
-		/* OK to consider pushing down individual quals */
+		/* 可以考虑下推单个过滤条件 */
 		List	   *upperrestrictlist = NIL;
 		ListCell   *l;
 
@@ -2760,26 +2553,23 @@ set_subquery_pathlist(PlannerInfo *root, RelOptInfo *rel,
 			switch (qual_is_pushdown_safe(subquery, rti, rinfo, &safetyInfo))
 			{
 				case PUSHDOWN_SAFE:
-					/* Push it down */
+					/* 将其下推 */
 					subquery_push_qual(subquery, rte, rti, clause);
 					break;
 
 				case PUSHDOWN_WINDOWCLAUSE_RUNCOND:
 
 					/*
-					 * Since we can't push the qual down into the subquery,
-					 * check if it happens to reference a window function.  If
-					 * so then it might be useful to use for the WindowAgg's
-					 * runCondition.
+					 * 由于无法将该过滤条件下推到子查询中，检查它是否恰好引用了窗口函数。如果是，
+					 * 那么它或许可用于 WindowAgg 的 runCondition。
 					 */
 					if (!subquery->hasWindowFuncs ||
 						check_and_push_window_quals(subquery, clause,
 													&run_cond_attrs))
 					{
 						/*
-						 * subquery has no window funcs or the clause is not a
-						 * suitable window run condition qual or it is, but
-						 * the original must also be kept in the upper query.
+						 * 子查询没有窗口函数，或者该子句不是合适的窗口运行条件过滤条件，又或者它是，
+						 * 但原始子句也必须保留在上层查询中。
 						 */
 						upperrestrictlist = lappend(upperrestrictlist, rinfo);
 					}
@@ -2791,24 +2581,20 @@ set_subquery_pathlist(PlannerInfo *root, RelOptInfo *rel,
 			}
 		}
 		rel->baserestrictinfo = upperrestrictlist;
-		/* We don't bother recomputing baserestrict_min_security */
+		/* 我们不特意重新计算 baserestrict_min_security */
 	}
 
 	pfree(safetyInfo.unsafeFlags);
 
 	/*
-	 * The upper query might not use all the subquery's output columns; if
-	 * not, we can simplify.  Pass the attributes that were pushed down into
-	 * WindowAgg run conditions to ensure we don't accidentally think those
-	 * are unused.
+	 * 上层查询可能不会使用子查询的所有输出列；如果是这样，我们可以进行简化。传入
+	 * 已下推到 WindowAgg 运行条件的属性，以确保不会误认为它们未被使用。
 	 */
 	remove_unused_subquery_outputs(subquery, rel, run_cond_attrs);
 
 	/*
-	 * We can safely pass the outer tuple_fraction down to the subquery if the
-	 * outer level has no joining, aggregation, or sorting to do. Otherwise
-	 * we'd better tell the subquery to plan for full retrieval. (XXX This
-	 * could probably be made more intelligent ...)
+	 * 如果外层无需执行连接、聚合或排序，我们可以安全地将外层 tuple_fraction 传递给
+	 * 子查询。否则，最好告诉子查询按完整获取进行规划。（XXX 这或许可以做得更智能……）
 	 */
 	if (parse->hasAggs ||
 		parse->groupClause ||
@@ -2817,26 +2603,25 @@ set_subquery_pathlist(PlannerInfo *root, RelOptInfo *rel,
 		parse->distinctClause ||
 		parse->sortClause ||
 		bms_membership(root->all_baserels) == BMS_MULTIPLE)
-		tuple_fraction = 0.0;	/* default case */
+		tuple_fraction = 0.0;	/* 默认情况 */
 	else
 		tuple_fraction = root->tuple_fraction;
 
-	/* plan_params should not be in use in current query level */
+	/* plan_params 在当前查询层不应处于使用中 */
 	Assert(root->plan_params == NIL);
 
-	/* Generate a subroot and Paths for the subquery */
+	/* 为子查询生成 subroot 和 Path */
 	plan_name = choose_plan_name(root->glob, rte->eref->aliasname, false);
 	rel->subroot = subquery_planner(root->glob, subquery, plan_name,
 									root, NULL, false, tuple_fraction, NULL);
 
-	/* Isolate the params needed by this specific subplan */
+	/* 隔离出此特定子计划所需的参数 */
 	rel->subplan_params = root->plan_params;
 	root->plan_params = NIL;
 
 	/*
-	 * It's possible that constraint exclusion proved the subquery empty. If
-	 * so, it's desirable to produce an unadorned dummy path so that we will
-	 * recognize appropriate optimizations at this query level.
+	 * 约束排除可能已证明该子查询为空。如果是这样，最好生成一条未经修饰的哑路径，
+	 * 以便我们在此查询层识别出相应的优化机会。
 	 */
 	sub_final_rel = fetch_upper_rel(rel->subroot, UPPERREL_FINAL, NULL);
 
@@ -2847,16 +2632,15 @@ set_subquery_pathlist(PlannerInfo *root, RelOptInfo *rel,
 	}
 
 	/*
-	 * Mark rel with estimated output rows, width, etc.  Note that we have to
-	 * do this before generating outer-query paths, else cost_subqueryscan is
-	 * not happy.
+	 * 为关系标记估算的输出行数、宽度等。注意必须在生成外层查询路径之前执行此操作，
+	 * 否则 cost_subqueryscan 会报错。
 	 */
 	set_subquery_size_estimates(root, rel);
 
 	/*
-	 * Also detect whether the reltarget is trivial, so that we can pass that
-	 * info to cost_subqueryscan (rather than re-deriving it multiple times).
-	 * It's trivial if it fetches all the subplan output columns in order.
+	 * 同时检测 reltarget 是否是平凡（trivial）的，以便我们将该信息传递给
+	 * cost_subqueryscan（而不是多次重新推导）。如果它按顺序获取子计划的全部输出列，
+	 * 则它是平凡的。
 	 */
 	if (list_length(rel->reltarget->exprs) != list_length(subquery->targetList))
 		trivial_pathtarget = false;
@@ -2884,47 +2668,46 @@ set_subquery_pathlist(PlannerInfo *root, RelOptInfo *rel,
 	}
 
 	/*
-	 * For each Path that subquery_planner produced, make a SubqueryScanPath
-	 * in the outer query.
+	 * 对于 subquery_planner 生成的每条 Path，在外层查询中创建一条 SubqueryScanPath。
 	 */
 	foreach(lc, sub_final_rel->pathlist)
 	{
 		Path	   *subpath = (Path *) lfirst(lc);
 		List	   *pathkeys;
 
-		/* Convert subpath's pathkeys to outer representation */
+		/* 将子路径的路径键转换为外层表示 */
 		pathkeys = convert_subquery_pathkeys(root,
 											 rel,
 											 subpath->pathkeys,
 											 make_tlist_from_pathtarget(subpath->pathtarget));
 
-		/* Generate outer path using this subpath */
+		/* 使用此子路径生成外层路径 */
 		add_path(rel, (Path *)
 				 create_subqueryscan_path(root, rel, subpath,
 										  trivial_pathtarget,
 										  pathkeys, required_outer));
 	}
 
-	/* If outer rel allows parallelism, do same for partial paths. */
+	/* 如果外层关系允许并行，对部分路径做同样处理。 */
 	if (rel->consider_parallel && bms_is_empty(required_outer))
 	{
-		/* If consider_parallel is false, there should be no partial paths. */
+		/* 如果 consider_parallel 为 false，则不应有部分路径。 */
 		Assert(sub_final_rel->consider_parallel ||
 			   sub_final_rel->partial_pathlist == NIL);
 
-		/* Same for partial paths. */
+		/* 对部分路径做同样处理。 */
 		foreach(lc, sub_final_rel->partial_pathlist)
 		{
 			Path	   *subpath = (Path *) lfirst(lc);
 			List	   *pathkeys;
 
-			/* Convert subpath's pathkeys to outer representation */
+			/* 将子路径的路径键转换为外层表示 */
 			pathkeys = convert_subquery_pathkeys(root,
 												 rel,
 												 subpath->pathkeys,
 												 make_tlist_from_pathtarget(subpath->pathtarget));
 
-			/* Generate outer path using this subpath */
+			/* 使用此子路径生成外层路径 */
 			add_partial_path(rel, (Path *)
 							 create_subqueryscan_path(root, rel, subpath,
 													  trivial_pathtarget,
@@ -2936,7 +2719,7 @@ set_subquery_pathlist(PlannerInfo *root, RelOptInfo *rel,
 
 /*
  * set_function_pathlist
- *		Build the (single) access path for a function RTE
+ * 		为函数 RTE 构建（单一）访问路径
  */
 static void
 set_function_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
@@ -2945,16 +2728,14 @@ set_function_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 	List	   *pathkeys = NIL;
 
 	/*
-	 * We don't support pushing join clauses into the quals of a function
-	 * scan, but it could still have required parameterization due to LATERAL
-	 * refs in the function expression.
+	 * 我们不支持将连接子句下推到函数扫描的过滤条件中，但由于函数表达式中的 LATERAL
+	 * 引用，它仍可能需要参数化。
 	 */
 	required_outer = rel->lateral_relids;
 
 	/*
-	 * The result is considered unordered unless ORDINALITY was used, in which
-	 * case it is ordered by the ordinal column (the last one).  See if we
-	 * care, by checking for uses of that Var in equivalence classes.
+	 * 除非使用了 ORDINALITY，否则结果被视为无序；如果使用了 ORDINALITY，则按序号列
+	 * （最后一列）有序。通过检查等价类中对该 Var 的使用，看看我们是否关心其顺序。
 	 */
 	if (rte->funcordinality)
 	{
@@ -2963,15 +2744,14 @@ set_function_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 		ListCell   *lc;
 
 		/*
-		 * Is there a Var for it in rel's targetlist?  If not, the query did
-		 * not reference the ordinality column, or at least not in any way
-		 * that would be interesting for sorting.
+		 * 关系的目标列表中是否有该列的 Var？如果没有，则查询未引用序号列，或者至少没有以
+		 * 对排序有趣的方式引用它。
 		 */
 		foreach(lc, rel->reltarget->exprs)
 		{
 			Var		   *node = (Var *) lfirst(lc);
 
-			/* checking varno/varlevelsup is just paranoia */
+			/* 检查 varno/varlevelsup 只是为了保险 */
 			if (IsA(node, Var) &&
 				node->varattno == ordattno &&
 				node->varno == rel->relid &&
@@ -2983,10 +2763,8 @@ set_function_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 		}
 
 		/*
-		 * Try to build pathkeys for this Var with int8 sorting.  We tell
-		 * build_expression_pathkey not to build any new equivalence class; if
-		 * the Var isn't already mentioned in some EC, it means that nothing
-		 * cares about the ordering.
+		 * 尝试使用 int8 排序为此 Var 构建路径键。我们告诉 build_expression_pathkey 不要
+		 * 构建任何新的等价类；如果该 Var 尚未出现在某个 EC 中，说明没有地方关心其排序。
 		 */
 		if (var)
 			pathkeys = build_expression_pathkey(root,
@@ -2996,14 +2774,14 @@ set_function_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 												false);
 	}
 
-	/* Generate appropriate path */
+	/* 生成合适的路径 */
 	add_path(rel, create_functionscan_path(root, rel,
 										   pathkeys, required_outer));
 }
 
 /*
  * set_values_pathlist
- *		Build the (single) access path for a VALUES RTE
+ * 		为 VALUES RTE 构建（单一）访问路径
  */
 static void
 set_values_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
@@ -3011,19 +2789,18 @@ set_values_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 	Relids		required_outer;
 
 	/*
-	 * We don't support pushing join clauses into the quals of a values scan,
-	 * but it could still have required parameterization due to LATERAL refs
-	 * in the values expressions.
+	 * 我们不支持将连接子句下推到值扫描的过滤条件中，但由于 values 表达式中的 LATERAL
+	 * 引用，它仍可能需要参数化。
 	 */
 	required_outer = rel->lateral_relids;
 
-	/* Generate appropriate path */
+	/* 生成合适的路径 */
 	add_path(rel, create_valuesscan_path(root, rel, required_outer));
 }
 
 /*
  * set_tablefunc_pathlist
- *		Build the (single) access path for a table func RTE
+ * 		为表函数 RTE 构建（单一）访问路径
  */
 static void
 set_tablefunc_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
@@ -3031,23 +2808,21 @@ set_tablefunc_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 	Relids		required_outer;
 
 	/*
-	 * We don't support pushing join clauses into the quals of a tablefunc
-	 * scan, but it could still have required parameterization due to LATERAL
-	 * refs in the function expression.
+	 * 我们不支持将连接子句下推到 tablefunc 扫描的过滤条件中，但由于函数表达式中的
+	 * LATERAL 引用，它仍可能需要参数化。
 	 */
 	required_outer = rel->lateral_relids;
 
-	/* Generate appropriate path */
+	/* 生成合适的路径 */
 	add_path(rel, create_tablefuncscan_path(root, rel,
 											required_outer));
 }
 
 /*
  * set_cte_pathlist
- *		Build the (single) access path for a non-self-reference CTE RTE
+ * 		为非自引用 CTE RTE 构建（单一）访问路径
  *
- * There's no need for a separate set_cte_size phase, since we don't
- * support join-qual-parameterized paths for CTEs.
+ * 不需要独立的 set_cte_size 阶段，因为我们不支持为 CTE 构建连接过滤条件参数化路径。
  */
 static void
 set_cte_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
@@ -3063,22 +2838,20 @@ set_cte_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 	Relids		required_outer;
 
 	/*
-	 * Find the referenced CTE, and locate the path and plan previously made
-	 * for it.
+	 * 查找被引用的 CTE，并定位此前为它生成的路径和计划。
 	 */
 	levelsup = rte->ctelevelsup;
 	cteroot = root;
 	while (levelsup-- > 0)
 	{
 		cteroot = cteroot->parent_root;
-		if (!cteroot)			/* shouldn't happen */
+		if (!cteroot)			/* 不应发生 */
 			elog(ERROR, "bad levelsup for CTE \"%s\"", rte->ctename);
 	}
 
 	/*
-	 * Note: cte_plan_ids can be shorter than cteList, if we are still working
-	 * on planning the CTEs (ie, this is a side-reference from another CTE).
-	 * So we mustn't use forboth here.
+	 * 注意：如果仍在规划 CTE（即这是来自另一个 CTE 的侧向引用），cte_plan_ids 可能
+	 * 比 cteList 短。因此这里绝不能使用 forboth。
 	 */
 	ndx = 0;
 	foreach(lc, cteroot->parse->cteList)
@@ -3089,7 +2862,7 @@ set_cte_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 			break;
 		ndx++;
 	}
-	if (lc == NULL)				/* shouldn't happen */
+	if (lc == NULL)				/* 不应发生 */
 		elog(ERROR, "could not find CTE \"%s\"", rte->ctename);
 	if (ndx >= list_length(cteroot->cte_plan_ids))
 		elog(ERROR, "could not find plan for CTE \"%s\"", rte->ctename);
@@ -3101,32 +2874,31 @@ set_cte_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 	ctepath = (Path *) list_nth(root->glob->subpaths, plan_id - 1);
 	cteplan = (Plan *) list_nth(root->glob->subplans, plan_id - 1);
 
-	/* Mark rel with estimated output rows, width, etc */
+	/* 为关系标记估算的输出行数、宽度等 */
 	set_cte_size_estimates(root, rel, cteplan->plan_rows);
 
-	/* Convert the ctepath's pathkeys to outer query's representation */
+	/* 将 ctepath 的路径键转换为外层查询表示 */
 	pathkeys = convert_subquery_pathkeys(root,
 										 rel,
 										 ctepath->pathkeys,
 										 cteplan->targetlist);
 
 	/*
-	 * We don't support pushing join clauses into the quals of a CTE scan, but
-	 * it could still have required parameterization due to LATERAL refs in
-	 * its tlist.
+	 * 我们不支持将连接子句下推到 CTE 扫描的过滤条件中，但由于其目标列表中的 LATERAL
+	 * 引用，它仍可能需要参数化。
 	 */
 	required_outer = rel->lateral_relids;
 
-	/* Generate appropriate path */
+	/* 生成合适的路径 */
 	add_path(rel, create_ctescan_path(root, rel, pathkeys, required_outer));
 }
 
 /*
  * set_namedtuplestore_pathlist
- *		Build the (single) access path for a named tuplestore RTE
+ * 		为命名 tuplestore RTE 构建（单一）访问路径
  *
- * There's no need for a separate set_namedtuplestore_size phase, since we
- * don't support join-qual-parameterized paths for tuplestores.
+ * 不需要独立的 set_namedtuplestore_size 阶段，因为我们不支持为 tuplestore 构建
+ * 连接过滤条件参数化路径。
  */
 static void
 set_namedtuplestore_pathlist(PlannerInfo *root, RelOptInfo *rel,
@@ -3134,26 +2906,25 @@ set_namedtuplestore_pathlist(PlannerInfo *root, RelOptInfo *rel,
 {
 	Relids		required_outer;
 
-	/* Mark rel with estimated output rows, width, etc */
+	/* 为关系标记估算的输出行数、宽度等 */
 	set_namedtuplestore_size_estimates(root, rel);
 
 	/*
-	 * We don't support pushing join clauses into the quals of a tuplestore
-	 * scan, but it could still have required parameterization due to LATERAL
-	 * refs in its tlist.
+	 * 我们不支持将连接子句下推到 tuplestore 扫描的过滤条件中，但由于其目标列表中的
+	 * LATERAL 引用，它仍可能需要参数化。
 	 */
 	required_outer = rel->lateral_relids;
 
-	/* Generate appropriate path */
+	/* 生成合适的路径 */
 	add_path(rel, create_namedtuplestorescan_path(root, rel, required_outer));
 }
 
 /*
  * set_result_pathlist
- *		Build the (single) access path for an RTE_RESULT RTE
+ * 		为 RTE_RESULT RTE 构建（单一）访问路径
  *
- * There's no need for a separate set_result_size phase, since we
- * don't support join-qual-parameterized paths for these RTEs.
+ * 不需要独立的 set_result_size 阶段，因为我们不支持为这些 RTE 构建连接过滤条件
+ * 参数化路径。
  */
 static void
 set_result_pathlist(PlannerInfo *root, RelOptInfo *rel,
@@ -3161,26 +2932,25 @@ set_result_pathlist(PlannerInfo *root, RelOptInfo *rel,
 {
 	Relids		required_outer;
 
-	/* Mark rel with estimated output rows, width, etc */
+	/* 为关系标记估算的输出行数、宽度等 */
 	set_result_size_estimates(root, rel);
 
 	/*
-	 * We don't support pushing join clauses into the quals of a Result scan,
-	 * but it could still have required parameterization due to LATERAL refs
-	 * in its tlist.
+	 * 我们不支持将连接子句下推到 Result 扫描的过滤条件中，但由于其目标列表中的
+	 * LATERAL 引用，它仍可能需要参数化。
 	 */
 	required_outer = rel->lateral_relids;
 
-	/* Generate appropriate path */
+	/* 生成合适的路径 */
 	add_path(rel, create_resultscan_path(root, rel, required_outer));
 }
 
 /*
  * set_worktable_pathlist
- *		Build the (single) access path for a self-reference CTE RTE
+ * 		为自引用 CTE RTE 构建（单一）访问路径
  *
- * There's no need for a separate set_worktable_size phase, since we don't
- * support join-qual-parameterized paths for CTEs.
+ * 不需要独立的 set_worktable_size 阶段，因为我们不支持为 CTE 构建连接过滤条件
+ * 参数化路径。
  */
 static void
 set_worktable_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
@@ -3191,55 +2961,49 @@ set_worktable_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 	Relids		required_outer;
 
 	/*
-	 * We need to find the non-recursive term's path, which is in the plan
-	 * level that's processing the recursive UNION, which is one level *below*
-	 * where the CTE comes from.
+	 * 我们需要找到非递归项的路径，它位于处理递归 UNION 的规划层中，即比 CTE 来源层
+	 * 低 *一层*。
 	 */
 	levelsup = rte->ctelevelsup;
-	if (levelsup == 0)			/* shouldn't happen */
+	if (levelsup == 0)			/* 不应发生 */
 		elog(ERROR, "bad levelsup for CTE \"%s\"", rte->ctename);
 	levelsup--;
 	cteroot = root;
 	while (levelsup-- > 0)
 	{
 		cteroot = cteroot->parent_root;
-		if (!cteroot)			/* shouldn't happen */
+		if (!cteroot)			/* 不应发生 */
 			elog(ERROR, "bad levelsup for CTE \"%s\"", rte->ctename);
 	}
 	ctepath = cteroot->non_recursive_path;
-	if (!ctepath)				/* shouldn't happen */
+	if (!ctepath)				/* 不应发生 */
 		elog(ERROR, "could not find path for CTE \"%s\"", rte->ctename);
 
-	/* Mark rel with estimated output rows, width, etc */
+	/* 为关系标记估算的输出行数、宽度等 */
 	set_cte_size_estimates(root, rel, ctepath->rows);
 
 	/*
-	 * We don't support pushing join clauses into the quals of a worktable
-	 * scan, but it could still have required parameterization due to LATERAL
-	 * refs in its tlist.  (I'm not sure this is actually possible given the
-	 * restrictions on recursive references, but it's easy enough to support.)
+	 * 我们不支持将连接子句下推到工作表（worktable）扫描的过滤条件中，但由于其目标
+	 * 列表中的 LATERAL 引用，它仍可能需要参数化。（考虑到对递归引用的限制，我不确定
+	 * 这是否真的可能发生，但支持起来很容易。）
 	 */
 	required_outer = rel->lateral_relids;
 
-	/* Generate appropriate path */
+	/* 生成合适的路径 */
 	add_path(rel, create_worktablescan_path(root, rel, required_outer));
 }
 
 /*
  * generate_gather_paths
- *		Generate parallel access paths for a relation by pushing a Gather or
- *		Gather Merge on top of a partial path.
+ * 		通过在部分路径之上压入 Gather 或 Gather Merge，为关系生成并行访问路径。
  *
- * This must not be called until after we're done creating all partial paths
- * for the specified relation.  (Otherwise, add_partial_path might delete a
- * path that some GatherPath or GatherMergePath has a reference to.)
+ * 在完成指定关系所有部分路径的创建之前，不得调用此函数。（否则，add_partial_path
+ * 可能会删除某个 GatherPath 或 GatherMergePath 正在引用的路径。）
  *
- * If we're generating paths for a scan or join relation, override_rows will
- * be false, and we'll just use the relation's size estimate.  When we're
- * being called for a partially-grouped or partially-distinct path, though, we
- * need to override the rowcount estimate.  (It's not clear that the
- * particular value we're using here is actually best, but the underlying rel
- * has no estimate so we must do something.)
+ * 如果是在为扫描或连接关系生成路径，override_rows 将为 false，我们直接使用关系的
+ * 规模估算。不过当为部分分组或部分去重（distinct）路径调用时，我们需要覆盖行数
+ * 估算。（这里使用的特定值未必是最优的，但底层关系没有估算值，所以我们必须做点
+ * 什么。）
  */
 void
 generate_gather_paths(PlannerInfo *root, RelOptInfo *rel, bool override_rows)
@@ -3250,18 +3014,17 @@ generate_gather_paths(PlannerInfo *root, RelOptInfo *rel, bool override_rows)
 	double		rows;
 	double	   *rowsp = NULL;
 
-	/* If there are no partial paths, there's nothing to do here. */
+	/* 如果没有部分路径，这里无需做任何操作。 */
 	if (rel->partial_pathlist == NIL)
 		return;
 
-	/* Should we override the rel's rowcount estimate? */
+	/* 是否应当覆盖关系的行数估算？ */
 	if (override_rows)
 		rowsp = &rows;
 
 	/*
-	 * The output of Gather is always unsorted, so there's only one partial
-	 * path of interest: the cheapest one.  That will be the one at the front
-	 * of partial_pathlist because of the way add_partial_path works.
+	 * Gather 的输出总是无序的，因此只有一条部分路径值得关注：代价最低的那条。由于
+	 * add_partial_path 的工作方式，它将位于 partial_pathlist 的最前面。
 	 */
 	cheapest_partial_path = linitial(rel->partial_pathlist);
 	rows = compute_gather_rows(cheapest_partial_path);
@@ -3271,8 +3034,7 @@ generate_gather_paths(PlannerInfo *root, RelOptInfo *rel, bool override_rows)
 	add_path(rel, simple_gather_path);
 
 	/*
-	 * For each useful ordering, we can consider an order-preserving Gather
-	 * Merge.
+	 * 对于每种有用的排序，我们都可以考虑一个保序的 Gather Merge。
 	 */
 	foreach(lc, rel->partial_pathlist)
 	{
@@ -3291,24 +3053,21 @@ generate_gather_paths(PlannerInfo *root, RelOptInfo *rel, bool override_rows)
 
 /*
  * get_useful_pathkeys_for_relation
- *		Determine which orderings of a relation might be useful.
+ * 		确定关系的哪些排序可能有用。
  *
- * Getting data in sorted order can be useful either because the requested
- * order matches the final output ordering for the overall query we're
- * planning, or because it enables an efficient merge join.  Here, we try
- * to figure out which pathkeys to consider.
+ * 获取已排序的数据可能很有用，要么是因为请求的顺序匹配我们正在规划的整体查询的
+ * 最终输出顺序，要么是因为它能支持高效的归并连接。这里我们尝试找出要考虑哪些
+ * 路径键。
  *
- * This allows us to do incremental sort on top of an index scan under a gather
- * merge node, i.e. parallelized.
+ * 这允许我们在 Gather Merge 节点下的索引扫描之上执行增量排序，即并行化的增量
+ * 排序。
  *
- * If the require_parallel_safe is true, we also require the expressions to
- * be parallel safe (which allows pushing the sort below Gather Merge).
+ * 如果 require_parallel_safe 为 true，我们还要求表达式是并行安全的（这允许将
+ * 排序下推到 Gather Merge 下方）。
  *
- * XXX At the moment this can only ever return a list with a single element,
- * because it looks at query_pathkeys only. So we might return the pathkeys
- * directly, but it seems plausible we'll want to consider other orderings
- * in the future. For example, we might want to consider pathkeys useful for
- * merge joins.
+ * XXX 目前这只会返回包含单一元素的列表，因为它只查看 query_pathkeys。所以我们
+ * 或许可以直接返回路径键，但将来似乎很可能会考虑其他排序。例如，我们可能想考虑
+ * 对归并连接有用的路径键。
  */
 static List *
 get_useful_pathkeys_for_relation(PlannerInfo *root, RelOptInfo *rel,
@@ -3317,15 +3076,13 @@ get_useful_pathkeys_for_relation(PlannerInfo *root, RelOptInfo *rel,
 	List	   *useful_pathkeys_list = NIL;
 
 	/*
-	 * Considering query_pathkeys is always worth it, because it might allow
-	 * us to avoid a total sort when we have a partially presorted path
-	 * available or to push the total sort into the parallel portion of the
-	 * query.
+	 * 考虑 query_pathkeys 总是值得的，因为当我们有一条部分预排序的路径可用时，它
+	 * 可能使我们避免完全排序，或者允许将完全排序推入查询的并行部分。
 	 */
 	if (root->query_pathkeys)
 	{
 		ListCell   *lc;
-		int			npathkeys = 0;	/* useful pathkeys */
+		int			npathkeys = 0;	/* 有用的路径键 */
 
 		foreach(lc, root->query_pathkeys)
 		{
@@ -3333,16 +3090,12 @@ get_useful_pathkeys_for_relation(PlannerInfo *root, RelOptInfo *rel,
 			EquivalenceClass *pathkey_ec = pathkey->pk_eclass;
 
 			/*
-			 * We can only build a sort for pathkeys that contain a
-			 * safe-to-compute-early EC member computable from the current
-			 * relation's reltarget, so ignore the remainder of the list as
-			 * soon as we find a pathkey without such a member.
+			 * 我们只能为包含可从当前关系的 reltarget 计算且可安全提前计算的 EC 成员的路径键
+			 * 构建排序，因此一旦发现不含此类成员的路径键，就忽略列表的其余部分。
 			 *
-			 * It's still worthwhile to return any prefix of the pathkeys list
-			 * that meets this requirement, as we may be able to do an
-			 * incremental sort.
+			 * 返回满足此要求的 pathkeys 列表的任何前缀仍然值得，因为我们也许能执行增量排序。
 			 *
-			 * If requested, ensure the sort expression is parallel-safe too.
+			 * 如果有要求，还要确保排序表达式是并行安全的。
 			 */
 			if (!relation_can_be_sorted_early(root, rel, pathkey_ec,
 											  require_parallel_safe))
@@ -3352,9 +3105,8 @@ get_useful_pathkeys_for_relation(PlannerInfo *root, RelOptInfo *rel,
 		}
 
 		/*
-		 * The whole query_pathkeys list matches, so append it directly, to
-		 * allow comparing pathkeys easily by comparing list pointer. If we
-		 * have to truncate the pathkeys, we gotta do a copy though.
+		 * 整个 query_pathkeys 列表都匹配，因此直接追加它，以便通过比较列表指针来轻松
+		 * 比较路径键。但如果不得不截断路径键，就必须进行复制。
 		 */
 		if (npathkeys == list_length(root->query_pathkeys))
 			useful_pathkeys_list = lappend(useful_pathkeys_list,
@@ -3370,13 +3122,11 @@ get_useful_pathkeys_for_relation(PlannerInfo *root, RelOptInfo *rel,
 
 /*
  * generate_useful_gather_paths
- *		Generate parallel access paths for a relation by pushing a Gather or
- *		Gather Merge on top of a partial path.
+ * 		通过在部分路径之上压入 Gather 或 Gather Merge，为关系生成并行访问路径。
  *
- * Unlike plain generate_gather_paths, this looks both at pathkeys of input
- * paths (aiming to preserve the ordering), but also considers ordering that
- * might be useful for nodes above the gather merge node, and tries to add
- * a sort (regular or incremental) to provide that.
+ * 与普通的 generate_gather_paths 不同，此函数既查看输入路径的路径键（旨在保留
+ * 排序），也考虑可能对 Gather Merge 节点上方节点有用的排序，并尝试添加排序
+ * （常规排序或增量排序）以提供该顺序。
  */
 void
 generate_useful_gather_paths(PlannerInfo *root, RelOptInfo *rel, bool override_rows)
@@ -3387,26 +3137,25 @@ generate_useful_gather_paths(PlannerInfo *root, RelOptInfo *rel, bool override_r
 	List	   *useful_pathkeys_list = NIL;
 	Path	   *cheapest_partial_path = NULL;
 
-	/* If there are no partial paths, there's nothing to do here. */
+	/* 如果没有部分路径，这里无需做任何操作。 */
 	if (rel->partial_pathlist == NIL)
 		return;
 
-	/* Should we override the rel's rowcount estimate? */
+	/* 是否应当覆盖关系的行数估算？ */
 	if (override_rows)
 		rowsp = &rows;
 
-	/* generate the regular gather (merge) paths */
+	/* 生成常规的 gather (merge) 路径 */
 	generate_gather_paths(root, rel, override_rows);
 
-	/* consider incremental sort for interesting orderings */
+	/* 为感兴趣的排序考虑增量排序 */
 	useful_pathkeys_list = get_useful_pathkeys_for_relation(root, rel, true);
 
-	/* used for explicit (full) sort paths */
+	/* 用于显式（完全）排序路径 */
 	cheapest_partial_path = linitial(rel->partial_pathlist);
 
 	/*
-	 * Consider sorted paths for each interesting ordering. We generate both
-	 * incremental and full sort.
+	 * 为每种感兴趣的排序考虑已排序路径。我们同时生成增量排序和完全排序。
 	 */
 	foreach(lc, useful_pathkeys_list)
 	{
@@ -3425,39 +3174,29 @@ generate_useful_gather_paths(PlannerInfo *root, RelOptInfo *rel, bool override_r
 													&presorted_keys);
 
 			/*
-			 * We don't need to consider the case where a subpath is already
-			 * fully sorted because generate_gather_paths already creates a
-			 * gather merge path for every subpath that has pathkeys present.
+			 * 我们无需考虑子路径已经完全有序的情况，因为 generate_gather_paths 已经为每条
+			 * 带有路径键的子路径创建了 Gather Merge 路径。
 			 *
-			 * But since the subpath is already sorted, we know we don't need
-			 * to consider adding a sort (full or incremental) on top of it,
-			 * so we can continue here.
+			 * 不过既然子路径已经有序，我们就知道无需考虑在其上添加排序（完全或增量），因此
+			 * 可以在这里 continue。
 			 */
 			if (is_sorted)
 				continue;
 
 			/*
-			 * Try at least sorting the cheapest path and also try
-			 * incrementally sorting any path which is partially sorted
-			 * already (no need to deal with paths which have presorted keys
-			 * when incremental sort is disabled unless it's the cheapest
-			 * input path).
+			 * 至少尝试对代价最低的路径进行排序，也尝试对任何已经部分有序的路径进行增量排序
+			 * （禁用增量排序时，无需处理带有预排序键的路径，除非它是代价最低的输入路径）。
 			 */
 			if (subpath != cheapest_partial_path &&
 				(presorted_keys == 0 || !enable_incremental_sort))
 				continue;
 
 			/*
-			 * Consider regular sort for any path that's not presorted or if
-			 * incremental sort is disabled.  We've no need to consider both
-			 * sort and incremental sort on the same path.  We assume that
-			 * incremental sort is always faster when there are presorted
-			 * keys.
+			 * 对于未预排序的任何路径，或在禁用增量排序时，考虑常规排序。我们无需在同一路径
+			 * 上同时考虑排序和增量排序。我们假定在存在预排序键时，增量排序总是更快。
 			 *
-			 * This is not redundant with the gather paths created in
-			 * generate_gather_paths, because that doesn't generate ordered
-			 * output. Here we add an explicit sort to match the useful
-			 * ordering.
+			 * 这与 generate_gather_paths 中创建的 gather 路径并不冗余，因为前者不生成有序
+			 * 输出。这里我们添加显式排序以匹配有用的排序顺序。
 			 */
 			if (presorted_keys == 0 || !enable_incremental_sort)
 			{
@@ -3489,11 +3228,10 @@ generate_useful_gather_paths(PlannerInfo *root, RelOptInfo *rel, bool override_r
 
 /*
  * generate_grouped_paths
- *		Generate paths for a grouped relation by adding sorted and hashed
- *		partial aggregation paths on top of paths of the ungrouped relation.
+ * 		通过在未分组关系的路径之上添加基于排序和基于哈希的部分聚合路径，为分组
+ * 		关系生成路径。
  *
- * The information needed is provided by the RelAggInfo structure stored in
- * "grouped_rel".
+ * 所需信息由存储在 "grouped_rel" 中的 RelAggInfo 结构提供。
  */
 void
 generate_grouped_paths(PlannerInfo *root, RelOptInfo *grouped_rel,
@@ -3516,8 +3254,7 @@ generate_grouped_paths(PlannerInfo *root, RelOptInfo *grouped_rel,
 	}
 
 	/*
-	 * We push partial aggregation only to the lowest possible level in the
-	 * join tree that is deemed useful.
+	 * 我们仅将部分聚合下推到连接树中被认为有用的最低可能层级。
 	 */
 	if (!bms_equal(agg_info->apply_agg_at, rel->relids) ||
 		!agg_info->agg_useful)
@@ -3527,9 +3264,7 @@ generate_grouped_paths(PlannerInfo *root, RelOptInfo *grouped_rel,
 	get_agg_clause_costs(root, AGGSPLIT_INITIAL_SERIAL, &agg_costs);
 
 	/*
-	 * Determine whether it's possible to perform sort-based implementations
-	 * of grouping, and generate the pathkeys that represent the grouping
-	 * requirements in that case.
+	 * 确定是否可以对分组执行基于排序的实现，并在该情况下生成表示分组要求的路径键。
 	 */
 	can_sort = grouping_is_sortable(agg_info->group_clauses);
 	if (can_sort)
@@ -3548,16 +3283,14 @@ generate_grouped_paths(PlannerInfo *root, RelOptInfo *grouped_rel,
 	}
 
 	/*
-	 * Determine whether we should consider hash-based implementations of
-	 * grouping.
+	 * 确定是否应考虑基于哈希的分组实现。
 	 */
 	Assert(root->numOrderedAggs == 0);
 	can_hash = (agg_info->group_clauses != NIL &&
 				grouping_is_hashable(agg_info->group_clauses));
 
 	/*
-	 * Consider whether we should generate partially aggregated non-partial
-	 * paths.  We can only do this if we have a non-partial path.
+	 * 考虑是否应生成部分聚合的非部分路径。只有在我们拥有非部分路径时才能这样做。
 	 */
 	if (rel->pathlist != NIL)
 	{
@@ -3566,9 +3299,8 @@ generate_grouped_paths(PlannerInfo *root, RelOptInfo *grouped_rel,
 	}
 
 	/*
-	 * If parallelism is possible for grouped_rel, then we should consider
-	 * generating partially-grouped partial paths.  However, if the ungrouped
-	 * rel has no partial paths, then we can't.
+	 * 如果 grouped_rel 允许并行，则应考虑生成部分分组的部分路径。不过如果未分组关系
+	 * 没有部分路径，我们就无法这样做。
 	 */
 	if (grouped_rel->consider_parallel && rel->partial_pathlist != NIL)
 	{
@@ -3576,7 +3308,7 @@ generate_grouped_paths(PlannerInfo *root, RelOptInfo *grouped_rel,
 		Assert(cheapest_partial_path != NULL);
 	}
 
-	/* Estimate number of partial groups. */
+	/* 估算部分分组的数量。 */
 	if (cheapest_total_path != NULL)
 		dNumGroups = estimate_num_groups(root,
 										 agg_info->group_exprs,
@@ -3593,12 +3325,10 @@ generate_grouped_paths(PlannerInfo *root, RelOptInfo *grouped_rel,
 		ListCell   *lc;
 
 		/*
-		 * Use any available suitably-sorted path as input, and also consider
-		 * sorting the cheapest-total path and incremental sort on any paths
-		 * with presorted keys.
+		 * 使用任何可用的适当排序的路径作为输入，同时也考虑对总代价最低的路径进行排序，
+		 * 以及对任何带有预排序键的路径执行增量排序。
 		 *
-		 * To save planning time, we ignore parameterized input paths unless
-		 * they are the cheapest-total path.
+		 * 为了节省规划时间，除非参数化输入路径是总代价最低的路径，否则我们忽略它们。
 		 */
 		foreach(lc, rel->pathlist)
 		{
@@ -3608,8 +3338,7 @@ generate_grouped_paths(PlannerInfo *root, RelOptInfo *grouped_rel,
 			int			presorted_keys;
 
 			/*
-			 * Ignore parameterized paths that are not the cheapest-total
-			 * path.
+			 * 忽略不是总代价最低路径的参数化路径。
 			 */
 			if (input_path->param_info &&
 				input_path != cheapest_total_path)
@@ -3620,18 +3349,16 @@ generate_grouped_paths(PlannerInfo *root, RelOptInfo *grouped_rel,
 													&presorted_keys);
 
 			/*
-			 * Ignore paths that are not suitably or partially sorted, unless
-			 * they are the cheapest total path (no need to deal with paths
-			 * which have presorted keys when incremental sort is disabled).
+			 * 忽略未适当排序或部分排序的路径，除非它们是总代价最低的路径（禁用增量排序时，
+			 * 无需处理带有预排序键的路径）。
 			 */
 			if (!is_sorted && input_path != cheapest_total_path &&
 				(presorted_keys == 0 || !enable_incremental_sort))
 				continue;
 
 			/*
-			 * Since the path originates from a non-grouped relation that is
-			 * not aware of eager aggregation, we must ensure that it provides
-			 * the correct input for partial aggregation.
+			 * 由于该路径源自不知道急切聚合的非分组关系，我们必须确保它为部分聚合提供正确的
+			 * 输入。
 			 */
 			path = (Path *) create_projection_path(root,
 												   grouped_rel,
@@ -3641,9 +3368,8 @@ generate_grouped_paths(PlannerInfo *root, RelOptInfo *grouped_rel,
 			if (!is_sorted)
 			{
 				/*
-				 * We've no need to consider both a sort and incremental sort.
-				 * We'll just do a sort if there are no presorted keys and an
-				 * incremental sort when there are presorted keys.
+				 * 我们无需同时考虑排序和增量排序。没有预排序键时直接做常规排序，有预排序键时
+				 * 做增量排序。
 				 */
 				if (presorted_keys == 0 || !enable_incremental_sort)
 					path = (Path *) create_sort_path(root,
@@ -3661,8 +3387,7 @@ generate_grouped_paths(PlannerInfo *root, RelOptInfo *grouped_rel,
 			}
 
 			/*
-			 * qual is NIL because the HAVING clause cannot be evaluated until
-			 * the final value of the aggregate is known.
+			 * qual 为 NIL，因为在聚合的最终值已知之前无法对 HAVING 子句求值。
 			 */
 			path = (Path *) create_agg_path(root,
 											grouped_rel,
@@ -3683,7 +3408,7 @@ generate_grouped_paths(PlannerInfo *root, RelOptInfo *grouped_rel,
 	{
 		ListCell   *lc;
 
-		/* Similar to above logic, but for partial paths. */
+		/* 与上述逻辑类似，但用于部分路径。 */
 		foreach(lc, rel->partial_pathlist)
 		{
 			Path	   *input_path = (Path *) lfirst(lc);
@@ -3696,18 +3421,16 @@ generate_grouped_paths(PlannerInfo *root, RelOptInfo *grouped_rel,
 													&presorted_keys);
 
 			/*
-			 * Ignore paths that are not suitably or partially sorted, unless
-			 * they are the cheapest partial path (no need to deal with paths
-			 * which have presorted keys when incremental sort is disabled).
+			 * 忽略未适当排序或部分排序的路径，除非它们是代价最低的部分路径（禁用增量排序时，
+			 * 无需处理带有预排序键的路径）。
 			 */
 			if (!is_sorted && input_path != cheapest_partial_path &&
 				(presorted_keys == 0 || !enable_incremental_sort))
 				continue;
 
 			/*
-			 * Since the path originates from a non-grouped relation that is
-			 * not aware of eager aggregation, we must ensure that it provides
-			 * the correct input for partial aggregation.
+			 * 由于该路径源自不知道急切聚合的非分组关系，我们必须确保它为部分聚合提供正确的
+			 * 输入。
 			 */
 			path = (Path *) create_projection_path(root,
 												   grouped_rel,
@@ -3717,9 +3440,8 @@ generate_grouped_paths(PlannerInfo *root, RelOptInfo *grouped_rel,
 			if (!is_sorted)
 			{
 				/*
-				 * We've no need to consider both a sort and incremental sort.
-				 * We'll just do a sort if there are no presorted keys and an
-				 * incremental sort when there are presorted keys.
+				 * 我们无需同时考虑排序和增量排序。没有预排序键时直接做常规排序，有预排序键时
+				 * 做增量排序。
 				 */
 				if (presorted_keys == 0 || !enable_incremental_sort)
 					path = (Path *) create_sort_path(root,
@@ -3737,8 +3459,7 @@ generate_grouped_paths(PlannerInfo *root, RelOptInfo *grouped_rel,
 			}
 
 			/*
-			 * qual is NIL because the HAVING clause cannot be evaluated until
-			 * the final value of the aggregate is known.
+			 * qual 为 NIL，因为在聚合的最终值已知之前无法对 HAVING 子句求值。
 			 */
 			path = (Path *) create_agg_path(root,
 											grouped_rel,
@@ -3756,16 +3477,15 @@ generate_grouped_paths(PlannerInfo *root, RelOptInfo *grouped_rel,
 	}
 
 	/*
-	 * Add a partially-grouped HashAgg Path where possible
+	 * 在可能的情况下添加一条部分分组的 HashAgg 路径
 	 */
 	if (can_hash && cheapest_total_path != NULL)
 	{
 		Path	   *path;
 
 		/*
-		 * Since the path originates from a non-grouped relation that is not
-		 * aware of eager aggregation, we must ensure that it provides the
-		 * correct input for partial aggregation.
+		 * 由于该路径源自不知道急切聚合的非分组关系，我们必须确保它为部分聚合提供正确的
+		 * 输入。
 		 */
 		path = (Path *) create_projection_path(root,
 											   grouped_rel,
@@ -3773,8 +3493,7 @@ generate_grouped_paths(PlannerInfo *root, RelOptInfo *grouped_rel,
 											   agg_info->agg_input);
 
 		/*
-		 * qual is NIL because the HAVING clause cannot be evaluated until the
-		 * final value of the aggregate is known.
+		 * qual 为 NIL，因为在聚合的最终值已知之前无法对 HAVING 子句求值。
 		 */
 		path = (Path *) create_agg_path(root,
 										grouped_rel,
@@ -3791,16 +3510,15 @@ generate_grouped_paths(PlannerInfo *root, RelOptInfo *grouped_rel,
 	}
 
 	/*
-	 * Now add a partially-grouped HashAgg partial Path where possible
+	 * 现在在可能的情况下添加一条部分分组的 HashAgg 部分路径
 	 */
 	if (can_hash && cheapest_partial_path != NULL)
 	{
 		Path	   *path;
 
 		/*
-		 * Since the path originates from a non-grouped relation that is not
-		 * aware of eager aggregation, we must ensure that it provides the
-		 * correct input for partial aggregation.
+		 * 由于该路径源自不知道急切聚合的非分组关系，我们必须确保它为部分聚合提供正确的
+		 * 输入。
 		 */
 		path = (Path *) create_projection_path(root,
 											   grouped_rel,
@@ -3808,8 +3526,7 @@ generate_grouped_paths(PlannerInfo *root, RelOptInfo *grouped_rel,
 											   agg_info->agg_input);
 
 		/*
-		 * qual is NIL because the HAVING clause cannot be evaluated until the
-		 * final value of the aggregate is known.
+		 * qual 为 NIL，因为在聚合的最终值已知之前无法对 HAVING 子句求值。
 		 */
 		path = (Path *) create_agg_path(root,
 										grouped_rel,
@@ -3828,10 +3545,9 @@ generate_grouped_paths(PlannerInfo *root, RelOptInfo *grouped_rel,
 
 /*
  * make_rel_from_joinlist
- *	  Build access paths using a "joinlist" to guide the join path search.
+ * 	  使用 "joinlist" 指导连接路径搜索来构建访问路径。
  *
- * See comments for deconstruct_jointree() for definition of the joinlist
- * data structure.
+ * 有关 joinlist 数据结构的定义，参见 deconstruct_jointree() 的注释。
  */
 static RelOptInfo *
 make_rel_from_joinlist(PlannerInfo *root, List *joinlist)
@@ -3841,19 +3557,17 @@ make_rel_from_joinlist(PlannerInfo *root, List *joinlist)
 	ListCell   *jl;
 
 	/*
-	 * Count the number of child joinlist nodes.  This is the depth of the
-	 * dynamic-programming algorithm we must employ to consider all ways of
-	 * joining the child nodes.
+	 * 统计子 joinlist 节点的数量。这是我们必须用来考虑子结点所有连接方式的动态规划
+	 * 算法的深度。
 	 */
 	levels_needed = list_length(joinlist);
 
 	if (levels_needed <= 0)
-		return NULL;			/* nothing to do? */
+		return NULL;			/* 无需操作？ */
 
 	/*
-	 * Construct a list of rels corresponding to the child joinlist nodes.
-	 * This may contain both base rels and rels constructed according to
-	 * sub-joinlists.
+	 * 构造一个与子 joinlist 节点对应的关系列表。其中可能同时包含基关系和根据子
+	 * joinlist 构造的关系。
 	 */
 	initial_rels = NIL;
 	foreach(jl, joinlist)
@@ -3869,14 +3583,14 @@ make_rel_from_joinlist(PlannerInfo *root, List *joinlist)
 		}
 		else if (IsA(jlnode, List))
 		{
-			/* Recurse to handle subproblem */
+			/* 递归处理子问题 */
 			thisrel = make_rel_from_joinlist(root, (List *) jlnode);
 		}
 		else
 		{
 			elog(ERROR, "unrecognized joinlist node type: %d",
 				 (int) nodeTag(jlnode));
-			thisrel = NULL;		/* keep compiler quiet */
+			thisrel = NULL;		/* 让编译器保持安静 */
 		}
 
 		initial_rels = lappend(initial_rels, thisrel);
@@ -3885,18 +3599,17 @@ make_rel_from_joinlist(PlannerInfo *root, List *joinlist)
 	if (levels_needed == 1)
 	{
 		/*
-		 * Single joinlist node, so we're done.
+		 * 只有一个 joinlist 节点，因此我们已经完成。
 		 */
 		return (RelOptInfo *) linitial(initial_rels);
 	}
 	else
 	{
 		/*
-		 * Consider the different orders in which we could join the rels,
-		 * using a plugin, GEQO, or the regular join search code.
+		 * 使用插件、GEQO 或常规连接搜索代码来考虑我们可能连接这些关系的不同顺序。
 		 *
-		 * We put the initial_rels list into a PlannerInfo field because
-		 * has_legal_joinclause() needs to look at it (ugly :-().
+		 * 我们将 initial_rels 列表放入 PlannerInfo 字段中，因为 has_legal_joinclause()
+		 * 需要查看它（真难看 :-(）。
 		 */
 		root->initial_rels = initial_rels;
 
@@ -3911,32 +3624,24 @@ make_rel_from_joinlist(PlannerInfo *root, List *joinlist)
 
 /*
  * standard_join_search
- *	  Find possible joinpaths for a query by successively finding ways
- *	  to join component relations into join relations.
+ * 	  通过不断寻找将组件关系连接成连接关系的方法，查找查询的可能连接路径。
  *
- * 'levels_needed' is the number of iterations needed, ie, the number of
- *		independent jointree items in the query.  This is > 1.
+ * "levels_needed" 是所需的迭代次数，即查询中独立连接树项的数量。该值 > 1。
  *
- * 'initial_rels' is a list of RelOptInfo nodes for each independent
- *		jointree item.  These are the components to be joined together.
- *		Note that levels_needed == list_length(initial_rels).
+ * "initial_rels" 是每个独立连接树项对应的 RelOptInfo 节点列表。这些是要连接在
+ * 一起的组件。注意 levels_needed == list_length(initial_rels)。
  *
- * Returns the final level of join relations, i.e., the relation that is
- * the result of joining all the original relations together.
- * At least one implementation path must be provided for this relation and
- * all required sub-relations.
+ * 返回最终层级的连接关系，即把所有原始关系连接在一起的结果关系。必须为该关系及
+ * 所有必需的子关系提供至少一条实现路径。
  *
- * To support loadable plugins that modify planner behavior by changing the
- * join searching algorithm, we provide a hook variable that lets a plugin
- * replace or supplement this function.  Any such hook must return the same
- * final join relation as the standard code would, but it might have a
- * different set of implementation paths attached, and only the sub-joinrels
- * needed for these paths need have been instantiated.
+ * 为了支持通过改变连接搜索算法来修改规划器行为的可加载插件，我们提供了一个钩子
+ * 变量，允许插件替换或补充此函数。任何此类钩子都必须返回与标准代码相同的最终
+ * 连接关系，但它可以附加不同的实现路径集合，并且只需实例化这些路径所需的子
+ * joinrel。
  *
- * Note to plugin authors: the functions invoked during standard_join_search()
- * modify root->join_rel_list and root->join_rel_hash.  If you want to do more
- * than one join-order search, you'll probably need to save and restore the
- * original states of those data structures.  See geqo_eval() for an example.
+ * 插件作者请注意：standard_join_search() 期间调用的函数会修改
+ * root->join_rel_list 和 root->join_rel_hash。如果你想执行不止一次连接顺序搜索，
+ * 可能需要保存并恢复这些数据结构的原始状态。示例请参见 geqo_eval()。
  */
 RelOptInfo *
 standard_join_search(PlannerInfo *root, int levels_needed, List *initial_rels)
@@ -3945,21 +3650,17 @@ standard_join_search(PlannerInfo *root, int levels_needed, List *initial_rels)
 	RelOptInfo *rel;
 
 	/*
-	 * This function cannot be invoked recursively within any one planning
-	 * problem, so join_rel_level[] can't be in use already.
+	 * 此函数不能在同一个规划问题中递归调用，因此 join_rel_level[] 不可能已经被使用。
 	 */
 	Assert(root->join_rel_level == NULL);
 
 	/*
-	 * We employ a simple "dynamic programming" algorithm: we first find all
-	 * ways to build joins of two jointree items, then all ways to build joins
-	 * of three items (from two-item joins and single items), then four-item
-	 * joins, and so on until we have considered all ways to join all the
-	 * items into one rel.
+	 * 我们采用一种简单的 "动态规划" 算法：先找出由两个连接树项构建连接的所有方法，
+	 * 再找出构建三项连接的所有方法（由两项连接和单项组成），然后是四项连接，依此类推，
+	 * 直到考虑完将所有项连接成一个关系的所有方式。
 	 *
-	 * root->join_rel_level[j] is a list of all the j-item rels.  Initially we
-	 * set root->join_rel_level[1] to represent all the single-jointree-item
-	 * relations.
+	 * root->join_rel_level[j] 是所有 j 项关系的列表。最初我们将
+	 * root->join_rel_level[1] 设为表示所有单个连接树项关系。
 	 */
 	root->join_rel_level = (List **) palloc0((levels_needed + 1) * sizeof(List *));
 
@@ -3970,25 +3671,20 @@ standard_join_search(PlannerInfo *root, int levels_needed, List *initial_rels)
 		ListCell   *lc;
 
 		/*
-		 * Determine all possible pairs of relations to be joined at this
-		 * level, and build paths for making each one from every available
-		 * pair of lower-level relations.
+		 * 确定此层级上所有可能被连接的关系对，并从每一对可用的低层级关系构建生成它们的
+		 * 路径。
 		 */
 		join_search_one_level(root, lev);
 
 		/*
-		 * Run generate_partitionwise_join_paths() and
-		 * generate_useful_gather_paths() for each just-processed joinrel.  We
-		 * could not do this earlier because both regular and partial paths
-		 * can get added to a particular joinrel at multiple times within
-		 * join_search_one_level.
+		 * 对每个刚处理过的 joinrel 运行 generate_partitionwise_join_paths() 和
+		 * generate_useful_gather_paths()。我们此前不能执行这些操作，因为在
+		 * join_search_one_level 内可能会多次向某个特定 joinrel 添加常规路径和部分路径。
 		 *
-		 * After that, we're done creating paths for the joinrel, so run
-		 * set_cheapest().
+		 * 此后，我们已完成为该 joinrel 创建路径，因此运行 set_cheapest()。
 		 *
-		 * In addition, we also run generate_grouped_paths() for the grouped
-		 * relation of each just-processed joinrel, and run set_cheapest() for
-		 * the grouped relation afterwards.
+		 * 此外，我们还会为每个刚处理过的 joinrel 的分组关系运行
+		 * generate_grouped_paths()，并在之后为该分组关系运行 set_cheapest()。
 		 */
 		foreach(lc, root->join_rel_level[lev])
 		{
@@ -3998,26 +3694,23 @@ standard_join_search(PlannerInfo *root, int levels_needed, List *initial_rels)
 
 			is_top_rel = bms_equal(rel->relids, root->all_query_rels);
 
-			/* Create paths for partitionwise joins. */
+			/* 为分区连接创建路径。 */
 			generate_partitionwise_join_paths(root, rel);
 
 			/*
-			 * Except for the topmost scan/join rel, consider gathering
-			 * partial paths.  We'll do the same for the topmost scan/join rel
-			 * once we know the final targetlist (see grouping_planner's and
-			 * its call to apply_scanjoin_target_to_paths).
+			 * 除最顶层的扫描/连接关系外，考虑汇总部分路径。一旦我们知道了最终目标列表，
+			 * 就会对最顶层的扫描/连接关系做同样的处理（参见 grouping_planner 及其对
+			 * apply_scanjoin_target_to_paths 的调用）。
 			 */
 			if (!is_top_rel)
 				generate_useful_gather_paths(root, rel, false);
 
-			/* Find and save the cheapest paths for this rel */
+			/* 查找并保存此关系的代价最低路径 */
 			set_cheapest(rel);
 
 			/*
-			 * Except for the topmost scan/join rel, consider generating
-			 * partial aggregation paths for the grouped relation on top of
-			 * the paths of this rel.  After that, we're done creating paths
-			 * for the grouped relation, so run set_cheapest().
+			 * 除最顶层的扫描/连接关系外，考虑在此关系的路径之上为分组关系生成部分聚合路径。
+			 * 此后我们已完成为该分组关系创建路径，因此运行 set_cheapest()。
 			 */
 			if (rel->grouped_rel != NULL && !is_top_rel)
 			{
@@ -4036,7 +3729,7 @@ standard_join_search(PlannerInfo *root, int levels_needed, List *initial_rels)
 	}
 
 	/*
-	 * We should have a single rel at the final level.
+	 * 最终层级应该只有一个关系。
 	 */
 	if (root->join_rel_level[levels_needed] == NIL)
 		elog(ERROR, "failed to build any %d-way joins", levels_needed);
@@ -4050,88 +3743,66 @@ standard_join_search(PlannerInfo *root, int levels_needed, List *initial_rels)
 }
 
 /*****************************************************************************
- *			PUSHING QUALS DOWN INTO SUBQUERIES
+ * 			将过滤条件下推到子查询中
  *****************************************************************************/
 
 /*
- * subquery_is_pushdown_safe - is a subquery safe for pushing down quals?
+ * subquery_is_pushdown_safe - 子查询是否可以安全地下推过滤条件？
  *
- * subquery is the particular component query being checked.  topquery
- * is the top component of a set-operations tree (the same Query if no
- * set-op is involved).
+ * subquery 是正在检查的特定组件查询。topquery 是集合操作树的顶层组件（如果不
+ * 涉及集合操作，则为同一个 Query）。
  *
- * Conditions checked here:
+ * 这里检查的条件如下：
  *
- * 1. If the subquery has a LIMIT clause, we must not push down any quals,
- * since that could change the set of rows returned.
+ * 1. 如果子查询有 LIMIT 子句，我们不得下推任何过滤条件，因为那可能会改变返回
+ * 的行集合。
  *
- * 2. If the subquery contains EXCEPT or EXCEPT ALL set ops we cannot push
- * quals into it, because that could change the results.
+ * 2. 如果子查询包含 EXCEPT 或 EXCEPT ALL 集合操作，我们无法将过滤条件下推到
+ * 其中，因为那可能会改变结果。
  *
- * 3. If the subquery uses DISTINCT, we cannot push volatile quals into it.
- * This is because upper-level quals should semantically be evaluated only
- * once per distinct row, not once per original row, and if the qual is
- * volatile then extra evaluations could change the results.  (This issue
- * does not apply to other forms of aggregation such as GROUP BY, because
- * when those are present we push into HAVING not WHERE, so that the quals
- * are still applied after aggregation.)
+ * 3. 如果子查询使用 DISTINCT，我们无法将易变过滤条件下推到其中。这是因为从语义
+ * 上讲，上层过滤条件应当对每个去重行仅求值一次，而不是对每个原始行求值一次；
+ * 如果过滤条件是易变的，额外的求值可能会改变结果。（此问题不适用于 GROUP BY 等
+ * 其他聚合形式，因为存在那些形式时我们将条件下推到 HAVING 而不是 WHERE，因此
+ * 过滤条件仍在聚合之后应用。）
  *
- * 4. If the subquery contains window functions, we cannot push volatile quals
- * into it.  The issue here is a bit different from DISTINCT: a volatile qual
- * might succeed for some rows of a window partition and fail for others,
- * thereby changing the partition contents and thus the window functions'
- * results for rows that remain.
+ * 4. 如果子查询包含窗口函数，我们无法将易变过滤条件下推到其中。这里的问题与
+ * DISTINCT 略有不同：易变过滤条件可能对窗口分区中的某些行成立而对另一些行失败，
+ * 从而改变分区内容，进而改变其余行上的窗口函数结果。
  *
- * 5. If the subquery contains any set-returning functions in its targetlist,
- * we cannot push volatile quals into it.  That would push them below the SRFs
- * and thereby change the number of times they are evaluated.  Also, a
- * volatile qual could succeed for some SRF output rows and fail for others,
- * a behavior that cannot occur if it's evaluated before SRF expansion.
+ * 5. 如果子查询在其目标列表中包含任何集合返回函数（SRF），我们无法将易变过滤
+ * 条件下推到其中。那样会将它们推到 SRF 下方，从而改变其求值次数。此外，易变
+ * 过滤条件可能对某些 SRF 输出行成立而对另一些行失败，如果它在 SRF 展开之前求值
+ * 就不会出现这种行为。
  *
- * 6. If the subquery has nonempty grouping sets, we cannot push down any
- * quals.  The concern here is that a qual referencing a "constant" grouping
- * column could get constant-folded, which would be improper because the value
- * is potentially nullable by grouping-set expansion.  This restriction could
- * be removed if we had a parsetree representation that shows that such
- * grouping columns are not really constant.  (There are other ideas that
- * could be used to relax this restriction, but that's the approach most
- * likely to get taken in the future.  Note that there's not much to be gained
- * so long as subquery_planner can't move HAVING clauses to WHERE within such
- * a subquery.)
+ * 6. 如果子查询有非空分组集，我们无法下推任何过滤条件。这里的担忧是引用 "常量"
+ * 分组列的过滤条件可能会被常量折叠，这并不妥当，因为该值在分组集展开时可能为
+ * NULL。如果我们拥有一种语法解析树表示法来表明这类分组列并非真正的常量，就可以
+ * 移除这一限制。（还有其他思路可以放宽此限制，但这是未来最可能采用的方法。注意
+ * 只要 subquery_planner 还不能在此类子查询内将 HAVING 子句移动到 WHERE，收益
+ * 就不会太大。）
  *
- * In addition, we make several checks on the subquery's output columns to see
- * if it is safe to reference them in pushed-down quals.  If output column k
- * is found to be unsafe to reference, we set the reason for that inside
- * safetyInfo->unsafeFlags[k], but we don't reject the subquery overall since
- * column k might not be referenced by some/all quals.  The unsafeFlags[]
- * array will be consulted later by qual_is_pushdown_safe().  It's better to
- * do it this way than to make the checks directly in qual_is_pushdown_safe(),
- * because when the subquery involves set operations we have to check the
- * output expressions in each arm of the set op.
+ * 此外，我们对子查询的输出列进行多项检查，以查看在下推过滤条件中引用它们是否
+ * 安全。如果发现输出列 k 引用不安全，就在 safetyInfo->unsafeFlags[k] 中设置
+ * 相应原因，但不会整体拒绝该子查询，因为部分或全部过滤条件可能并未引用列 k。
+ * unsafeFlags[] 数组稍后将由 qual_is_pushdown_safe() 查阅。这样做比直接在
+ * qual_is_pushdown_safe() 中检查更好，因为当子查询涉及集合操作时，我们必须检查
+ * 集合操作每个分支中的输出表达式。
  *
- * Note: pushing quals into a DISTINCT subquery is theoretically dubious:
- * we're effectively assuming that the quals cannot distinguish values that
- * the DISTINCT's equality operator sees as equal, yet there are many
- * counterexamples to that assumption.  However use of such a qual with a
- * DISTINCT subquery would be unsafe anyway, since there's no guarantee which
- * "equal" value will be chosen as the output value by the DISTINCT operation.
- * So we don't worry too much about that.  Another objection is that if the
- * qual is expensive to evaluate, running it for each original row might cost
- * more than we save by eliminating rows before the DISTINCT step.  But it
- * would be very hard to estimate that at this stage, and in practice pushdown
- * seldom seems to make things worse, so we ignore that problem too.
+ * 注意：向 DISTINCT 子查询下推过滤条件在理论上是值得怀疑的：我们实际上假定了
+ * 过滤条件无法区分 DISTINCT 等值操作符视为相等的值，但该假设存在许多反例。不过
+ * 无论如何，在 DISTINCT 子查询上使用这样的过滤条件本来就是不安全的，因为无法保证
+ * DISTINCT 操作会选择哪个 "相等" 值作为输出值。因此我们不必太担心这一点。另一个
+ * 反对意见是，如果过滤条件求值代价很高，对每个原始行运行它所花的代价可能高于在
+ * DISTINCT 步骤之前消除行所节省的代价。但在此阶段很难对此进行估算，而且实践中
+ * 下推似乎很少让情况变差，所以我们也忽略这个问题。
  *
- * Note: likewise, pushing quals into a subquery with window functions is a
- * bit dubious: the quals might remove some rows of a window partition while
- * leaving others, causing changes in the window functions' results for the
- * surviving rows.  We insist that such a qual reference only partitioning
- * columns, but again that only protects us if the qual does not distinguish
- * values that the partitioning equality operator sees as equal.  The risks
- * here are perhaps larger than for DISTINCT, since no de-duplication of rows
- * occurs and thus there is no theoretical problem with such a qual.  But
- * we'll do this anyway because the potential performance benefits are very
- * large, and we've seen no field complaints about the longstanding comparable
- * behavior with DISTINCT.
+ * 注意：同样，向包含窗口函数的子查询下推过滤条件也有点可疑：过滤条件可能会移除
+ * 窗口分区中的某些行而保留其他行，导致幸存行上的窗口函数结果发生变化。我们坚持
+ * 要求此类过滤条件仅引用分区列，但同样，这仅在过滤条件无法区分分区等值操作符
+ * 视为相等的值时才能保护我们。这里的风险或许比 DISTINCT 更大，因为没有发生行
+ * 去重，因此此类过滤条件在理论上并不存在问题。但我们仍然这样做，因为潜在的性能
+ * 收益非常大，而且长期以来 DISTINCT 的类似行为没有收到过现场投诉。
  */
 static bool
 subquery_is_pushdown_safe(Query *subquery, Query *topquery,
@@ -4139,33 +3810,32 @@ subquery_is_pushdown_safe(Query *subquery, Query *topquery,
 {
 	SetOperationStmt *topop;
 
-	/* Check point 1 */
+	/* 检查条件 1 */
 	if (subquery->limitOffset != NULL || subquery->limitCount != NULL)
 		return false;
 
-	/* Check point 6 */
+	/* 检查条件 6 */
 	if (subquery->groupClause && subquery->groupingSets)
 		return false;
 
-	/* Check points 3, 4, and 5 */
+	/* 检查条件 3、4 和 5 */
 	if (subquery->distinctClause ||
 		subquery->hasWindowFuncs ||
 		subquery->hasTargetSRFs)
 		safetyInfo->unsafeVolatile = true;
 
 	/*
-	 * If we're at a leaf query, check for unsafe expressions in its target
-	 * list, and mark any reasons why they're unsafe in unsafeFlags[].
-	 * (Non-leaf nodes in setop trees have only simple Vars in their tlists,
-	 * so no need to check them.)
+	 * 如果我们位于叶子查询，检查其目标列表中的不安全表达式，并将它们不安全的任何原因
+	 * 标记在 unsafeFlags[] 中。（setop 树中的非叶子节点在其目标列表中仅包含简单 Var，
+	 * 因此无需检查它们。）
 	 */
 	if (subquery->setOperations == NULL)
 		check_output_expressions(subquery, safetyInfo);
 
-	/* Are we at top level, or looking at a setop component? */
+	/* 我们是在顶层，还是在查看 setop 组件？ */
 	if (subquery == topquery)
 	{
-		/* Top level, so check any component queries */
+		/* 顶层，因此检查所有组件查询 */
 		if (subquery->setOperations != NULL)
 			if (!recurse_pushdown_safe(subquery->setOperations, topquery,
 									   safetyInfo))
@@ -4173,10 +3843,10 @@ subquery_is_pushdown_safe(Query *subquery, Query *topquery,
 	}
 	else
 	{
-		/* Setop component must not have more components (too weird) */
+		/* setop 组件不得再包含更多组件（太怪异了） */
 		if (subquery->setOperations != NULL)
 			return false;
-		/* Check whether setop component output types match top level */
+		/* 检查 setop 组件输出类型是否与顶层匹配 */
 		topop = castNode(SetOperationStmt, topquery->setOperations);
 		Assert(topop);
 		compare_tlist_datatypes(subquery->targetList,
@@ -4187,7 +3857,7 @@ subquery_is_pushdown_safe(Query *subquery, Query *topquery,
 }
 
 /*
- * Helper routine to recurse through setOperations tree
+ * 用于在 setOperations 树中递归的辅助例程
  */
 static bool
 recurse_pushdown_safe(Node *setOp, Query *topquery,
@@ -4206,10 +3876,10 @@ recurse_pushdown_safe(Node *setOp, Query *topquery,
 	{
 		SetOperationStmt *op = (SetOperationStmt *) setOp;
 
-		/* EXCEPT is no good (point 2 for subquery_is_pushdown_safe) */
+		/* EXCEPT 不可行（subquery_is_pushdown_safe 的条件 2） */
 		if (op->op == SETOP_EXCEPT)
 			return false;
-		/* Else recurse */
+		/* 否则继续递归 */
 		if (!recurse_pushdown_safe(op->larg, topquery, safetyInfo))
 			return false;
 		if (!recurse_pushdown_safe(op->rarg, topquery, safetyInfo))
@@ -4224,39 +3894,29 @@ recurse_pushdown_safe(Node *setOp, Query *topquery,
 }
 
 /*
- * check_output_expressions - check subquery's output expressions for safety
+ * check_output_expressions - 检查子查询的输出表达式是否安全
  *
- * There are several cases in which it's unsafe to push down an upper-level
- * qual if it references a particular output column of a subquery.  We check
- * each output column of the subquery and set flags in unsafeFlags[k] when we
- * see that column is unsafe for a pushed-down qual to reference.  The
- * conditions checked here are:
+ * 在几种情况下，如果上层过滤条件引用了子查询的某个特定输出列，则下推该过滤条件
+ * 是不安全的。我们检查子查询的每个输出列，当发现某列不适合被下推过滤条件引用时，
+ * 就在 unsafeFlags[k] 中设置标志。这里检查的条件如下：
  *
- * 1. We must not push down any quals that refer to subselect outputs that
- * return sets, else we'd introduce functions-returning-sets into the
- * subquery's WHERE/HAVING quals.
+ * 1. 我们不得下推引用返回集合的子选择输出的任何过滤条件，否则会在子查询的
+ * WHERE/HAVING 过滤条件中引入集合返回函数。
  *
- * 2. We must not push down any quals that refer to subselect outputs that
- * contain volatile functions, for fear of introducing strange results due
- * to multiple evaluation of a volatile function.
+ * 2. 我们不得下推引用包含易变函数的子选择输出的任何过滤条件，以免因易变函数被
+ * 多次求值而产生奇怪的结果。
  *
- * 3. If the subquery uses DISTINCT ON, we must not push down any quals that
- * refer to non-DISTINCT output columns, because that could change the set
- * of rows returned.  (This condition is vacuous for DISTINCT, because then
- * there are no non-DISTINCT output columns, so we needn't check.  Note that
- * subquery_is_pushdown_safe already reported that we can't use volatile
- * quals if there's DISTINCT or DISTINCT ON.)
+ * 3. 如果子查询使用 DISTINCT ON，我们不得下推引用非 DISTINCT 输出列的任何过滤
+ * 条件，因为那可能会改变返回的行集合。（对于 DISTINCT 此条件是空泛的，因为此时
+ * 不存在非 DISTINCT 输出列，所以我们无需检查。注意 subquery_is_pushdown_safe
+ * 已经报告过在存在 DISTINCT 或 DISTINCT ON 时无法使用易变过滤条件。）
  *
- * 4. If the subquery has any window functions, we must not push down quals
- * that reference any output columns that are not listed in all the subquery's
- * window PARTITION BY clauses.  We can push down quals that use only
- * partitioning columns because they should succeed or fail identically for
- * every row of any one window partition, and totally excluding some
- * partitions will not change a window function's results for remaining
- * partitions.  (Again, this also requires nonvolatile quals, but
- * subquery_is_pushdown_safe handles that.).  Subquery columns marked as
- * unsafe for this reason can still have WindowClause run conditions pushed
- * down.
+ * 4. 如果子查询包含任何窗口函数，我们不得下推引用未列在子查询所有窗口
+ * PARTITION BY 子句中的任何输出列的过滤条件。我们可以下推仅使用分区列的过滤条件，
+ * 因为它们对任一窗口分区中的每一行都应同样成立或同样失败，而整体排除某些分区不会
+ * 改变其余分区上的窗口函数结果。（同样，这也要求过滤条件是非易变的，但
+ * subquery_is_pushdown_safe 会处理这一点。）出于此原因被标记为不安全的子查询列
+ * 仍可以下推 WindowClause 运行条件。
  */
 static void
 check_output_expressions(Query *subquery, pushdown_safety_info *safetyInfo)
@@ -4265,28 +3925,22 @@ check_output_expressions(Query *subquery, pushdown_safety_info *safetyInfo)
 	ListCell   *lc;
 
 	/*
-	 * We must be careful with grouping Vars and join alias Vars in the
-	 * subquery's outputs, as they hide the underlying expressions.
+	 * 我们必须小心对待子查询输出中的分组 Var 和连接别名 Var，因为它们隐藏了底层
+	 * 表达式。
 	 *
-	 * We need to expand grouping Vars to their underlying expressions (the
-	 * grouping clauses) because the grouping expressions themselves might be
-	 * volatile or set-returning.  However, we do not need to expand join
-	 * alias Vars, as their underlying structure does not introduce volatile
-	 * or set-returning functions at the current level.
+	 * 我们需要将分组 Var 展开为其底层表达式（分组子句），因为分组表达式本身可能是
+	 * 易变的或返回集合的。不过，我们无需展开连接别名 Var，因为它们的底层结构不会在
+	 * 当前层级引入易变函数或集合返回函数。
 	 *
-	 * In neither case do we need to recursively examine the Vars contained in
-	 * these underlying expressions.  Even if they reference outputs from
-	 * lower-level subqueries (at any depth), those references are guaranteed
-	 * not to expand to volatile or set-returning functions, because
-	 * subqueries containing such functions in their targetlists are never
-	 * pulled up.
+	 * 在这两种情况下，我们都无需递归检查这些底层表达式中包含的 Var。即使它们引用了
+	 * 更低层子查询（任意深度）的输出，这些引用也保证不会展开为易变函数或集合返回函数，
+	 * 因为目标列表中包含此类函数的子查询永远不会被上拉。
 	 */
 	if (subquery->hasGroupRTE)
 	{
 		/*
-		 * We can safely pass NULL for the root here.  This function uses the
-		 * expanded expressions solely to check for volatile or set-returning
-		 * functions, which is independent of the Vars' nullingrels.
+		 * 这里可以安全地为 root 传递 NULL。该函数仅使用展开后的表达式来检查易变函数或
+		 * 集合返回函数，这与 Var 的 nullingrels 无关。
 		 */
 		flattened_targetList = (List *)
 			flatten_group_exprs(NULL, subquery, (Node *) subquery->targetList);
@@ -4297,9 +3951,9 @@ check_output_expressions(Query *subquery, pushdown_safety_info *safetyInfo)
 		TargetEntry *tle = (TargetEntry *) lfirst(lc);
 
 		if (tle->resjunk)
-			continue;			/* ignore resjunk columns */
+			continue;			/* 忽略 resjunk 列 */
 
-		/* Functions returning sets are unsafe (point 1) */
+		/* 集合返回函数不安全（条件 1） */
 		if (subquery->hasTargetSRFs &&
 			(safetyInfo->unsafeFlags[tle->resno] &
 			 UNSAFE_HAS_SET_FUNC) == 0 &&
@@ -4309,7 +3963,7 @@ check_output_expressions(Query *subquery, pushdown_safety_info *safetyInfo)
 			continue;
 		}
 
-		/* Volatile functions are unsafe (point 2) */
+		/* 易变函数不安全（条件 2） */
 		if ((safetyInfo->unsafeFlags[tle->resno] &
 			 UNSAFE_HAS_VOLATILE_FUNC) == 0 &&
 			contain_volatile_functions((Node *) tle->expr))
@@ -4318,24 +3972,24 @@ check_output_expressions(Query *subquery, pushdown_safety_info *safetyInfo)
 			continue;
 		}
 
-		/* If subquery uses DISTINCT ON, check point 3 */
+		/* 如果子查询使用 DISTINCT ON，检查条件 3 */
 		if (subquery->hasDistinctOn &&
 			(safetyInfo->unsafeFlags[tle->resno] &
 			 UNSAFE_NOTIN_DISTINCTON_CLAUSE) == 0 &&
 			!targetIsInSortList(tle, InvalidOid, subquery->distinctClause))
 		{
-			/* non-DISTINCT column, so mark it unsafe */
+			/* 非 DISTINCT 列，因此标记为不安全 */
 			safetyInfo->unsafeFlags[tle->resno] |= UNSAFE_NOTIN_DISTINCTON_CLAUSE;
 			continue;
 		}
 
-		/* If subquery uses window functions, check point 4 */
+		/* 如果子查询使用窗口函数，检查条件 4 */
 		if (subquery->hasWindowFuncs &&
 			(safetyInfo->unsafeFlags[tle->resno] &
 			 UNSAFE_NOTIN_PARTITIONBY_CLAUSE) == 0 &&
 			!targetIsInAllPartitionLists(tle, subquery))
 		{
-			/* not present in all PARTITION BY clauses, so mark it unsafe */
+			/* 未出现在所有 PARTITION BY 子句中，因此标记为不安全 */
 			safetyInfo->unsafeFlags[tle->resno] |= UNSAFE_NOTIN_PARTITIONBY_CLAUSE;
 			continue;
 		}
@@ -4343,21 +3997,18 @@ check_output_expressions(Query *subquery, pushdown_safety_info *safetyInfo)
 }
 
 /*
- * For subqueries using UNION/UNION ALL/INTERSECT/INTERSECT ALL, we can
- * push quals into each component query, but the quals can only reference
- * subquery columns that suffer no type coercions in the set operation.
- * Otherwise there are possible semantic gotchas.  So, we check the
- * component queries to see if any of them have output types different from
- * the top-level setop outputs.  We set the UNSAFE_TYPE_MISMATCH bit in
- * unsafeFlags[k] if column k has different type in any component.
+ * 对于使用 UNION/UNION ALL/INTERSECT/INTERSECT ALL 的子查询，我们可以将过滤条件
+ * 下推到每个组件查询中，但过滤条件只能引用在集合操作中不经历类型强制转换的子查询
+ * 列。否则可能会有语义陷阱。因此，我们检查组件查询，看它们中是否有任何列的输出
+ * 类型与顶层 setop 输出不同。如果列 k 在任何组件中具有不同类型，就在
+ * unsafeFlags[k] 中设置 UNSAFE_TYPE_MISMATCH 位。
  *
- * We don't have to care about typmods here: the only allowed difference
- * between set-op input and output typmods is input is a specific typmod
- * and output is -1, and that does not require a coercion.
+ * 这里无需关心 typmod：集合操作输入与输出 typmod 之间唯一允许的差异是输入为特定
+ * typmod 而输出为 -1，这不需要类型强制转换。
  *
- * tlist is a subquery tlist.
- * colTypes is an OID list of the top-level setop's output column types.
- * safetyInfo is the pushdown_safety_info to set unsafeFlags[] for.
+ * tlist 是子查询的目标列表。
+ * colTypes 是顶层 setop 输出列类型的 OID 列表。
+ * safetyInfo 是要为其设置 unsafeFlags[] 的 pushdown_safety_info。
  */
 static void
 compare_tlist_datatypes(List *tlist, List *colTypes,
@@ -4371,7 +4022,7 @@ compare_tlist_datatypes(List *tlist, List *colTypes,
 		TargetEntry *tle = (TargetEntry *) lfirst(l);
 
 		if (tle->resjunk)
-			continue;			/* ignore resjunk columns */
+			continue;			/* 忽略 resjunk 列 */
 		if (colType == NULL)
 			elog(ERROR, "wrong number of tlist entries");
 		if (exprType((Node *) tle->expr) != lfirst_oid(colType))
@@ -4384,13 +4035,11 @@ compare_tlist_datatypes(List *tlist, List *colTypes,
 
 /*
  * targetIsInAllPartitionLists
- *		True if the TargetEntry is listed in the PARTITION BY clause
- *		of every window defined in the query.
+ * 		如果 TargetEntry 列在查询中定义的每个窗口的 PARTITION BY 子句中，则
+ * 		返回 true。
  *
- * It would be safe to ignore windows not actually used by any window
- * function, but it's not easy to get that info at this stage; and it's
- * unlikely to be useful to spend any extra cycles getting it, since
- * unreferenced window definitions are probably infrequent in practice.
+ * 忽略实际上未被任何窗口函数使用的窗口是安全的，但在此阶段不易获取该信息；而且
+ * 未被引用的窗口定义在实践中可能很少见，因此不太可能值得花费额外周期去获取它。
  */
 static bool
 targetIsInAllPartitionLists(TargetEntry *tle, Query *query)
@@ -4408,42 +4057,33 @@ targetIsInAllPartitionLists(TargetEntry *tle, Query *query)
 }
 
 /*
- * qual_is_pushdown_safe - is a particular rinfo safe to push down?
+ * qual_is_pushdown_safe - 某个特定的 rinfo 是否可以安全地下推？
  *
- * rinfo is a restriction clause applying to the given subquery (whose RTE
- * has index rti in the parent query).
+ * rinfo 是应用于给定子查询（其 RTE 在父查询中的索引为 rti）的约束子句。
  *
- * Conditions checked here:
+ * 这里检查的条件如下：
  *
- * 1. rinfo's clause must not contain any SubPlans (mainly because it's
- * unclear that it will work correctly: SubLinks will already have been
- * transformed into SubPlans in the qual, but not in the subquery).  Note that
- * SubLinks that transform to initplans are safe, and will be accepted here
- * because what we'll see in the qual is just a Param referencing the initplan
- * output.
+ * 1. rinfo 的子句不得包含任何 SubPlan（主要是因为不清楚它是否能正常工作：
+ * SubLink 在过滤条件中已经转换为 SubPlan，但在子查询中还没有）。注意会转换为
+ * InitPlan 的 SubLink 是安全的，且在这里会被接受，因为我们在过滤条件中看到的
+ * 只是一个引用 InitPlan 输出的 Param。
  *
- * 2. If unsafeVolatile is set, rinfo's clause must not contain any volatile
- * functions.
+ * 2. 如果设置了 unsafeVolatile，rinfo 的子句不得包含任何易变函数。
  *
- * 3. If unsafeLeaky is set, rinfo's clause must not contain any leaky
- * functions that are passed Var nodes, and therefore might reveal values from
- * the subquery as side effects.
+ * 3. 如果设置了 unsafeLeaky，rinfo 的子句不得包含任何传入了 Var 节点、从而可能
+ * 作为副作用泄漏子查询中值的泄漏函数。
  *
- * 4. rinfo's clause must not refer to the whole-row output of the subquery
- * (since there is no easy way to name that within the subquery itself).
+ * 4. rinfo 的子句不得引用子查询的整行输出（因为在子查询内部没有简单的方法来引用
+ * 它）。
  *
- * 5. rinfo's clause must not refer to any subquery output columns that were
- * found to be unsafe to reference by subquery_is_pushdown_safe().
+ * 5. rinfo 的子句不得引用 subquery_is_pushdown_safe() 发现不安全引用的任何子查询
+ * 输出列。
  *
- * 6. If the subquery has a grouping layer (DISTINCT, DISTINCT ON, window
- * PARTITION BY, or a set operation that groups rows by equality), rinfo's
- * clause must not apply a different equivalence relation to a grouping column
- * than the grouping uses; otherwise it would distinguish rows the grouping
- * considers equal, and pushing such a clause past the grouping would drop
- * members of a group and change which row becomes the group's representative
- * (or, for window functions, change per-partition values such as ranks and
- * counts).  See expression_has_grouping_conflict for the kinds of conflict
- * detected.
+ * 6. 如果子查询具有分组层（DISTINCT、DISTINCT ON、窗口 PARTITION BY，或通过等值
+ * 对行进行分组的集合操作），rinfo 的子句不得对分组列应用与分组所不同的等价关系；
+ * 否则它会区分分组视为相等的行，将该子句推过分组会丢弃组内成员并改变哪一行成为组
+ * 的代表（或者对于窗口函数，会改变排名和计数等每个分区的值）。检测到的冲突种类
+ * 参见 expression_has_grouping_conflict。
  */
 static pushdown_safe_type
 qual_is_pushdown_safe(Query *subquery, Index rti, RestrictInfo *rinfo,
@@ -4454,30 +4094,27 @@ qual_is_pushdown_safe(Query *subquery, Index rti, RestrictInfo *rinfo,
 	List	   *vars;
 	ListCell   *vl;
 
-	/* Refuse subselects (point 1) */
+	/* 拒绝子选择（条件 1） */
 	if (contain_subplans(qual))
 		return PUSHDOWN_UNSAFE;
 
-	/* Refuse volatile quals if we found they'd be unsafe (point 2) */
+	/* 如果发现易变过滤条件不安全则拒绝（条件 2） */
 	if (safetyInfo->unsafeVolatile &&
 		contain_volatile_functions((Node *) rinfo))
 		return PUSHDOWN_UNSAFE;
 
-	/* Refuse leaky quals if told to (point 3) */
+	/* 如果被告知则拒绝泄漏过滤条件（条件 3） */
 	if (safetyInfo->unsafeLeaky &&
 		contain_leaked_vars(qual))
 		return PUSHDOWN_UNSAFE;
 
 	/*
-	 * Examine all Vars used in clause.  Since it's a restriction clause, all
-	 * such Vars must refer to subselect output columns ... unless this is
-	 * part of a LATERAL subquery, in which case there could be lateral
-	 * references.
+	 * 检查子句中使用的所有 Var。由于这是一个约束子句，所有此类 Var 都必须引用子选择
+	 * 输出列……除非这是 LATERAL 子查询的一部分，这种情况下可能存在横向引用。
 	 *
-	 * By omitting the relevant flags, this also gives us a cheap sanity check
-	 * that no aggregates or window functions appear in the qual.  Those would
-	 * be unsafe to push down, but at least for the moment we could never see
-	 * any in a qual anyhow.
+	 * 通过省略相关标志，这也为我们提供了一项廉价的健全性检查，确保过滤条件中没有出现
+	 * 聚合或窗口函数。下推这些函数是不安全的，不过至少目前我们在过滤条件中无论如何
+	 * 都不会看到它们。
 	 */
 	vars = pull_var_clause(qual, PVC_INCLUDE_PLACEHOLDERS);
 	foreach(vl, vars)
@@ -4485,11 +4122,9 @@ qual_is_pushdown_safe(Query *subquery, Index rti, RestrictInfo *rinfo,
 		Var		   *var = (Var *) lfirst(vl);
 
 		/*
-		 * XXX Punt if we find any PlaceHolderVars in the restriction clause.
-		 * It's not clear whether a PHV could safely be pushed down, and even
-		 * less clear whether such a situation could arise in any cases of
-		 * practical interest anyway.  So for the moment, just refuse to push
-		 * down.
+		 * XXX 如果在约束子句中发现任何 PlaceHolderVar，就放弃下推。不清楚 PHV 是否可以
+		 * 安全地下推，更不清楚这种情况是否会出现在任何实际感兴趣的案例中。因此目前直接
+		 * 拒绝下推。
 		 */
 		if (!IsA(var, Var))
 		{
@@ -4498,10 +4133,9 @@ qual_is_pushdown_safe(Query *subquery, Index rti, RestrictInfo *rinfo,
 		}
 
 		/*
-		 * Punt if we find any lateral references.  It would be safe to push
-		 * these down, but we'd have to convert them into outer references,
-		 * which subquery_push_qual lacks the infrastructure to do.  The case
-		 * arises so seldom that it doesn't seem worth working hard on.
+		 * 如果发现任何横向引用，就放弃下推。下推它们本是安全的，但我们必须将其转换为外层
+		 * 引用，而 subquery_push_qual 缺乏这样做的基础设施。这种情况出现得很少，似乎不
+		 * 值得花大力气处理。
 		 */
 		if (var->varno != rti)
 		{
@@ -4509,17 +4143,17 @@ qual_is_pushdown_safe(Query *subquery, Index rti, RestrictInfo *rinfo,
 			break;
 		}
 
-		/* Subqueries have no system columns */
+		/* 子查询没有系统列 */
 		Assert(var->varattno >= 0);
 
-		/* Check point 4 */
+		/* 检查条件 4 */
 		if (var->varattno == 0)
 		{
 			safe = PUSHDOWN_UNSAFE;
 			break;
 		}
 
-		/* Check point 5 */
+		/* 检查条件 5 */
 		if (safetyInfo->unsafeFlags[var->varattno] != 0)
 		{
 			if (safetyInfo->unsafeFlags[var->varattno] &
@@ -4531,16 +4165,16 @@ qual_is_pushdown_safe(Query *subquery, Index rti, RestrictInfo *rinfo,
 			}
 			else
 			{
-				/* UNSAFE_NOTIN_PARTITIONBY_CLAUSE is ok for run conditions */
+				/* UNSAFE_NOTIN_PARTITIONBY_CLAUSE 对于运行条件是允许的 */
 				safe = PUSHDOWN_WINDOWCLAUSE_RUNCOND;
-				/* don't break, we might find another Var that's unsafe */
+				/* 不要 break，我们可能还会发现另一个不安全的 Var */
 			}
 		}
 	}
 
 	list_free(vars);
 
-	/* Check point 6 */
+	/* 检查条件 6 */
 	if (safe == PUSHDOWN_SAFE &&
 		(subquery->hasWindowFuncs ||
 		 subquery->distinctClause != NIL ||
@@ -4557,13 +4191,12 @@ qual_is_pushdown_safe(Query *subquery, Index rti, RestrictInfo *rinfo,
 
 /*
  * pushdown_var_grouping_eqop
- *		grouping_eqop_callback for qual_is_pushdown_safe.
+ * 		qual_is_pushdown_safe 的 grouping_eqop_callback。
  *
- * Returns the grouping equality operator for 'var' if it references a subquery
- * output column that participates in the subquery's grouping layer; InvalidOid
- * otherwise.
+ * 如果 "var" 引用了参与子查询分组层的子查询输出列，则返回其分组等值操作符；
+ * 否则返回 InvalidOid。
  *
- * 'context' is the subquery Query whose pushdown safety we're checking.
+ * "context" 是我们正在检查下推安全性的子查询 Query。
  */
 static Oid
 pushdown_var_grouping_eqop(Var *var, void *context)
@@ -4577,8 +4210,7 @@ pushdown_var_grouping_eqop(Var *var, void *context)
 	eqop = subquery_column_grouping_eqop(subquery, var->varattno);
 
 	/*
-	 * qual_is_pushdown_safe ensures any level-0 subquery Var that reaches us
-	 * references a grouping column.
+	 * qual_is_pushdown_safe 确保到达此处的任何第 0 层子查询 Var 都引用一个分组列。
 	 */
 	Assert(OidIsValid(eqop));
 
@@ -4587,16 +4219,14 @@ pushdown_var_grouping_eqop(Var *var, void *context)
 
 /*
  * subquery_column_grouping_eqop
- *		Return the equality operator that the subquery uses to group rows on
- *		the given output column, or InvalidOid if the column doesn't
- *		participate in any grouping mechanism.
+ * 		返回子查询在给定输出列上用于对行分组的等值操作符；如果该列不参与任何
+ * 		分组机制，则返回 InvalidOid。
  *
- * A subquery output column is grouping-relevant if it appears in
- * subquery->distinctClause (covering both DISTINCT and DISTINCT ON), in every
- * window's PARTITION BY clause, or is grouped by some node in a set-operation
- * tree.  In all of these cases the parser builds the SortGroupClause with the
- * column's type-default equality operator via get_sort_group_operators, so any
- * matching SortGroupClause carries the correct eqop.
+ * 如果子查询输出列出现在 subquery->distinctClause（涵盖 DISTINCT 和 DISTINCT ON）
+ * 中、出现在每个窗口的 PARTITION BY 子句中，或者被集合操作树中的某个节点分组，则
+ * 它是与分组相关的。在所有这些情况下，解析器都通过 get_sort_group_operators 使用
+ * 该列的类型默认等值操作符构建 SortGroupClause，因此任何匹配的 SortGroupClause
+ * 都携带正确的 eqop。
  */
 static Oid
 subquery_column_grouping_eqop(Query *subquery, AttrNumber attno)
@@ -4609,7 +4239,7 @@ subquery_column_grouping_eqop(Query *subquery, AttrNumber attno)
 
 	tle = list_nth_node(TargetEntry, subquery->targetList, attno - 1);
 
-	/* DISTINCT or DISTINCT ON */
+	/* DISTINCT 或 DISTINCT ON */
 	foreach(lc, subquery->distinctClause)
 	{
 		SortGroupClause *sgc = lfirst_node(SortGroupClause, lc);
@@ -4618,7 +4248,7 @@ subquery_column_grouping_eqop(Query *subquery, AttrNumber attno)
 			return sgc->eqop;
 	}
 
-	/* Window function PARTITION BY: must appear in every window's list. */
+	/* 窗口函数 PARTITION BY：必须出现在每个窗口的列表中。 */
 	if (subquery->hasWindowFuncs && subquery->windowClause != NIL)
 	{
 		Oid			eqop = InvalidOid;
@@ -4636,14 +4266,14 @@ subquery_column_grouping_eqop(Query *subquery, AttrNumber attno)
 					break;
 			}
 			if (lc2 == NULL)
-				break;			/* not present in this window's list */
+				break;			/* 未出现在此窗口的列表中 */
 			eqop = lfirst_node(SortGroupClause, lc2)->eqop;
 		}
 		if (lc == NULL)
-			return eqop;		/* matched in every window */
+			return eqop;		/* 在每个窗口中都匹配 */
 	}
 
-	/* Set operation */
+	/* 集合操作 */
 	if (subquery->setOperations != NULL)
 		return setop_column_grouping_eqop(subquery->setOperations, attno);
 
@@ -4652,14 +4282,13 @@ subquery_column_grouping_eqop(Query *subquery, AttrNumber attno)
 
 /*
  * setop_column_grouping_eqop
- *		Recursively search a SetOperationStmt tree for any node that groups
- *		rows by equality, and return the equality operator used for the given
- *		output column.  Returns InvalidOid if no node in the tree groups (i.e.,
- *		an entirely-UNION-ALL tree).
+ * 		递归搜索 SetOperationStmt 树以查找任何按等值对行分组的节点，并返回给定
+ * 		输出列所使用的等值操作符。如果树中没有任何节点分组（即完全由 UNION ALL
+ * 		组成的树），则返回 InvalidOid。
  *
- * For any set operation other than UNION ALL, groupClauses is a positional
- * list of SortGroupClauses, with element N-1 corresponding to output column N
- * (see makeSortGroupClauseForSetOp).
+ * 对于除 UNION ALL 外的任何集合操作，groupClauses 都是一个按位置排列的
+ * SortGroupClause 列表，其中第 N-1 个元素对应第 N 个输出列（参见
+ * makeSortGroupClauseForSetOp）。
  */
 static Oid
 setop_column_grouping_eqop(Node *setop, AttrNumber attno)
@@ -4681,7 +4310,7 @@ setop_column_grouping_eqop(Node *setop, AttrNumber attno)
 		return sgc->eqop;
 	}
 
-	/* Recurse into children to find any inner grouping */
+	/* 递归进入子节点以查找任何内部聚合分组 */
 	eqop = setop_column_grouping_eqop(op->larg, attno);
 	if (OidIsValid(eqop))
 		return eqop;
@@ -4690,8 +4319,8 @@ setop_column_grouping_eqop(Node *setop, AttrNumber attno)
 
 /*
  * setop_has_grouping
- *		Return true if any node in the SetOperationStmt tree groups rows by
- *		equality (i.e., has non-NIL groupClauses).
+ * 		如果 SetOperationStmt 树中的任何节点按等值对行分组（即具有非 NIL 的
+ * 		groupClauses），则返回 true。
  */
 static bool
 setop_has_grouping(Node *setop)
@@ -4709,27 +4338,25 @@ setop_has_grouping(Node *setop)
 }
 
 /*
- * subquery_push_qual - push down a qual that we have determined is safe
+ * subquery_push_qual - 下推已确定为安全的过滤条件
  */
 static void
 subquery_push_qual(Query *subquery, RangeTblEntry *rte, Index rti, Node *qual)
 {
 	if (subquery->setOperations != NULL)
 	{
-		/* Recurse to push it separately to each component query */
+		/* 递归将其分别下推到每个组件查询 */
 		recurse_push_qual(subquery->setOperations, subquery,
 						  rte, rti, qual);
 	}
 	else
 	{
 		/*
-		 * We need to replace Vars in the qual (which must refer to outputs of
-		 * the subquery) with copies of the subquery's targetlist expressions.
-		 * Note that at this point, any uplevel Vars in the qual should have
-		 * been replaced with Params, so they need no work.
+		 * 我们需要将过滤条件中的 Var（必须引用子查询的输出）替换为子查询目标列表表达式
+		 * 的副本。注意此时过滤条件中的任何上层 Var 都应已被替换为 Param，因此无需处理。
 		 *
-		 * This step also ensures that when we are pushing into a setop tree,
-		 * each component query gets its own copy of the qual.
+		 * 这一步也确保当我们将条件下推到 setop 树中时，每个组件查询都获得过滤条件的独立
+		 * 副本。
 		 */
 		qual = ReplaceVarsFromTargetList(qual, rti, 0, rte,
 										 subquery->targetList,
@@ -4738,9 +4365,8 @@ subquery_push_qual(Query *subquery, RangeTblEntry *rte, Index rti, Node *qual)
 										 &subquery->hasSubLinks);
 
 		/*
-		 * Now attach the qual to the proper place: normally WHERE, but if the
-		 * subquery uses grouping or aggregation, put it in HAVING (since the
-		 * qual really refers to the group-result rows).
+		 * 现在将过滤条件附加到正确位置：通常是 WHERE，但如果子查询使用分组或聚合，则放入
+		 * HAVING（因为该过滤条件实际上引用的是分组结果行）。
 		 */
 		if (subquery->hasAggs || subquery->groupClause || subquery->groupingSets || subquery->havingQual)
 			subquery->havingQual = make_and_qual(subquery->havingQual, qual);
@@ -4749,15 +4375,14 @@ subquery_push_qual(Query *subquery, RangeTblEntry *rte, Index rti, Node *qual)
 				make_and_qual(subquery->jointree->quals, qual);
 
 		/*
-		 * We need not change the subquery's hasAggs or hasSubLinks flags,
-		 * since we can't be pushing down any aggregates that weren't there
-		 * before, and we don't push down subselects at all.
+		 * 我们无需修改子查询的 hasAggs 或 hasSubLinks 标志，因为我们不可能下推此前不存在
+		 * 的任何聚合，而且我们根本不下推子选择。
 		 */
 	}
 }
 
 /*
- * Helper routine to recurse through setOperations tree
+ * 用于在 setOperations 树中递归的辅助例程
  */
 static void
 recurse_push_qual(Node *setOp, Query *topquery,
@@ -4787,29 +4412,24 @@ recurse_push_qual(Node *setOp, Query *topquery,
 }
 
 /*****************************************************************************
- *			SIMPLIFYING SUBQUERY TARGETLISTS
+ * 			简化子查询目标列表
  *****************************************************************************/
 
 /*
  * remove_unused_subquery_outputs
- *		Remove subquery targetlist items we don't need
+ * 		移除我们不需要的子查询目标列表项
  *
- * It's possible, even likely, that the upper query does not read all the
- * output columns of the subquery.  We can remove any such outputs that are
- * not needed by the subquery itself (e.g., as sort/group columns) and do not
- * affect semantics otherwise (e.g., volatile functions can't be removed).
- * This is useful not only because we might be able to remove expensive-to-
- * compute expressions, but because deletion of output columns might allow
- * optimizations such as join removal to occur within the subquery.
+ * 上层查询可能、甚至很可能不读取子查询的所有输出列。我们可以移除任何此类子查询
+ * 自身不需要（例如作为排序/分组列）且不会以其他方式影响语义（例如易变函数不能移除）
+ * 的输出。这不仅有用在可能移除计算代价高昂的表达式，还因为删除输出列可能允许在
+ * 子查询内部发生连接消除等优化。
  *
- * extra_used_attrs can be passed as non-NULL to mark any columns (offset by
- * FirstLowInvalidHeapAttributeNumber) that we should not remove.  This
- * parameter is modified by the function, so callers must make a copy if they
- * need to use the passed in Bitmapset after calling this function.
+ * 可以传入非 NULL 的 extra_used_attrs 来标记不应移除的任何列（偏移
+ * FirstLowInvalidHeapAttributeNumber）。此参数会被该函数修改，因此如果调用者在
+ * 调用此函数后还需要使用传入的 Bitmapset，必须先制作副本。
  *
- * To avoid affecting column numbering in the targetlist, we don't physically
- * remove unused tlist entries, but rather replace their expressions with NULL
- * constants.  This is implemented by modifying subquery->targetList.
+ * 为避免影响目标列表中的列编号，我们不物理移除未使用的 tlist 项，而是将其表达式
+ * 替换为 NULL 常量。这通过修改 subquery->targetList 实现。
  */
 static void
 remove_unused_subquery_outputs(Query *subquery, RelOptInfo *rel,
@@ -4819,38 +4439,35 @@ remove_unused_subquery_outputs(Query *subquery, RelOptInfo *rel,
 	ListCell   *lc;
 
 	/*
-	 * Just point directly to extra_used_attrs. No need to bms_copy as none of
-	 * the current callers use the Bitmapset after calling this function.
+	 * 直接指向 extra_used_attrs。无需 bms_copy，因为当前调用者中没有谁在调用此函数
+	 * 后仍使用该 Bitmapset。
 	 */
 	attrs_used = extra_used_attrs;
 
 	/*
-	 * Do nothing if subquery has UNION/INTERSECT/EXCEPT: in principle we
-	 * could update all the child SELECTs' tlists, but it seems not worth the
-	 * trouble presently.
+	 * 如果子查询包含 UNION/INTERSECT/EXCEPT，则什么也不做：原则上我们可以更新所有
+	 * 子 SELECT 的目标列表，但目前似乎不值得这么麻烦。
 	 */
 	if (subquery->setOperations)
 		return;
 
 	/*
-	 * If subquery has regular DISTINCT (not DISTINCT ON), we're wasting our
-	 * time: all its output columns must be used in the distinctClause.
+	 * 如果子查询具有常规 DISTINCT（而非 DISTINCT ON），我们就白费工夫了：它的所有
+	 * 输出列都必须在 distinctClause 中使用。
 	 */
 	if (subquery->distinctClause && !subquery->hasDistinctOn)
 		return;
 
 	/*
-	 * Collect a bitmap of all the output column numbers used by the upper
-	 * query.
+	 * 收集上层查询使用的所有输出列号的位图。
 	 *
-	 * Add all the attributes needed for joins or final output.  Note: we must
-	 * look at rel's targetlist, not the attr_needed data, because attr_needed
-	 * isn't computed for inheritance child rels, cf set_append_rel_size().
-	 * (XXX might be worth changing that sometime.)
+	 * 添加连接或最终输出所需的所有属性。注意：我们必须查看关系的目标列表而不是
+	 * attr_needed 数据，因为不会为继承子关系计算 attr_needed，参见
+	 * set_append_rel_size()。（XXX 也许有时值得改变这一点。）
 	 */
 	pull_varattnos((Node *) rel->reltarget->exprs, rel->relid, &attrs_used);
 
-	/* Add all the attributes used by un-pushed-down restriction clauses. */
+	/* 添加未下推的约束子句所使用的所有属性。 */
 	foreach(lc, rel->baserestrictinfo)
 	{
 		RestrictInfo *rinfo = (RestrictInfo *) lfirst(lc);
@@ -4859,16 +4476,14 @@ remove_unused_subquery_outputs(Query *subquery, RelOptInfo *rel,
 	}
 
 	/*
-	 * If there's a whole-row reference to the subquery, we can't remove
-	 * anything.
+	 * 如果存在对子查询的整行引用，我们不能移除任何内容。
 	 */
 	if (bms_is_member(0 - FirstLowInvalidHeapAttributeNumber, attrs_used))
 		return;
 
 	/*
-	 * Run through the tlist and zap entries we don't need.  It's okay to
-	 * modify the tlist items in-place because set_subquery_pathlist made a
-	 * copy of the subquery.
+	 * 遍历目标列表并清除不需要的条目。可以就地修改 tlist 项，因为
+	 * set_subquery_pathlist 已经制作了子查询的副本。
 	 */
 	foreach(lc, subquery->targetList)
 	{
@@ -4876,42 +4491,37 @@ remove_unused_subquery_outputs(Query *subquery, RelOptInfo *rel,
 		Node	   *texpr = (Node *) tle->expr;
 
 		/*
-		 * If it has a sortgroupref number, it's used in some sort/group
-		 * clause so we'd better not remove it.  Also, don't remove any
-		 * resjunk columns, since their reason for being has nothing to do
-		 * with anybody reading the subquery's output.  (It's likely that
-		 * resjunk columns in a sub-SELECT would always have ressortgroupref
-		 * set, but even if they don't, it seems imprudent to remove them.)
+		 * 如果它有 sortgroupref 编号，说明它用于某个排序/分组子句，因此最好不要移除它。
+		 * 此外不要移除任何 resjunk 列，因为它们存在的理由与任何人读取子查询输出无关。
+		 * （子 SELECT 中的 resjunk 列很可能总是设置了 ressortgroupref，但即便没有，移除
+		 * 它们似乎也不明智。）
 		 */
 		if (tle->ressortgroupref || tle->resjunk)
 			continue;
 
 		/*
-		 * If it's used by the upper query, we can't remove it.
+		 * 如果它被上层查询使用，我们不能移除它。
 		 */
 		if (bms_is_member(tle->resno - FirstLowInvalidHeapAttributeNumber,
 						  attrs_used))
 			continue;
 
 		/*
-		 * If it contains a set-returning function, we can't remove it since
-		 * that could change the number of rows returned by the subquery.
+		 * 如果它包含集合返回函数，我们不能移除它，因为这可能改变子查询返回的行数。
 		 */
 		if (subquery->hasTargetSRFs &&
 			expression_returns_set(texpr))
 			continue;
 
 		/*
-		 * If it contains volatile functions, we daren't remove it for fear
-		 * that the user is expecting their side-effects to happen.
+		 * 如果它包含易变函数，我们不敢移除它，以免用户正期待它们的副作用发生。
 		 */
 		if (contain_volatile_functions(texpr))
 			continue;
 
 		/*
-		 * OK, we don't need it.  Replace the expression with a NULL constant.
-		 * Preserve the exposed type of the expression, in case something
-		 * looks at the rowtype of the subquery's result.
+		 * 好了，我们不需要它。将表达式替换为 NULL 常量。保留表达式的暴露类型，以防某些
+		 * 代码查看子查询结果的行类型。
 		 */
 		tle->expr = (Expr *) makeNullConst(exprType(texpr),
 										   exprTypmod(texpr),
@@ -4921,7 +4531,7 @@ remove_unused_subquery_outputs(Query *subquery, RelOptInfo *rel,
 
 /*
  * create_partial_bitmap_paths
- *	  Build partial bitmap heap path for the relation
+ * 	  为该关系构建部分位图堆路径
  */
 void
 create_partial_bitmap_paths(PlannerInfo *root, RelOptInfo *rel,
@@ -4930,7 +4540,7 @@ create_partial_bitmap_paths(PlannerInfo *root, RelOptInfo *rel,
 	int			parallel_workers;
 	double		pages_fetched;
 
-	/* Compute heap pages for bitmap heap scan */
+	/* 计算位图堆扫描的堆页数 */
 	pages_fetched = compute_bitmap_pages(root, rel, bitmapqual, 1.0,
 										 NULL, NULL);
 
@@ -4945,19 +4555,14 @@ create_partial_bitmap_paths(PlannerInfo *root, RelOptInfo *rel,
 }
 
 /*
- * Compute the number of parallel workers that should be used to scan a
- * relation.  We compute the parallel workers based on the size of the heap to
- * be scanned and the size of the index to be scanned, then choose a minimum
- * of those.
+ * 计算应当用于扫描关系的并行工作进程数。我们根据要扫描的堆大小和要扫描的索引大小
+ * 分别计算并行工作进程数，然后取两者中的最小值。
  *
- * "heap_pages" is the number of pages from the table that we expect to scan, or
- * -1 if we don't expect to scan any.
+ * "heap_pages" 是我们预期要扫描的表页数；如果预期不扫描任何表页，则为 -1。
  *
- * "index_pages" is the number of pages from the index that we expect to scan, or
- * -1 if we don't expect to scan any.
+ * "index_pages" 是我们预期要扫描的索引页数；如果预期不扫描任何索引页，则为 -1。
  *
- * "max_workers" is caller's limit on the number of workers.  This typically
- * comes from a GUC.
+ * "max_workers" 是调用者对工作进程数的限制。这通常来自一个 GUC。
  */
 int
 compute_parallel_worker(RelOptInfo *rel, double heap_pages, double index_pages,
@@ -4966,20 +4571,17 @@ compute_parallel_worker(RelOptInfo *rel, double heap_pages, double index_pages,
 	int			parallel_workers = 0;
 
 	/*
-	 * If the user has set the parallel_workers reloption, use that; otherwise
-	 * select a default number of workers.
+	 * 如果用户设置了 parallel_workers reloption，则使用该值；否则选择默认的工作
+	 * 进程数。
 	 */
 	if (rel->rel_parallel_workers != -1)
 		parallel_workers = rel->rel_parallel_workers;
 	else
 	{
 		/*
-		 * If the number of pages being scanned is insufficient to justify a
-		 * parallel scan, just return zero ... unless it's an inheritance
-		 * child. In that case, we want to generate a parallel path here
-		 * anyway.  It might not be worthwhile just for this relation, but
-		 * when combined with all of its inheritance siblings it may well pay
-		 * off.
+		 * 如果要扫描的页数不足以证明并行扫描合理，就直接返回零……除非它是继承子关系。
+		 * 在这种情况下，我们无论如何都希望在这里生成一条并行路径。单看这个关系可能不值得，
+		 * 但与其所有继承兄弟关系结合起来时，很可能会带来收益。
 		 */
 		if (rel->reloptkind == RELOPT_BASEREL &&
 			((heap_pages >= 0 && heap_pages < min_parallel_table_scan_size) ||
@@ -4992,11 +4594,8 @@ compute_parallel_worker(RelOptInfo *rel, double heap_pages, double index_pages,
 			int			heap_parallel_workers = 1;
 
 			/*
-			 * Select the number of workers based on the log of the size of
-			 * the relation.  This probably needs to be a good deal more
-			 * sophisticated, but we need something here for now.  Note that
-			 * the upper limit of the min_parallel_table_scan_size GUC is
-			 * chosen to prevent overflow here.
+			 * 根据关系规模的对数选择工作进程数。这可能需要精细得多，但目前我们需要一个可用
+			 * 方案。注意 min_parallel_table_scan_size GUC 的上限是为了防止此处溢出而选定的。
 			 */
 			heap_parallel_threshold = Max(min_parallel_table_scan_size, 1);
 			while (heap_pages >= (BlockNumber) (heap_parallel_threshold * 3))
@@ -5004,7 +4603,7 @@ compute_parallel_worker(RelOptInfo *rel, double heap_pages, double index_pages,
 				heap_parallel_workers++;
 				heap_parallel_threshold *= 3;
 				if (heap_parallel_threshold > INT_MAX / 3)
-					break;		/* avoid overflow */
+					break;		/* 避免溢出 */
 			}
 
 			parallel_workers = heap_parallel_workers;
@@ -5015,14 +4614,14 @@ compute_parallel_worker(RelOptInfo *rel, double heap_pages, double index_pages,
 			int			index_parallel_workers = 1;
 			int			index_parallel_threshold;
 
-			/* same calculation as for heap_pages above */
+			/* 与上文 heap_pages 相同的计算 */
 			index_parallel_threshold = Max(min_parallel_index_scan_size, 1);
 			while (index_pages >= (BlockNumber) (index_parallel_threshold * 3))
 			{
 				index_parallel_workers++;
 				index_parallel_threshold *= 3;
 				if (index_parallel_threshold > INT_MAX / 3)
-					break;		/* avoid overflow */
+					break;		/* 避免溢出 */
 			}
 
 			if (parallel_workers > 0)
@@ -5032,7 +4631,7 @@ compute_parallel_worker(RelOptInfo *rel, double heap_pages, double index_pages,
 		}
 	}
 
-	/* In no case use more than caller supplied maximum number of workers */
+	/* 在任何情况下都不使用超过调用者提供的最大工作进程数 */
 	parallel_workers = Min(parallel_workers, max_workers);
 
 	return parallel_workers;
@@ -5040,12 +4639,10 @@ compute_parallel_worker(RelOptInfo *rel, double heap_pages, double index_pages,
 
 /*
  * generate_partitionwise_join_paths
- * 		Create paths representing partitionwise join for given partitioned
- * 		join relation.
+ * 		为给定的分区连接关系创建表示分区连接的路径。
  *
- * This must not be called until after we are done adding paths for all
- * child-joins. Otherwise, add_path might delete a path to which some path
- * generated here has a reference.
+ * 在完成所有子连接的路径添加之前，不得调用此函数。否则，add_path 可能会删除这里
+ * 生成的某条路径所引用的路径。
  */
 void
 generate_partitionwise_join_paths(PlannerInfo *root, RelOptInfo *rel)
@@ -5055,58 +4652,55 @@ generate_partitionwise_join_paths(PlannerInfo *root, RelOptInfo *rel)
 	int			num_parts;
 	RelOptInfo **part_rels;
 
-	/* Handle only join relations here. */
+	/* 这里仅处理连接关系。 */
 	if (!IS_JOIN_REL(rel))
 		return;
 
-	/* We've nothing to do if the relation is not partitioned. */
+	/* 如果该关系未分区，我们无需做任何操作。 */
 	if (!IS_PARTITIONED_REL(rel))
 		return;
 
-	/* The relation should have consider_partitionwise_join set. */
+	/* 该关系应已设置 consider_partitionwise_join。 */
 	Assert(rel->consider_partitionwise_join);
 
-	/* Guard against stack overflow due to overly deep partition hierarchy. */
+	/* 防止因分区层次过深导致的栈溢出。 */
 	check_stack_depth();
 
 	num_parts = rel->nparts;
 	part_rels = rel->part_rels;
 
-	/* Collect non-dummy child-joins. */
+	/* 收集非哑子连接。 */
 	for (cnt_parts = 0; cnt_parts < num_parts; cnt_parts++)
 	{
 		RelOptInfo *child_rel = part_rels[cnt_parts];
 
-		/* If it's been pruned entirely, it's certainly dummy. */
+		/* 如果已被完全剪枝，它肯定是哑关系。 */
 		if (child_rel == NULL)
 			continue;
 
-		/* Make partitionwise join paths for this partitioned child-join. */
+		/* 为此分区子连接生成分区连接路径。 */
 		generate_partitionwise_join_paths(root, child_rel);
 
-		/* If we failed to make any path for this child, we must give up. */
+		/* 如果未能为此子关系生成任何路径，我们必须放弃。 */
 		if (child_rel->pathlist == NIL)
 		{
 			/*
-			 * Mark the parent joinrel as unpartitioned so that later
-			 * functions treat it correctly.
+			 * 将父 joinrel 标记为未分区，以便后续函数正确处理它。
 			 */
 			rel->nparts = 0;
 			return;
 		}
 
-		/* Else, identify the cheapest path for it. */
+		/* 否则，识别出它的代价最低路径。 */
 		set_cheapest(child_rel);
 
-		/* Dummy children need not be scanned, so ignore those. */
+		/* 哑子关系无需扫描，因此忽略它们。 */
 		if (IS_DUMMY_REL(child_rel))
 			continue;
 
 		/*
-		 * Except for the topmost scan/join rel, consider generating partial
-		 * aggregation paths for the grouped relation on top of the paths of
-		 * this partitioned child-join.  After that, we're done creating paths
-		 * for the grouped relation, so run set_cheapest().
+		 * 除最顶层的扫描/连接关系外，考虑在此分区子连接的路径之上为分组关系生成部分
+		 * 聚合路径。此后我们已完成为该分组关系创建路径，因此运行 set_cheapest()。
 		 */
 		if (child_rel->grouped_rel != NULL &&
 			!bms_equal(IS_OTHER_REL(rel) ?
@@ -5128,14 +4722,14 @@ generate_partitionwise_join_paths(PlannerInfo *root, RelOptInfo *rel)
 		live_children = lappend(live_children, child_rel);
 	}
 
-	/* If all child-joins are dummy, parent join is also dummy. */
+	/* 如果所有子连接都是哑关系，父连接也是哑关系。 */
 	if (!live_children)
 	{
 		mark_dummy_rel(rel);
 		return;
 	}
 
-	/* Build additional paths for this rel from child-join paths. */
+	/* 从子连接路径为此关系构建附加路径。 */
 	add_paths_to_append_rel(root, rel, live_children);
 	list_free(live_children);
 }

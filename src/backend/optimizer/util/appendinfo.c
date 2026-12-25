@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * appendinfo.c
- *	  Routines for mapping between append parent(s) and children
+ * 	  用于在 append 父关系与子关系之间进行映射的例程
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -46,7 +46,7 @@ static Node *adjust_appendrel_attrs_mutator(Node *node,
 
 /*
  * make_append_rel_info
- *	  Build an AppendRelInfo for the parent-child pair
+ * 	  为父子关系对构建 AppendRelInfo
  */
 AppendRelInfo *
 make_append_rel_info(Relation parentrel, Relation childrel,
@@ -66,16 +66,13 @@ make_append_rel_info(Relation parentrel, Relation childrel,
 
 /*
  * make_inh_translation_list
- *	  Build the list of translations from parent Vars to child Vars for
- *	  an inheritance child, as well as a reverse-translation array.
+ * 	  为继承子表构建从父 Var 到子 Var 的映射列表以及反向映射数组。
  *
- * The reverse-translation array has an entry for each child relation
- * column, which is either the 1-based index of the corresponding parent
- * column, or 0 if there's no match (that happens for dropped child columns,
- * as well as child columns beyond those of the parent, which are allowed in
- * traditional inheritance though not partitioning).
+ * 反向映射数组为子关系的每一列包含一个条目，该条目要么是对应父列的
+ * 基于 1 的索引，要么在无匹配时为 0（对于已删除的子列，以及传统继承中
+ * 允许但在分区中不允许的超出父表范围的子列，会出现这种情况）。
  *
- * For paranoia's sake, we match type/collation as well as attribute name.
+ * 为了格外保险，我们除属性名外还匹配类型和排序规则。
  */
 static void
 make_inh_translation_list(Relation oldrelation, Relation newrelation,
@@ -92,7 +89,7 @@ make_inh_translation_list(Relation oldrelation, Relation newrelation,
 	int			old_attno;
 	int			new_attno = 0;
 
-	/* Initialize reverse-translation array with all entries zero */
+	/* 将反向映射数组的所有条目初始化为零 */
 	appinfo->num_child_cols = newnatts;
 	appinfo->parent_colnos = pcolnos =
 		(AttrNumber *) palloc0(newnatts * sizeof(AttrNumber));
@@ -108,7 +105,7 @@ make_inh_translation_list(Relation oldrelation, Relation newrelation,
 		att = TupleDescAttr(old_tupdesc, old_attno);
 		if (att->attisdropped)
 		{
-			/* Just put NULL into this list entry */
+			/* 只需在此列表条目中放入 NULL */
 			vars = lappend(vars, NULL);
 			continue;
 		}
@@ -118,8 +115,7 @@ make_inh_translation_list(Relation oldrelation, Relation newrelation,
 		attcollation = att->attcollation;
 
 		/*
-		 * When we are generating the "translation list" for the parent table
-		 * of an inheritance set, no need to search for matches.
+		 * 当为继承集合的父表生成"映射列表"时，无需搜索匹配项。
 		 */
 		if (oldrelation == newrelation)
 		{
@@ -134,13 +130,10 @@ make_inh_translation_list(Relation oldrelation, Relation newrelation,
 		}
 
 		/*
-		 * Otherwise we have to search for the matching column by name.
-		 * There's no guarantee it'll have the same column position, because
-		 * of cases like ALTER TABLE ADD COLUMN and multiple inheritance.
-		 * However, in simple cases, the relative order of columns is mostly
-		 * the same in both relations, so try the column of newrelation that
-		 * follows immediately after the one that we just found, and if that
-		 * fails, let syscache handle it.
+		 * 否则，我们必须按名称搜索匹配列。由于存在 ALTER TABLE ADD COLUMN 和
+		 * 多重继承等情况，无法保证它具有相同的列位置。不过在简单情况下，两张
+		 * 关系中列的相对顺序大多相同，因此先尝试 newrelation 中紧跟在刚找到的
+		 * 列之后的那一列；如果失败，再交给 syscache 处理。
 		 */
 		if (new_attno >= newnatts ||
 			(att = TupleDescAttr(new_tupdesc, new_attno))->attisdropped ||
@@ -159,7 +152,7 @@ make_inh_translation_list(Relation oldrelation, Relation newrelation,
 			att = TupleDescAttr(new_tupdesc, new_attno);
 		}
 
-		/* Found it, check type and collation match */
+		/* 找到了，检查类型和排序规则是否匹配 */
 		if (atttypid != att->atttypid || atttypmod != att->atttypmod)
 			ereport(ERROR,
 					(errcode(ERRCODE_INVALID_COLUMN_DEFINITION),
@@ -186,16 +179,15 @@ make_inh_translation_list(Relation oldrelation, Relation newrelation,
 
 /*
  * adjust_appendrel_attrs
- *	  Copy the specified query or expression and translate Vars referring to a
- *	  parent rel to refer to the corresponding child rel instead.  We also
- *	  update rtindexes appearing outside Vars, such as resultRelation and
- *	  jointree relids.
+ * 	  拷贝指定的查询或表达式，并将引用父关系的 Var 转换为引用对应的
+ * 	  子关系。我们还会更新出现在 Var 之外的 rtindex，例如 resultRelation
+ * 	  和 jointree relids。
  *
- * Note: this is only applied after conversion of sublinks to subplans,
- * so we don't need to cope with recursion into sub-queries.
+ * 注意：这仅在将 sublink 转换为 subplan 之后应用，因此无需处理递归进入
+ * 子查询的情况。
  *
- * Note: this is not hugely different from what pullup_replace_vars() does;
- * maybe we should try to fold the two routines together.
+ * 注意：这与 pullup_replace_vars() 的作用相差不大；也许我们应该尝试将
+ * 这两个例程合并在一起。
  */
 Node *
 adjust_appendrel_attrs(PlannerInfo *root, Node *node, int nappinfos,
@@ -207,10 +199,10 @@ adjust_appendrel_attrs(PlannerInfo *root, Node *node, int nappinfos,
 	context.nappinfos = nappinfos;
 	context.appinfos = appinfos;
 
-	/* If there's nothing to adjust, don't call this function. */
+	/* 如果没有要调整的内容，就不要调用此函数。 */
 	Assert(nappinfos >= 1 && appinfos != NULL);
 
-	/* Should never be translating a Query tree. */
+	/* 永远不应在此转换 Query 树。 */
 	Assert(node == NULL || !IsA(node, Query));
 
 	return adjust_appendrel_attrs_mutator(node, &context);
@@ -232,36 +224,28 @@ adjust_appendrel_attrs_mutator(Node *node,
 		AppendRelInfo *appinfo = NULL;
 
 		if (var->varlevelsup != 0)
-			return (Node *) var;	/* no changes needed */
+			return (Node *) var;	/* 无需更改 */
 
 		/*
-		 * You might think we need to adjust var->varnullingrels, but that
-		 * shouldn't need any changes.  It will contain outer-join relids,
-		 * while the transformation we are making affects only baserels.
-		 * Below, we just merge var->varnullingrels into the translated Var.
-		 * (We must merge not just copy: the child Var could have some
-		 * nullingrel bits set already, and we mustn't drop those.)
+		 * 你可能会认为需要调整 var->varnullingrels，但那应当不需要任何更改。
+		 * 它将包含外连接 relid，而我们正在做的转换仅影响基关系。下面我们只是
+		 * 将 var->varnullingrels 合并到转换后的 Var 中。（我们必须合并而不能
+		 * 只是拷贝：子 Var 可能已经设置了某些 nullingrel 位，绝不能丢弃它们。）
 		 *
-		 * If var->varnullingrels isn't empty, and the translation wouldn't be
-		 * a Var, we have to fail.  One could imagine wrapping the translated
-		 * expression in a PlaceHolderVar, but that won't work because this is
-		 * typically used after freezing placeholders.  Fortunately, the case
-		 * appears unreachable at the moment.  We can see nonempty
-		 * var->varnullingrels here, but only in cases involving partitionwise
-		 * joining, and in such cases the translations will always be Vars.
-		 * (Non-Var translations occur only for appendrels made by flattening
-		 * UNION ALL subqueries.)  Should we need to make this work in future,
-		 * a possible fix is to mandate that prepjointree.c create PHVs for
-		 * all non-Var outputs of such subqueries, and then we could look up
-		 * the pre-existing PHV here.  Or perhaps just wrap the translations
-		 * that way to begin with?
+		 * 如果 var->varnullingrels 非空，且转换结果不是 Var，我们必须失败。
+		 * 可以设想将转换后的表达式包装在 PlaceHolderVar 中，但那行不通，因为
+		 * 这通常在冻结占位符之后使用。幸运的是，目前似乎无法到达这种情况。
+		 * 我们在这里确实可能看到非空的 var->varnullingrels，但仅在涉及分区
+		 * 智能连接（partitionwise joining）的情况下，而此时转换结果始终是 Var。
+		 * （非 Var 转换仅出现在通过展平 UNION ALL 子查询构建的 appendrel 中。）
+		 * 如果将来需要使其工作，一种可能的修复方法是强制 prepjointree.c 为
+		 * 此类子查询的所有非 Var 输出创建 PHV，然后我们就可以在此查找已存在的
+		 * PHV。或者干脆一开始就这样包装转换结果？
 		 *
-		 * If var->varreturningtype is not VAR_RETURNING_DEFAULT, then that
-		 * also needs to be copied to the translated Var.  That too would fail
-		 * if the translation wasn't a Var, but that should never happen since
-		 * a non-default var->varreturningtype is only used for Vars referring
-		 * to the result relation, which should never be a flattened UNION ALL
-		 * subquery.
+		 * 如果 var->varreturningtype 不是 VAR_RETURNING_DEFAULT，那么也需要将其
+		 * 拷贝到转换后的 Var。如果转换结果不是 Var，那同样会失败，但这种情况
+		 * 永远不应发生，因为非默认的 var->varreturningtype 仅用于引用结果关系
+		 * 的 Var，而结果关系永远不应是展平后的 UNION ALL 子查询。
 		 */
 
 		for (cnt = 0; cnt < nappinfos; cnt++)
@@ -276,7 +260,7 @@ adjust_appendrel_attrs_mutator(Node *node,
 		if (appinfo)
 		{
 			var->varno = appinfo->child_relid;
-			/* it's now a generated Var, so drop any syntactic labeling */
+			/* 现在它是一个生成的 Var，因此丢弃任何语法标记 */
 			var->varnosyn = 0;
 			var->varattnosyn = 0;
 			if (var->varattno > 0)
@@ -311,10 +295,8 @@ adjust_appendrel_attrs_mutator(Node *node,
 			else if (var->varattno == 0)
 			{
 				/*
-				 * Whole-row Var: if we are dealing with named rowtypes, we
-				 * can use a whole-row Var for the child table plus a coercion
-				 * step to convert the tuple layout to the parent's rowtype.
-				 * Otherwise we have to generate a RowExpr.
+				 * 整行 Var：如果处理的是命名行类型，可以对子表使用整行 Var，再加上一个
+				 * 类型转换步骤将元组布局转换为父表的行类型。否则必须生成 RowExpr。
 				 */
 				if (OidIsValid(appinfo->child_reltype))
 				{
@@ -327,7 +309,7 @@ adjust_appendrel_attrs_mutator(Node *node,
 						r->resulttype = appinfo->parent_reltype;
 						r->convertformat = COERCE_IMPLICIT_CAST;
 						r->location = -1;
-						/* Make sure the Var node has the right type ID, too */
+						/* 确保 Var 节点也具有正确的类型 ID */
 						var->vartype = appinfo->child_reltype;
 						return (Node *) r;
 					}
@@ -335,15 +317,13 @@ adjust_appendrel_attrs_mutator(Node *node,
 				else
 				{
 					/*
-					 * Build a RowExpr containing the translated variables.
+					 * 构建包含已转换变量的 RowExpr。
 					 *
-					 * In practice var->vartype will always be RECORDOID here,
-					 * so we need to come up with some suitable column names.
-					 * We use the parent RTE's column names.
+					 * 实践中 var->vartype 在这里始终是 RECORDOID，因此需要想出一些合适的
+					 * 列名。我们使用父 RTE 的列名。
 					 *
-					 * Note: we can't get here for inheritance cases, so there
-					 * is no need to worry that translated_vars might contain
-					 * some dummy NULLs.
+					 * 注意：继承情况下不会到达这里，因此无需担心 translated_vars 可能包含
+					 * 某些占位的 NULL。
 					 */
 					RowExpr    *rowexpr;
 					List	   *fields;
@@ -367,17 +347,15 @@ adjust_appendrel_attrs_mutator(Node *node,
 					return (Node *) rowexpr;
 				}
 			}
-			/* system attributes don't need any other translation */
+			/* 系统属性不需要任何其他转换 */
 		}
 		else if (var->varno == ROWID_VAR)
 		{
 			/*
-			 * If it's a ROWID_VAR placeholder, see if we've reached a leaf
-			 * target rel, for which we can translate the Var to a specific
-			 * instantiation.  We should never be asked to translate to a set
-			 * of relids containing more than one leaf target rel, so the
-			 * answer will be unique.  If we're still considering non-leaf
-			 * inheritance levels, return the ROWID_VAR Var as-is.
+			 * 如果是 ROWID_VAR 占位符，检查是否已到达叶子目标关系，若是则可以将
+			 * 该 Var 转换为具体的实例化形式。我们永远不应被要求转换为包含多个
+			 * 叶子目标关系的 relid 集合，因此答案将是唯一的。如果仍在考虑非叶子
+			 * 继承层级，则按原样返回 ROWID_VAR Var。
 			 */
 			Relids		leaf_result_relids = context->root->leaf_result_relids;
 			Index		leaf_relid = 0;
@@ -400,21 +378,20 @@ adjust_appendrel_attrs_mutator(Node *node,
 
 				if (bms_is_member(leaf_relid, ridinfo->rowidrels))
 				{
-					/* Substitute the Var given in the RowIdentityVarInfo */
+					/* 替换 RowIdentityVarInfo 中给出的 Var */
 					var = copyObject(ridinfo->rowidvar);
-					/* ... but use the correct relid */
+					/* ... 但使用正确的 relid */
 					var->varno = leaf_relid;
-					/* identity vars shouldn't have nulling rels */
+					/* 行标识 Var 不应具有 nulling rels */
 					Assert(var->varnullingrels == NULL);
-					/* varnosyn in the RowIdentityVarInfo is probably wrong */
+					/* RowIdentityVarInfo 中的 varnosyn 可能是错的 */
 					var->varnosyn = 0;
 					var->varattnosyn = 0;
 				}
 				else
 				{
 					/*
-					 * This leaf rel can't return the desired value, so
-					 * substitute a NULL of the correct type.
+					 * 此叶子关系无法返回所需值，因此用正确类型的 NULL 替换。
 					 */
 					return (Node *) makeNullConst(var->vartype,
 												  var->vartypmod,
@@ -442,49 +419,49 @@ adjust_appendrel_attrs_mutator(Node *node,
 	}
 	if (IsA(node, PlaceHolderVar))
 	{
-		/* Copy the PlaceHolderVar node with correct mutation of subnodes */
+		/* 拷贝 PlaceHolderVar 节点并正确变换其子节点 */
 		PlaceHolderVar *phv;
 
 		phv = (PlaceHolderVar *) expression_tree_mutator(node,
 														 adjust_appendrel_attrs_mutator,
 														 context);
-		/* now fix PlaceHolderVar's relid sets */
+		/* 现在修正 PlaceHolderVar 的 relid 集合 */
 		if (phv->phlevelsup == 0)
 		{
 			phv->phrels = adjust_child_relids(phv->phrels,
 											  nappinfos, appinfos);
-			/* as above, we needn't touch phnullingrels */
+			/* 如上所述，我们无需修改 phnullingrels */
 		}
 		return (Node *) phv;
 	}
-	/* Shouldn't need to handle planner auxiliary nodes here */
+	/* 此处不应需要处理规划器辅助节点 */
 	Assert(!IsA(node, SpecialJoinInfo));
 	Assert(!IsA(node, AppendRelInfo));
 	Assert(!IsA(node, PlaceHolderInfo));
 	Assert(!IsA(node, MinMaxAggInfo));
 
 	/*
-	 * We have to process RestrictInfo nodes specially.  (Note: although
-	 * set_append_rel_pathlist will hide RestrictInfos in the parent's
-	 * baserestrictinfo list from us, it doesn't hide those in joininfo.)
+	 * 我们必须对 RestrictInfo 节点作特殊处理。（注意：虽然
+	 * set_append_rel_pathlist 会向我们隐藏父关系 baserestrictinfo 列表中的
+	 * RestrictInfo，但它不会隐藏 joininfo 中的那些。）
 	 */
 	if (IsA(node, RestrictInfo))
 	{
 		RestrictInfo *oldinfo = (RestrictInfo *) node;
 		RestrictInfo *newinfo = makeNode(RestrictInfo);
 
-		/* Copy all flat-copiable fields, notably including rinfo_serial */
+		/* 拷贝所有可平铺拷贝的字段，特别是包含 rinfo_serial */
 		memcpy(newinfo, oldinfo, sizeof(RestrictInfo));
 
-		/* Recursively fix the clause itself */
+		/* 递归修正子句本身 */
 		newinfo->clause = (Expr *)
 			adjust_appendrel_attrs_mutator((Node *) oldinfo->clause, context);
 
-		/* and the modified version, if an OR clause */
+		/* 以及修改后的版本（如果是 OR 子句） */
 		newinfo->orclause = (Expr *)
 			adjust_appendrel_attrs_mutator((Node *) oldinfo->orclause, context);
 
-		/* adjust relid sets too */
+		/* 同时也调整 relid 集合 */
 		newinfo->clause_relids = adjust_child_relids(oldinfo->clause_relids,
 													 context->nappinfos,
 													 context->appinfos);
@@ -502,10 +479,9 @@ adjust_appendrel_attrs_mutator(Node *node,
 													context->appinfos);
 
 		/*
-		 * Reset cached derivative fields, since these might need to have
-		 * different values when considering the child relation.  Note we
-		 * don't reset left_ec/right_ec: each child variable is implicitly
-		 * equivalent to its parent, so still a member of the same EC if any.
+		 * 重置缓存的衍生字段，因为考虑子关系时它们可能需要取不同值。注意我们
+		 * 不重置 left_ec/right_ec：每个子变量都隐式等价于其父变量，因此如果
+		 * 存在所属 EC，它仍然是同一 EC 的成员。
 		 */
 		newinfo->eval_cost.startup = -1;
 		newinfo->norm_selec = -1;
@@ -522,7 +498,7 @@ adjust_appendrel_attrs_mutator(Node *node,
 	}
 
 	/*
-	 * We have to process RelAggInfo nodes specially.
+	 * 我们必须对 RelAggInfo 节点作特殊处理。
 	 */
 	if (IsA(node, RelAggInfo))
 	{
@@ -547,14 +523,14 @@ adjust_appendrel_attrs_mutator(Node *node,
 	}
 
 	/*
-	 * We have to process PathTarget nodes specially.
+	 * 我们必须对 PathTarget 节点作特殊处理。
 	 */
 	if (IsA(node, PathTarget))
 	{
 		PathTarget *oldtarget = (PathTarget *) node;
 		PathTarget *newtarget = makeNode(PathTarget);
 
-		/* Copy all flat-copiable fields */
+		/* 拷贝所有可平铺拷贝的字段 */
 		memcpy(newtarget, oldtarget, sizeof(PathTarget));
 
 		newtarget->exprs = (List *)
@@ -573,12 +549,12 @@ adjust_appendrel_attrs_mutator(Node *node,
 	}
 
 	/*
-	 * NOTE: we do not need to recurse into sublinks, because they should
-	 * already have been converted to subplans before we see them.
+	 * 注意：我们无需递归进入 sublink，因为在看到它们之前它们应该已经被
+	 * 转换为 subplan 了。
 	 */
 	Assert(!IsA(node, SubLink));
 	Assert(!IsA(node, Query));
-	/* We should never see these Query substructures, either. */
+	/* 我们也不应看到这些 Query 子结构体。 */
 	Assert(!IsA(node, RangeTblRef));
 	Assert(!IsA(node, JoinExpr));
 
@@ -587,11 +563,10 @@ adjust_appendrel_attrs_mutator(Node *node,
 
 /*
  * adjust_appendrel_attrs_multilevel
- *	  Apply Var translations from an appendrel parent down to a child.
+ * 	  将 Var 转换从 appendrel 父关系向下应用到子关系。
  *
- * Replace Vars in the "node" expression that reference "parentrel" with
- * the appropriate Vars for "childrel".  childrel can be more than one
- * inheritance level removed from parentrel.
+ * 将 "node" 表达式中引用 "parentrel" 的 Var 替换为 "childrel" 对应的
+ * Var。childrel 与 parentrel 之间可能相隔多层继承。
  */
 Node *
 adjust_appendrel_attrs_multilevel(PlannerInfo *root, Node *node,
@@ -601,7 +576,7 @@ adjust_appendrel_attrs_multilevel(PlannerInfo *root, Node *node,
 	AppendRelInfo **appinfos;
 	int			nappinfos;
 
-	/* Recurse if immediate parent is not the top parent. */
+	/* 如果直接父关系不是顶层父关系，则递归。 */
 	if (childrel->parent != parentrel)
 	{
 		if (childrel->parent)
@@ -612,7 +587,7 @@ adjust_appendrel_attrs_multilevel(PlannerInfo *root, Node *node,
 			elog(ERROR, "childrel is not a child of parentrel");
 	}
 
-	/* Now translate for this child. */
+	/* 现在为此子关系执行转换。 */
 	appinfos = find_appinfos_by_relids(root, childrel->relids, &nappinfos);
 
 	node = adjust_appendrel_attrs(root, node, nappinfos, appinfos);
@@ -623,8 +598,8 @@ adjust_appendrel_attrs_multilevel(PlannerInfo *root, Node *node,
 }
 
 /*
- * Substitute child relids for parent relids in a Relid set.  The array of
- * appinfos specifies the substitutions to be performed.
+ * 在 Relid 集合中将父 relid 替换为子 relid。appinfos 数组指定了要执行的
+ * 替换。
  */
 Relids
 adjust_child_relids(Relids relids, int nappinfos, AppendRelInfo **appinfos)
@@ -636,10 +611,10 @@ adjust_child_relids(Relids relids, int nappinfos, AppendRelInfo **appinfos)
 	{
 		AppendRelInfo *appinfo = appinfos[cnt];
 
-		/* Remove parent, add child */
+		/* 移除父 relid，添加子 relid */
 		if (bms_is_member(appinfo->parent_relid, relids))
 		{
-			/* Make a copy if we are changing the set. */
+			/* 如果要修改集合，则先制作一份拷贝。 */
 			if (!result)
 				result = bms_copy(relids);
 
@@ -648,17 +623,17 @@ adjust_child_relids(Relids relids, int nappinfos, AppendRelInfo **appinfos)
 		}
 	}
 
-	/* If we made any changes, return the modified copy. */
+	/* 如果进行了任何修改，则返回修改后的拷贝。 */
 	if (result)
 		return result;
 
-	/* Otherwise, return the original set without modification. */
+	/* 否则，原样返回原始集合而不作修改。 */
 	return relids;
 }
 
 /*
- * Substitute child's relids for parent's relids in a Relid set.
- * The childrel can be multiple inheritance levels below the parent.
+ * 在 Relid 集合中将父关系的 relid 替换为子关系的 relid。
+ * childrel 可以位于 parent 多层继承之下。
  */
 Relids
 adjust_child_relids_multilevel(PlannerInfo *root, Relids relids,
@@ -669,13 +644,12 @@ adjust_child_relids_multilevel(PlannerInfo *root, Relids relids,
 	int			nappinfos;
 
 	/*
-	 * If the given relids set doesn't contain any of the parent relids, it
-	 * will remain unchanged.
+	 * 如果给定的 relids 集合不包含任何父 relid，则它将保持不变。
 	 */
 	if (!bms_overlap(relids, parentrel->relids))
 		return relids;
 
-	/* Recurse if immediate parent is not the top parent. */
+	/* 如果直接父关系不是顶层父关系，则递归。 */
 	if (childrel->parent != parentrel)
 	{
 		if (childrel->parent)
@@ -686,7 +660,7 @@ adjust_child_relids_multilevel(PlannerInfo *root, Relids relids,
 			elog(ERROR, "childrel is not a child of parentrel");
 	}
 
-	/* Now translate for this child. */
+	/* 现在为此子关系执行转换。 */
 	appinfos = find_appinfos_by_relids(root, childrel->relids, &nappinfos);
 
 	relids = adjust_child_relids(relids, nappinfos, appinfos);
@@ -698,7 +672,7 @@ adjust_child_relids_multilevel(PlannerInfo *root, Relids relids,
 
 /*
  * adjust_inherited_attnums
- *	  Translate an integer list of attribute numbers from parent to child.
+ * 	  将属性编号的整数列表从父关系转换为子关系。
  */
 List *
 adjust_inherited_attnums(List *attnums, AppendRelInfo *context)
@@ -706,16 +680,16 @@ adjust_inherited_attnums(List *attnums, AppendRelInfo *context)
 	List	   *result = NIL;
 	ListCell   *lc;
 
-	/* This should only happen for an inheritance case, not UNION ALL */
+	/* 这只应发生在继承情况下，而非 UNION ALL */
 	Assert(OidIsValid(context->parent_reloid));
 
-	/* Look up each attribute in the AppendRelInfo's translated_vars list */
+	/* 在 AppendRelInfo 的 translated_vars 列表中查找每个属性 */
 	foreach(lc, attnums)
 	{
 		AttrNumber	parentattno = lfirst_int(lc);
 		Var		   *childvar;
 
-		/* Look up the translation of this column: it must be a Var */
+		/* 查找此列的转换结果：它必须是 Var */
 		if (parentattno <= 0 ||
 			parentattno > list_length(context->translated_vars))
 			elog(ERROR, "attribute %d of relation \"%s\" does not exist",
@@ -732,7 +706,7 @@ adjust_inherited_attnums(List *attnums, AppendRelInfo *context)
 
 /*
  * adjust_inherited_attnums_multilevel
- *	  As above, but traverse multiple inheritance levels as needed.
+ * 	  同上，但根据需要遍历多层继承。
  */
 List *
 adjust_inherited_attnums_multilevel(PlannerInfo *root, List *attnums,
@@ -743,36 +717,35 @@ adjust_inherited_attnums_multilevel(PlannerInfo *root, List *attnums,
 	if (!appinfo)
 		elog(ERROR, "child rel %d not found in append_rel_array", child_relid);
 
-	/* Recurse if immediate parent is not the top parent. */
+	/* 如果直接父关系不是顶层父关系，则递归。 */
 	if (appinfo->parent_relid != top_parent_relid)
 		attnums = adjust_inherited_attnums_multilevel(root, attnums,
 													  appinfo->parent_relid,
 													  top_parent_relid);
 
-	/* Now translate for this child */
+	/* 现在为此子关系执行转换 */
 	return adjust_inherited_attnums(attnums, appinfo);
 }
 
 /*
  * get_translated_update_targetlist
- *	  Get the processed_tlist of an UPDATE query, translated as needed to
- *	  match a child target relation.
+ * 	  获取 UPDATE 查询的 processed_tlist，并根据需要转换以匹配子目标
+ * 	  关系。
  *
- * Optionally also return the list of target column numbers translated
- * to this target relation.  (The resnos in processed_tlist MUST NOT be
- * relied on for this purpose.)
+ * 也可以选择同时返回转换到该目标关系的目标列编号列表。（为此目的
+ * *绝不能*依赖 processed_tlist 中的 resno。）
  */
 void
 get_translated_update_targetlist(PlannerInfo *root, Index relid,
 								 List **processed_tlist, List **update_colnos)
 {
-	/* This is pretty meaningless for commands other than UPDATE. */
+	/* 对于 UPDATE 之外的命令，这毫无意义。 */
 	Assert(root->parse->commandType == CMD_UPDATE);
 	if (relid == root->parse->resultRelation)
 	{
 		/*
-		 * Non-inheritance case, so it's easy.  The caller might be expecting
-		 * a tree it can scribble on, though, so copy.
+		 * 非继承情况，所以很简单。不过调用方可能期望得到一棵可以任意涂写的树，
+		 * 因此进行拷贝。
 		 */
 		*processed_tlist = copyObject(root->processed_tlist);
 		if (update_colnos)
@@ -796,14 +769,13 @@ get_translated_update_targetlist(PlannerInfo *root, Index relid,
 
 /*
  * find_appinfos_by_relids
- * 		Find AppendRelInfo structures for base relations listed in relids.
+ * 		查找 relids 中列出的基关系的 AppendRelInfo 结构体。
  *
- * The relids argument is typically a join relation's relids, which can
- * include outer-join RT indexes in addition to baserels.  We silently
- * ignore the outer joins.
+ * relids 参数通常是连接关系的 relids，除基关系外还可能包含外连接 RT
+ * 索引。我们会静默忽略外连接。
  *
- * The AppendRelInfos are returned in an array, which can be pfree'd by the
- * caller. *nappinfos is set to the number of entries in the array.
+ * AppendRelInfo 以数组形式返回，调用方可以 pfree 该数组。*nappinfos
+ * 设置为数组中的条目数。
  */
 AppendRelInfo **
 find_appinfos_by_relids(PlannerInfo *root, Relids relids, int *nappinfos)
@@ -812,7 +784,7 @@ find_appinfos_by_relids(PlannerInfo *root, Relids relids, int *nappinfos)
 	int			cnt = 0;
 	int			i;
 
-	/* Allocate an array that's certainly big enough */
+	/* 分配一个肯定足够大的数组 */
 	appinfos = palloc_array(AppendRelInfo *, bms_num_members(relids));
 
 	i = -1;
@@ -822,10 +794,10 @@ find_appinfos_by_relids(PlannerInfo *root, Relids relids, int *nappinfos)
 
 		if (!appinfo)
 		{
-			/* Probably i is an OJ index, but let's check */
+			/* i 可能是 OJ 索引，但还是检查一下 */
 			if (find_base_rel_ignore_join(root, i) == NULL)
 				continue;
-			/* It's a base rel, but we lack an append_rel_array entry */
+			/* 它是基关系，但缺少 append_rel_array 条目 */
 			elog(ERROR, "child rel %d not found in append_rel_array", i);
 		}
 
@@ -838,27 +810,23 @@ find_appinfos_by_relids(PlannerInfo *root, Relids relids, int *nappinfos)
 
 /*****************************************************************************
  *
- *		ROW-IDENTITY VARIABLE MANAGEMENT
+ * 		行标识（ROW-IDENTITY）变量管理
  *
- * This code lacks a good home, perhaps.  We choose to keep it here because
- * adjust_appendrel_attrs_mutator() is its principal co-conspirator.  That
- * function does most of what is needed to expand ROWID_VAR Vars into the
- * right things.
- *
+ * 这段代码或许缺少一个合适的归宿。我们选择将其保留在此处，因为
+ * adjust_appendrel_attrs_mutator() 是它的主要同谋。该函数完成了将
+ * ROWID_VAR Var 展开为正确内容所需的大部分工作。
  *****************************************************************************/
 
 /*
  * add_row_identity_var
- *	  Register a row-identity column to be used in UPDATE/DELETE/MERGE.
+ * 	  注册要在 UPDATE/DELETE/MERGE 中使用的行标识列。
  *
- * The Var must be equal(), aside from varno, to any other row-identity
- * column with the same rowid_name.  Thus, for example, "wholerow"
- * row identities had better use vartype == RECORDOID.
+ * 除了 varno 之外，该 Var 必须与具有相同 rowid_name 的任何其他行标识列
+ * equal()。因此，例如 "wholerow" 行标识最好使用 vartype == RECORDOID。
  *
- * rtindex is currently redundant with rowid_var->varno, but we specify
- * it as a separate parameter in case this is ever generalized to support
- * non-Var expressions.  (We could reasonably handle expressions over
- * Vars of the specified rtindex, but for now that seems unnecessary.)
+ * rtindex 目前与 rowid_var->varno 冗余，但我们将其作为独立参数指定，
+ * 以防将来泛化以支持非 Var 表达式。（我们完全可以处理基于指定 rtindex
+ * 的 Var 的表达式，但目前看来没有必要。）
  */
 void
 add_row_identity_var(PlannerInfo *root, Var *orig_var,
@@ -869,16 +837,15 @@ add_row_identity_var(PlannerInfo *root, Var *orig_var,
 	RowIdentityVarInfo *ridinfo;
 	ListCell   *lc;
 
-	/* For now, the argument must be just a Var of the given rtindex */
+	/* 目前，参数必须只是给定 rtindex 的 Var */
 	Assert(IsA(orig_var, Var));
 	Assert(orig_var->varno == rtindex);
 	Assert(orig_var->varlevelsup == 0);
 	Assert(orig_var->varnullingrels == NULL);
 
 	/*
-	 * If we're doing non-inherited UPDATE/DELETE/MERGE, there's little need
-	 * for ROWID_VAR shenanigans.  Just shove the presented Var into the
-	 * processed_tlist, and we're done.
+	 * 如果正在执行非继承的 UPDATE/DELETE/MERGE，几乎不需要搞 ROWID_VAR
+	 * 那套把戏。直接把传入的 Var 塞进 processed_tlist 就行了。
 	 */
 	if (rtindex == root->parse->resultRelation)
 	{
@@ -891,22 +858,22 @@ add_row_identity_var(PlannerInfo *root, Var *orig_var,
 	}
 
 	/*
-	 * Otherwise, rtindex should reference a leaf target relation that's being
-	 * added to the query during expand_inherited_rtentry().
+	 * 否则，rtindex 应引用在 expand_inherited_rtentry() 期间正被添加到查询
+	 * 中的叶子目标关系。
 	 */
 	Assert(bms_is_member(rtindex, root->leaf_result_relids));
 	Assert(root->append_rel_array[rtindex] != NULL);
 
 	/*
-	 * We have to find a matching RowIdentityVarInfo, or make one if there is
-	 * none.  To allow using equal() to match the vars, change the varno to
-	 * ROWID_VAR, leaving all else alone.
+	 * 我们必须找到一个匹配的 RowIdentityVarInfo，如果没有就创建一个。为了
+	 * 允许使用 equal() 匹配这些 Var，将 varno 改为 ROWID_VAR，其余全部保持
+	 * 不变。
 	 */
 	rowid_var = copyObject(orig_var);
-	/* This could eventually become ChangeVarNodes() */
+	/* 这最终可能会变成 ChangeVarNodes() */
 	rowid_var->varno = ROWID_VAR;
 
-	/* Look for an existing row-id column of the same name */
+	/* 查找同名的现有行标识列 */
 	foreach(lc, root->row_identity_vars)
 	{
 		ridinfo = (RowIdentityVarInfo *) lfirst(lc);
@@ -914,22 +881,22 @@ add_row_identity_var(PlannerInfo *root, Var *orig_var,
 			continue;
 		if (equal(rowid_var, ridinfo->rowidvar))
 		{
-			/* Found a match; we need only record that rtindex needs it too */
+			/* 找到了匹配项；我们只需记录 rtindex 也需要它 */
 			ridinfo->rowidrels = bms_add_member(ridinfo->rowidrels, rtindex);
 			return;
 		}
 		else
 		{
-			/* Ooops, can't handle this */
+			/* 糟糕，无法处理这种情况 */
 			elog(ERROR, "conflicting uses of row-identity name \"%s\"",
 				 rowid_name);
 		}
 	}
 
-	/* No request yet, so add a new RowIdentityVarInfo */
+	/* 尚无请求，因此添加一个新的 RowIdentityVarInfo */
 	ridinfo = makeNode(RowIdentityVarInfo);
 	ridinfo->rowidvar = copyObject(rowid_var);
-	/* for the moment, estimate width using just the datatype info */
+	/* 目前仅使用数据类型信息估算宽度 */
 	ridinfo->rowidwidth = get_typavgwidth(exprType((Node *) rowid_var),
 										  exprTypmod((Node *) rowid_var));
 	ridinfo->rowidname = pstrdup(rowid_name);
@@ -937,10 +904,10 @@ add_row_identity_var(PlannerInfo *root, Var *orig_var,
 
 	root->row_identity_vars = lappend(root->row_identity_vars, ridinfo);
 
-	/* Change rowid_var into a reference to this row_identity_vars entry */
+	/* 将 rowid_var 改为指向此 row_identity_vars 条目的引用 */
 	rowid_var->varattno = list_length(root->row_identity_vars);
 
-	/* Push the ROWID_VAR reference variable into processed_tlist */
+	/* 将 ROWID_VAR 引用变量推入 processed_tlist */
 	tle = makeTargetEntry((Expr *) rowid_var,
 						  list_length(root->processed_tlist) + 1,
 						  pstrdup(rowid_name),
@@ -951,9 +918,8 @@ add_row_identity_var(PlannerInfo *root, Var *orig_var,
 /*
  * add_row_identity_columns
  *
- * This function adds the row identity columns needed by the core code.
- * FDWs might call add_row_identity_var() for themselves to add nonstandard
- * columns.  (Duplicate requests are fine.)
+ * 此函数添加核心代码所需的行标识列。FDW 可能会自行调用
+ * add_row_identity_var() 以添加非标准列。（重复请求是可以的。）
  */
 void
 add_row_identity_columns(PlannerInfo *root, Index rtindex,
@@ -971,8 +937,7 @@ add_row_identity_columns(PlannerInfo *root, Index rtindex,
 		relkind == RELKIND_PARTITIONED_TABLE)
 	{
 		/*
-		 * Emit CTID so that executor can find the row to merge, update or
-		 * delete.
+		 * 发出 CTID，以便执行器可以找到要合并、更新或删除的行。
 		 */
 		var = makeVar(rtindex,
 					  SelfItemPointerAttributeNumber,
@@ -985,7 +950,7 @@ add_row_identity_columns(PlannerInfo *root, Index rtindex,
 	else if (relkind == RELKIND_FOREIGN_TABLE)
 	{
 		/*
-		 * Let the foreign table's FDW add whatever junk TLEs it wants.
+		 * 让外部表的 FDW 添加任何它想要的垃圾 TLE（junk TLE）。
 		 */
 		FdwRoutine *fdwroutine;
 
@@ -996,17 +961,13 @@ add_row_identity_columns(PlannerInfo *root, Index rtindex,
 												target_rte, target_relation);
 
 		/*
-		 * For UPDATE, we need to make the FDW fetch unchanged columns by
-		 * asking it to fetch a whole-row Var.  That's because the top-level
-		 * targetlist only contains entries for changed columns, but
-		 * ExecUpdate will need to build the complete new tuple.  (Actually,
-		 * we only really need this in UPDATEs that are not pushed to the
-		 * remote side, but it's hard to tell if that will be the case at the
-		 * point when this function is called.)
+		 * 对于 UPDATE，我们需要通过要求 FDW 获取整行 Var 来使其获取未修改的列。
+		 * 这是因为顶层目标列表仅包含已修改列的条目，但 ExecUpdate 将需要构建
+		 * 完整的新元组。（实际上，我们只真正需要在未下推到远端的 UPDATE 中这样
+		 * 做，但在调用此函数时很难判断情况是否如此。）
 		 *
-		 * We will also need the whole row if there are any row triggers, so
-		 * that the executor will have the "old" row to pass to the trigger.
-		 * Alas, this misses system columns.
+		 * 如果存在任何行级触发器，我们也需要整行，以便执行器有 "old" 行可传给
+		 * 触发器。遗憾的是，这会漏掉系统列。
 		 */
 		if (commandType == CMD_UPDATE ||
 			(target_relation->trigdesc &&
@@ -1027,14 +988,12 @@ add_row_identity_columns(PlannerInfo *root, Index rtindex,
 /*
  * distribute_row_identity_vars
  *
- * After we have finished identifying all the row identity columns
- * needed by an inherited UPDATE/DELETE/MERGE query, make sure that
- * these columns will be generated by all the target relations.
+ * 在我们完成识别继承 UPDATE/DELETE/MERGE 查询所需的全部行标识列后，
+ * 确保所有目标关系都将生成这些列。
  *
- * This is more or less like what build_base_rel_tlists() does,
- * except that it would not understand what to do with ROWID_VAR Vars.
- * Since that function runs before inheritance relations are expanded,
- * it will never see any such Vars anyway.
+ * 这或多或少类似于 build_base_rel_tlists() 的做法，只是后者不知道如何
+ * 处理 ROWID_VAR Var。由于该函数在继承关系展开之前运行，因此无论如何
+ * 都不会看到此类 Var。
  */
 void
 distribute_row_identity_vars(PlannerInfo *root)
@@ -1046,7 +1005,7 @@ distribute_row_identity_vars(PlannerInfo *root)
 	ListCell   *lc;
 
 	/*
-	 * There's nothing to do if this isn't an inherited UPDATE/DELETE/MERGE.
+	 * 如果这不是继承的 UPDATE/DELETE/MERGE，就无需做任何操作。
 	 */
 	if (parse->commandType != CMD_UPDATE && parse->commandType != CMD_DELETE &&
 		parse->commandType != CMD_MERGE)
@@ -1062,17 +1021,14 @@ distribute_row_identity_vars(PlannerInfo *root)
 	}
 
 	/*
-	 * Ordinarily, we expect that leaf result relation(s) will have added some
-	 * ROWID_VAR Vars to the query.  However, it's possible that constraint
-	 * exclusion suppressed every leaf relation.  The executor will get upset
-	 * if the plan has no row identity columns at all, even though it will
-	 * certainly process no rows.  Handle this edge case by re-opening the top
-	 * result relation and adding the row identity columns it would have used,
-	 * as preprocess_targetlist() would have done if it weren't marked "inh".
-	 * Then re-run build_base_rel_tlists() to ensure that the added columns
-	 * get propagated to the relation's reltarget.  (This is a bit ugly, but
-	 * it seems better to confine the ugliness and extra cycles to this
-	 * unusual corner case.)
+	 * 通常，我们预期叶子结果关系会向查询添加一些 ROWID_VAR Var。然而，
+	 * 约束排除有可能抑制了每一个叶子关系。如果计划完全没有行标识列，
+	 * 执行器就会不满，即使它肯定不会处理任何行。处理此边缘情况的方法是：
+	 * 重新打开顶层结果关系并添加它原本会使用的行标识列，就像在它未被标记
+	 * 为 "inh" 时 preprocess_targetlist() 会做的那样。然后重新运行
+	 * build_base_rel_tlists()，以确保添加的列被传播到该关系的 reltarget。
+	 * （这有点丑陋，但似乎最好将这种丑陋和额外开销限制在这个罕见的边缘
+	 * 情况内。）
 	 */
 	if (root->row_identity_vars == NIL)
 	{
@@ -1083,16 +1039,15 @@ distribute_row_identity_vars(PlannerInfo *root)
 								 target_rte, target_relation);
 		table_close(target_relation, NoLock);
 		build_base_rel_tlists(root, root->processed_tlist);
-		/* There are no ROWID_VAR Vars in this case, so we're done. */
+		/* 这种情况下没有 ROWID_VAR Var，至此完成。 */
 		return;
 	}
 
 	/*
-	 * Dig through the processed_tlist to find the ROWID_VAR reference Vars,
-	 * and forcibly copy them into the reltarget list of the topmost target
-	 * relation.  That's sufficient because they'll be copied to the
-	 * individual leaf target rels (with appropriate translation) later,
-	 * during appendrel expansion --- see set_append_rel_size().
+	 * 挖掘 processed_tlist 以找到 ROWID_VAR 引用 Var，并将它们强行拷贝到
+	 * 最顶层目标关系的 reltarget 列表中。这已经足够了，因为它们稍后会在
+	 * appendrel 展开期间被拷贝到各个叶子目标关系（并伴随适当的转换）---
+	 * 参见 set_append_rel_size()。
 	 */
 	target_rel = find_base_rel(root, result_relation);
 
@@ -1105,7 +1060,7 @@ distribute_row_identity_vars(PlannerInfo *root)
 		{
 			target_rel->reltarget->exprs =
 				lappend(target_rel->reltarget->exprs, copyObject(var));
-			/* reltarget cost and width will be computed later */
+			/* reltarget 代价和宽度将在稍后计算 */
 		}
 	}
 }

@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * nodeMergejoin.c
- *	  routines supporting merge joins
+ * 	  支持归并连接的例程
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -13,82 +13,69 @@
  *-------------------------------------------------------------------------
  */
 /*
- * INTERFACE ROUTINES
- *		ExecMergeJoin			mergejoin outer and inner relations.
- *		ExecInitMergeJoin		creates and initializes run time states
- *		ExecEndMergeJoin		cleans up the node.
+ * 接口例程
+ * 		ExecMergeJoin			对外部和内部关系执行归并连接。
+ * 		ExecInitMergeJoin		创建并初始化运行时状态
+ * 		ExecEndMergeJoin		清理节点。
  *
- * NOTES
+ * 说明
  *
- *		Merge-join is done by joining the inner and outer tuples satisfying
- *		join clauses of the form ((= outerKey innerKey) ...).
- *		The join clause list is provided by the query planner and may contain
- *		more than one (= outerKey innerKey) clause (for composite sort key).
+ * 		归并连接是通过连接满足形如 ((= outerKey innerKey) ...) 的连接子句的
+ * 		内部元组和外部元组来完成的。连接子句列表由查询规划器提供，
+ * 		可能包含多个 (= outerKey innerKey) 子句（用于复合排序键）。
  *
- *		However, the query executor needs to know whether an outer
- *		tuple is "greater/smaller" than an inner tuple so that it can
- *		"synchronize" the two relations. For example, consider the following
- *		relations:
+ * 		然而，查询执行器需要知道外部元组是"大于"还是"小于"内部元组，
+ * 		以便能够"同步"这两个关系。例如，考虑以下关系：
  *
- *				outer: (0 ^1 1 2 5 5 5 6 6 7)	current tuple: 1
- *				inner: (1 ^3 5 5 5 5 6)			current tuple: 3
+ * 				outer: (0 ^1 1 2 5 5 5 6 6 7)	当前元组：1
+ * 				inner: (1 ^3 5 5 5 5 6)			当前元组：3
  *
- *		To continue the merge-join, the executor needs to scan both inner
- *		and outer relations till the matching tuples 5. It needs to know
- *		that currently inner tuple 3 is "greater" than outer tuple 1 and
- *		therefore it should scan the outer relation first to find a
- *		matching tuple and so on.
+ * 		为了继续归并连接，执行器需要扫描内部和外部关系直到匹配的元组 5。
+ * 		它需要知道当前内部元组 3 "大于"外部元组 1，因此应该先扫描外部关系
+ * 		以寻找匹配元组，依此类推。
  *
- *		Therefore, rather than directly executing the merge join clauses,
- *		we evaluate the left and right key expressions separately and then
- *		compare the columns one at a time (see MJCompare).  The planner
- *		passes us enough information about the sort ordering of the inputs
- *		to allow us to determine how to make the comparison.  We may use the
- *		appropriate btree comparison function, since Postgres' only notion
- *		of ordering is specified by btree opfamilies.
+ * 		因此，我们并不直接执行归并连接子句，而是分别求值左、右两端的键表达式，
+ * 		然后逐列进行比较（参见 MJCompare）。规划器为我们提供了关于输入排序
+ * 		顺序的足够信息，使我们能够确定如何进行比较。我们可以使用合适的
+ * 		B-树比较函数，因为 Postgres 中唯一的顺序概念由 B-树操作符族指定。
  *
  *
- *		Consider the above relations and suppose that the executor has
- *		just joined the first outer "5" with the last inner "5". The
- *		next step is of course to join the second outer "5" with all
- *		the inner "5's". This requires repositioning the inner "cursor"
- *		to point at the first inner "5". This is done by "marking" the
- *		first inner 5 so we can restore the "cursor" to it before joining
- *		with the second outer 5. The access method interface provides
- *		routines to mark and restore to a tuple.
+ * 		考虑上述关系，假设执行器刚刚将第一个外部 "5" 与最后一个内部 "5"
+ * 		连接起来。下一步自然是将第二个外部 "5" 与所有内部 "5" 连接起来。
+ * 		这需要将内部"游标"重新定位到指向第一个内部 "5"。这是通过"标记"
+ * 		第一个内部 5 实现的，以便在与第二个外部 5 连接之前将"游标"恢复到
+ * 		该位置。访问方法接口提供了用于标记和恢复元组位置的例程。
  *
  *
- *		Essential operation of the merge join algorithm is as follows:
+ * 		归并连接算法的基本操作如下：
  *
- *		Join {
- *			get initial outer and inner tuples				INITIALIZE
- *			do forever {
- *				while (outer != inner) {					SKIP_TEST
- *					if (outer < inner)
- *						advance outer						SKIPOUTER_ADVANCE
- *					else
- *						advance inner						SKIPINNER_ADVANCE
- *				}
- *				mark inner position							SKIP_TEST
- *				do forever {
- *					while (outer == inner) {
- *						join tuples							JOINTUPLES
- *						advance inner position				NEXTINNER
- *					}
- *					advance outer position					NEXTOUTER
- *					if (outer == mark)						TESTOUTER
- *						restore inner position to mark		TESTOUTER
- *					else
- *						break	// return to top of outer loop
- *				}
- *			}
- *		}
+ * 		Join {
+ * 			get initial outer and inner tuples				INITIALIZE（获取初始外部和内部元组）
+ * 			do forever {
+ * 				while (outer != inner) {					SKIP_TEST
+ * 					if (outer < inner)
+ * 						advance outer						SKIPOUTER_ADVANCE（推进外部）
+ * 					else
+ * 						advance inner						SKIPINNER_ADVANCE（推进内部）
+ * 				}
+ * 				mark inner position							SKIP_TEST（标记内部位置）
+ * 				do forever {
+ * 					while (outer == inner) {
+ * 						join tuples							JOINTUPLES（连接元组）
+ * 						advance inner position				NEXTINNER（推进内部位置）
+ * 					}
+ * 					advance outer position					NEXTOUTER（推进外部位置）
+ * 					if (outer == mark)						TESTOUTER
+ * 						restore inner position to mark		TESTOUTER（将内部位置恢复到标记处）
+ * 					else
+ * 						break	// 返回外层循环顶部
+ * 				}
+ * 			}
+ * 		}
  *
- *		The merge join operation is coded in the fashion
- *		of a state machine.  At each state, we do something and then
- *		proceed to another state.  This state is stored in the node's
- *		execution state information and is preserved across calls to
- *		ExecMergeJoin. -cim 10/31/89
+ * 		归并连接操作以状态机的方式编码。在每个状态下，我们执行某些操作，
+ * 		然后转入另一个状态。该状态存储在节点的执行状态信息中，并在多次
+ * 		ExecMergeJoin 调用之间保留。 -cim 10/31/89
  */
 #include "postgres.h"
 
@@ -102,7 +89,7 @@
 
 
 /*
- * States of the ExecMergeJoin state machine
+ * ExecMergeJoin 状态机的各个状态
  */
 #define EXEC_MJ_INITIALIZE_OUTER		1
 #define EXEC_MJ_INITIALIZE_INNER		2
@@ -117,36 +104,34 @@
 #define EXEC_MJ_ENDINNER				11
 
 /*
- * Runtime data for each mergejoin clause
+ * 每个归并连接子句的运行时数据
  */
 typedef struct MergeJoinClauseData
 {
-	/* Executable expression trees */
-	ExprState  *lexpr;			/* left-hand (outer) input expression */
-	ExprState  *rexpr;			/* right-hand (inner) input expression */
+	/* 可执行的表达式树 */
+	ExprState  *lexpr;			/* 左手侧（外部）输入表达式 */
+	ExprState  *rexpr;			/* 右手侧（内部）输入表达式 */
 
 	/*
-	 * If we have a current left or right input tuple, the values of the
-	 * expressions are loaded into these fields:
+	 * 如果我们有当前的左或右输入元组，表达式的值会加载到以下字段中：
 	 */
-	Datum		ldatum;			/* current left-hand value */
-	Datum		rdatum;			/* current right-hand value */
-	bool		lisnull;		/* and their isnull flags */
+	Datum		ldatum;			/* 当前左手侧值 */
+	Datum		rdatum;			/* 当前右手侧值 */
+	bool		lisnull;		/* 以及它们的 isnull 标志 */
 	bool		risnull;
 
 	/*
-	 * Everything we need to know to compare the left and right values is
-	 * stored here.
+	 * 比较左、右值所需的全部信息都存储在此处。
 	 */
 	SortSupportData ssup;
 }			MergeJoinClauseData;
 
-/* Result type for MJEvalOuterValues and MJEvalInnerValues */
+/* MJEvalOuterValues 和 MJEvalInnerValues 的结果类型 */
 typedef enum
 {
-	MJEVAL_MATCHABLE,			/* normal, potentially matchable tuple */
-	MJEVAL_NONMATCHABLE,		/* tuple cannot join because it has a null */
-	MJEVAL_ENDOFJOIN,			/* end of input (physical or effective) */
+	MJEVAL_MATCHABLE,			/* 正常的、可能可匹配的元组 */
+	MJEVAL_NONMATCHABLE,		/* 因包含 NULL 而无法连接的元组 */
+	MJEVAL_ENDOFJOIN,			/* 输入结束（物理结束或有效结束） */
 } MJEvalResult;
 
 
@@ -157,21 +142,17 @@ typedef enum
 /*
  * MJExamineQuals
  *
- * This deconstructs the list of mergejoinable expressions, which is given
- * to us by the planner in the form of a list of "leftexpr = rightexpr"
- * expression trees in the order matching the sort columns of the inputs.
- * We build an array of MergeJoinClause structs containing the information
- * we will need at runtime.  Each struct essentially tells us how to compare
- * the two expressions from the original clause.
+ * 本函数解构可归并连接表达式的列表；该列表由规划器以 "leftexpr = rightexpr"
+ * 形式、按与输入排序列相匹配的顺序传给我们。我们构建一个 MergeJoinClause
+ * 结构体数组，其中包含运行时所需的信息。每个结构体本质上告诉我们如何比较
+ * 原始子句中的两个表达式。
  *
- * In addition to the expressions themselves, the planner passes the btree
- * opfamily OID, collation OID, btree strategy number (BTLessStrategyNumber or
- * BTGreaterStrategyNumber), and nulls-first flag that identify the intended
- * sort ordering for each merge key.  The mergejoinable operator is an
- * equality operator in the opfamily, and the two inputs are guaranteed to be
- * ordered in either increasing or decreasing (respectively) order according
- * to the opfamily and collation, with nulls at the indicated end of the range.
- * This allows us to obtain the needed comparison function from the opfamily.
+ * 除了表达式本身，规划器还传入了用于标识每个归并键预期排序顺序的 B-树
+ * 操作符族 OID、排序规则 OID、B-树策略号（BTLessStrategyNumber 或
+ * BTGreaterStrategyNumber）以及 nulls-first 标志。可归并连接操作符是该
+ * 操作符族中的等值操作符，且两个输入保证按操作符族和排序规则分别以升序或
+ * 降序排列，并将 NULL 置于范围的指定一端。这使我们能够从操作符族中获取
+ * 所需的比较函数。
  */
 static MergeJoinClause
 MJExamineQuals(List *mergeclauses,
@@ -206,35 +187,33 @@ MJExamineQuals(List *mergeclauses,
 			elog(ERROR, "mergejoin clause is not an OpExpr");
 
 		/*
-		 * Prepare the input expressions for execution.
+		 * 准备用于执行的输入表达式。
 		 */
 		clause->lexpr = ExecInitExpr((Expr *) linitial(qual->args), parent);
 		clause->rexpr = ExecInitExpr((Expr *) lsecond(qual->args), parent);
 
-		/* Set up sort support data */
+		/* 设置排序支持（sort support）数据 */
 		clause->ssup.ssup_cxt = CurrentMemoryContext;
 		clause->ssup.ssup_collation = collation;
 		clause->ssup.ssup_reverse = reversed;
 		clause->ssup.ssup_nulls_first = nulls_first;
 
-		/* Extract the operator's declared left/right datatypes */
+		/* 提取该操作符声明的左/右数据类型 */
 		get_op_opfamily_properties(qual->opno, opfamily, false,
 								   &op_strategy,
 								   &op_lefttype,
 								   &op_righttype);
-		if (IndexAmTranslateStrategy(op_strategy, get_opfamily_method(opfamily), opfamily, true) != COMPARE_EQ) /* should not happen */
+		if (IndexAmTranslateStrategy(op_strategy, get_opfamily_method(opfamily), opfamily, true) != COMPARE_EQ) /* 不应发生 */
 			elog(ERROR, "cannot merge using non-equality operator %u",
 				 qual->opno);
 
 		/*
-		 * sortsupport routine must know if abbreviation optimization is
-		 * applicable in principle.  It is never applicable for merge joins
-		 * because there is no convenient opportunity to convert to
-		 * alternative representation.
+		 * sortsupport 例程必须知道原则上是否适用缩写优化。对于归并连接，
+		 * 缩写优化永远不适用，因为没有方便的机会转换为替代表示。
 		 */
 		clause->ssup.abbreviate = false;
 
-		/* And get the matching support or comparison function */
+		/* 并获取匹配的排序支持函数或比较函数 */
 		Assert(clause->ssup.comparator == NULL);
 		sortfunc = get_opfamily_proc(opfamily,
 									 op_lefttype,
@@ -242,20 +221,20 @@ MJExamineQuals(List *mergeclauses,
 									 BTSORTSUPPORT_PROC);
 		if (OidIsValid(sortfunc))
 		{
-			/* The sort support function can provide a comparator */
+			/* 排序支持函数可以提供比较器 */
 			OidFunctionCall1(sortfunc, PointerGetDatum(&clause->ssup));
 		}
 		if (clause->ssup.comparator == NULL)
 		{
-			/* support not available, get comparison func */
+			/* 排序支持函数不可用，改用比较函数 */
 			sortfunc = get_opfamily_proc(opfamily,
 										 op_lefttype,
 										 op_righttype,
 										 BTORDER_PROC);
-			if (!OidIsValid(sortfunc))	/* should not happen */
+			if (!OidIsValid(sortfunc))	/* 不应发生 */
 				elog(ERROR, "missing support function %d(%u,%u) in opfamily %u",
 					 BTORDER_PROC, op_lefttype, op_righttype, opfamily);
-			/* We'll use a shim to call the old-style btree comparator */
+			/* 我们将使用垫片（shim）来调用旧式 B-树比较器 */
 			PrepareSortSupportComparisonShim(sortfunc, &clause->ssup);
 		}
 
@@ -268,24 +247,18 @@ MJExamineQuals(List *mergeclauses,
 /*
  * MJEvalOuterValues
  *
- * Compute the values of the mergejoined expressions for the current
- * outer tuple.  We also detect whether it's impossible for the current
- * outer tuple to match anything --- this is true if it yields a NULL
- * input, since we assume mergejoin operators are strict.  If the NULL
- * is in the first join column, and that column sorts nulls last, then
- * we can further conclude that no following tuple can match anything
- * either, since they must all have nulls in the first column.  However,
- * that case is only interesting if we're not in FillOuter mode, else
- * we have to visit all the tuples anyway.
+ * 计算当前外部元组的归并连接表达式的值。我们还会检测当前外部元组是否不可能
+ * 匹配任何元组 --- 如果它产生 NULL 输入，情况便是如此，因为我们假设归并连接
+ * 操作符是严格（strict）的。如果 NULL 出现在第一个连接列，且该列按 NULLS LAST
+ * 排序，那么我们还可以进一步断定后续元组也不可能匹配任何元组，因为它们在
+ * 第一列必然都为 NULL。不过，只有当我们不处于 FillOuter 模式时，这种情况才
+ * 有意义，否则无论如何我们都必须访问所有元组。
  *
- * For the convenience of callers, we also make this routine responsible
- * for testing for end-of-input (null outer tuple), and returning
- * MJEVAL_ENDOFJOIN when that's seen.  This allows the same code to be used
- * for both real end-of-input and the effective end-of-input represented by
- * a first-column NULL.
+ * 为方便调用方，我们也让此例程负责检测输入结束（空的外部元组），并在看到
+ * 时返回 MJEVAL_ENDOFJOIN。这使得同一套代码既可用于真正的输入结束，也可用
+ * 于由第一列 NULL 代表的有效输入结束。
  *
- * We evaluate the values in OuterEContext, which can be reset each
- * time we move to a new tuple.
+ * 我们在 OuterEContext 中求值这些值，每次移动到新元组时都可以重置该上下文。
  */
 static MJEvalResult
 MJEvalOuterValues(MergeJoinState *mergestate)
@@ -295,7 +268,7 @@ MJEvalOuterValues(MergeJoinState *mergestate)
 	int			i;
 	MemoryContext oldContext;
 
-	/* Check for end of outer subplan */
+	/* 检查外部子计划是否结束 */
 	if (TupIsNull(mergestate->mj_OuterTupleSlot))
 		return MJEVAL_ENDOFJOIN;
 
@@ -313,7 +286,7 @@ MJEvalOuterValues(MergeJoinState *mergestate)
 									  &clause->lisnull);
 		if (clause->lisnull)
 		{
-			/* match is impossible; can we end the join early? */
+			/* 不可能匹配；是否可以提前结束连接？ */
 			if (i == 0 && !clause->ssup.ssup_nulls_first &&
 				!mergestate->mj_FillOuter)
 				result = MJEVAL_ENDOFJOIN;
@@ -330,9 +303,8 @@ MJEvalOuterValues(MergeJoinState *mergestate)
 /*
  * MJEvalInnerValues
  *
- * Same as above, but for the inner tuple.  Here, we have to be prepared
- * to load data from either the true current inner, or the marked inner,
- * so caller must tell us which slot to load from.
+ * 与上面类似，但针对内部元组。这里，我们必须准备好从真正的当前内部元组
+ * 或已标记的内部元组加载数据，因此调用方必须告诉我们从哪个槽加载。
  */
 static MJEvalResult
 MJEvalInnerValues(MergeJoinState *mergestate, TupleTableSlot *innerslot)
@@ -342,7 +314,7 @@ MJEvalInnerValues(MergeJoinState *mergestate, TupleTableSlot *innerslot)
 	int			i;
 	MemoryContext oldContext;
 
-	/* Check for end of inner subplan */
+	/* 检查内部子计划是否结束 */
 	if (TupIsNull(innerslot))
 		return MJEVAL_ENDOFJOIN;
 
@@ -360,7 +332,7 @@ MJEvalInnerValues(MergeJoinState *mergestate, TupleTableSlot *innerslot)
 									  &clause->risnull);
 		if (clause->risnull)
 		{
-			/* match is impossible; can we end the join early? */
+			/* 不可能匹配；是否可以提前结束连接？ */
 			if (i == 0 && !clause->ssup.ssup_nulls_first &&
 				!mergestate->mj_FillInner)
 				result = MJEVAL_ENDOFJOIN;
@@ -377,12 +349,11 @@ MJEvalInnerValues(MergeJoinState *mergestate, TupleTableSlot *innerslot)
 /*
  * MJCompare
  *
- * Compare the mergejoinable values of the current two input tuples
- * and return 0 if they are equal (ie, the mergejoin equalities all
- * succeed), >0 if outer > inner, <0 if outer < inner.
+ * 比较当前两个输入元组的可归并连接值：如果它们相等（即所有归并连接等式
+ * 都成立）则返回 0，如果 outer > inner 则返回 >0，如果 outer < inner 则返回 <0。
  *
- * MJEvalOuterValues and MJEvalInnerValues must already have been called
- * for the current outer and inner tuples, respectively.
+ * 必须已分别为当前外部元组和内部元组调用过 MJEvalOuterValues 和
+ * MJEvalInnerValues。
  */
 static int
 MJCompare(MergeJoinState *mergestate)
@@ -394,8 +365,7 @@ MJCompare(MergeJoinState *mergestate)
 	MemoryContext oldContext;
 
 	/*
-	 * Call the comparison functions in short-lived context, in case they leak
-	 * memory.
+	 * 在短期内存上下文中调用比较函数，以防它们泄漏内存。
 	 */
 	ResetExprContext(econtext);
 
@@ -406,11 +376,11 @@ MJCompare(MergeJoinState *mergestate)
 		MergeJoinClause clause = &mergestate->mj_Clauses[i];
 
 		/*
-		 * Special case for NULL-vs-NULL, else use standard comparison.
+		 * 针对 NULL 对 NULL 的特殊情况处理，否则使用标准比较。
 		 */
 		if (clause->lisnull && clause->risnull)
 		{
-			nulleqnull = true;	/* NULL "=" NULL */
+			nulleqnull = true;	/* NULL "=" NULL（视为相等继续比较后续列） */
 			continue;
 		}
 
@@ -423,13 +393,11 @@ MJCompare(MergeJoinState *mergestate)
 	}
 
 	/*
-	 * If we had any NULL-vs-NULL inputs, we do not want to report that the
-	 * tuples are equal.  Instead, if result is still 0, change it to +1. This
-	 * will result in advancing the inner side of the join.
+	 * 如果出现任何 NULL 对 NULL 的输入，我们不希望报告两个元组相等。
+	 * 相反，如果 result 仍为 0，则将其改为 +1。这将导致推进连接的内部一侧。
 	 *
-	 * Likewise, if there was a constant-false joinqual, do not report
-	 * equality.  We have to check this as part of the mergequals, else the
-	 * rescan logic will do the wrong thing.
+	 * 同样，如果存在常量为 false 的 joinqual，也不要报告相等。我们必须将其
+	 * 作为 mergequals 的一部分来检查，否则重新扫描逻辑会出错。
 	 */
 	if (result == 0 &&
 		(nulleqnull || mergestate->mj_ConstFalseJoin))
@@ -442,8 +410,8 @@ MJCompare(MergeJoinState *mergestate)
 
 
 /*
- * Generate a fake join tuple with nulls for the inner tuple,
- * and return it if it passes the non-join quals.
+ * 生成一个伪连接元组，其中内部元组用 NULL 填充，并在其通过非连接限定条件
+ * （non-join quals）时将其返回。
  */
 static TupleTableSlot *
 MJFillOuter(MergeJoinState *node)
@@ -459,8 +427,7 @@ MJFillOuter(MergeJoinState *node)
 	if (ExecQual(otherqual, econtext))
 	{
 		/*
-		 * qualification succeeded.  now form the desired projection tuple and
-		 * return the slot containing it.
+		 * 限定条件检查成功。现在形成所需的投影元组并返回包含它的槽。
 		 */
 		MJ_printf("ExecMergeJoin: returning outer fill tuple\n");
 
@@ -473,8 +440,8 @@ MJFillOuter(MergeJoinState *node)
 }
 
 /*
- * Generate a fake join tuple with nulls for the outer tuple,
- * and return it if it passes the non-join quals.
+ * 生成一个伪连接元组，其中外部元组用 NULL 填充，并在其通过非连接限定条件
+ * （non-join quals）时将其返回。
  */
 static TupleTableSlot *
 MJFillInner(MergeJoinState *node)
@@ -490,8 +457,7 @@ MJFillInner(MergeJoinState *node)
 	if (ExecQual(otherqual, econtext))
 	{
 		/*
-		 * qualification succeeded.  now form the desired projection tuple and
-		 * return the slot containing it.
+		 * 限定条件检查成功。现在形成所需的投影元组并返回包含它的槽。
 		 */
 		MJ_printf("ExecMergeJoin: returning inner fill tuple\n");
 
@@ -505,12 +471,11 @@ MJFillInner(MergeJoinState *node)
 
 
 /*
- * Check that a qual condition is constant true or constant false.
- * If it is constant false (or null), set *is_const_false to true.
+ * 检查某个限定条件是否为常量 true 或常量 false。
+ * 如果它为常量 false（或 NULL），则将 *is_const_false 设为 true。
  *
- * Constant true would normally be represented by a NIL list, but we allow an
- * actual bool Const as well.  We do expect that the planner will have thrown
- * away any non-constant terms that have been ANDed with a constant false.
+ * 常量 true 通常由 NIL 列表表示，但我们也允许实际的 bool Const。
+ * 我们预期规划器已经丢弃了与常量 false 做 AND 运算的任何非常量项。
  */
 static bool
 check_constant_qual(List *qual, bool *is_const_false)
@@ -531,10 +496,9 @@ check_constant_qual(List *qual, bool *is_const_false)
 
 
 /* ----------------------------------------------------------------
- *		ExecMergeTupleDump
+ * 		ExecMergeTupleDump
  *
- *		This function is called through the MJ_dump() macro
- *		when EXEC_MERGEJOINDEBUG is defined
+ * 		当定义了 EXEC_MERGEJOINDEBUG 时，此函数通过 MJ_dump() 宏调用
  * ----------------------------------------------------------------
  */
 #ifdef EXEC_MERGEJOINDEBUG
@@ -589,7 +553,7 @@ ExecMergeTupleDump(MergeJoinState *mergestate)
 #endif
 
 /* ----------------------------------------------------------------
- *		ExecMergeJoin
+ * 		ExecMergeJoin
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -611,7 +575,7 @@ ExecMergeJoin(PlanState *pstate)
 	CHECK_FOR_INTERRUPTS();
 
 	/*
-	 * get information from node
+	 * 从节点获取信息
 	 */
 	innerPlan = innerPlanState(node);
 	outerPlan = outerPlanState(node);
@@ -622,29 +586,26 @@ ExecMergeJoin(PlanState *pstate)
 	doFillInner = node->mj_FillInner;
 
 	/*
-	 * Reset per-tuple memory context to free any expression evaluation
-	 * storage allocated in the previous tuple cycle.
+	 * 重置每元组内存上下文，以释放上一元组周期中分配的所有表达式求值存储空间。
 	 */
 	ResetExprContext(econtext);
 
 	/*
-	 * ok, everything is setup.. let's go to work
+	 * 好了，一切就绪..开始工作
 	 */
 	for (;;)
 	{
 		MJ_dump(node);
 
 		/*
-		 * get the current state of the join and do things accordingly.
+		 * 获取连接的当前状态，并据此执行相应操作。
 		 */
 		switch (node->mj_JoinState)
 		{
 				/*
-				 * EXEC_MJ_INITIALIZE_OUTER means that this is the first time
-				 * ExecMergeJoin() has been called and so we have to fetch the
-				 * first matchable tuple for both outer and inner subplans. We
-				 * do the outer side in INITIALIZE_OUTER state, then advance
-				 * to INITIALIZE_INNER state for the inner subplan.
+				 * EXEC_MJ_INITIALIZE_OUTER 表示这是首次调用 ExecMergeJoin()，因此我们必须
+				 * 为外部和内部子计划获取第一个可匹配的元组。我们在 INITIALIZE_OUTER 状态下
+				 * 处理外部一侧，然后转入 INITIALIZE_INNER 状态处理内部子计划。
 				 */
 			case EXEC_MJ_INITIALIZE_OUTER:
 				MJ_printf("ExecMergeJoin: EXEC_MJ_INITIALIZE_OUTER\n");
@@ -652,21 +613,20 @@ ExecMergeJoin(PlanState *pstate)
 				outerTupleSlot = ExecProcNode(outerPlan);
 				node->mj_OuterTupleSlot = outerTupleSlot;
 
-				/* Compute join values and check for unmatchability */
+				/* 计算连接值并检查是否不可匹配 */
 				switch (MJEvalOuterValues(node))
 				{
 					case MJEVAL_MATCHABLE:
-						/* OK to go get the first inner tuple */
+						/* 可以去获取第一个内部元组 */
 						node->mj_JoinState = EXEC_MJ_INITIALIZE_INNER;
 						break;
 					case MJEVAL_NONMATCHABLE:
-						/* Stay in same state to fetch next outer tuple */
+						/* 停留在同一状态以获取下一个外部元组 */
 						if (doFillOuter)
 						{
 							/*
-							 * Generate a fake join tuple with nulls for the
-							 * inner tuple, and return it if it passes the
-							 * non-join quals.
+							 * 生成一个伪连接元组，其中内部元组用 NULL 填充，并在其通过非连接限定条件
+							 * （non-join quals）时将其返回。
 							 */
 							TupleTableSlot *result;
 
@@ -676,20 +636,19 @@ ExecMergeJoin(PlanState *pstate)
 						}
 						break;
 					case MJEVAL_ENDOFJOIN:
-						/* No more outer tuples */
+						/* 没有更多外部元组 */
 						MJ_printf("ExecMergeJoin: nothing in outer subplan\n");
 						if (doFillInner)
 						{
 							/*
-							 * Need to emit right-join tuples for remaining
-							 * inner tuples. We set MatchedInner = true to
-							 * force the ENDOUTER state to advance inner.
+							 * 需要为剩余的内部元组发出右连接元组。我们将 MatchedInner 设为 true，
+							 * 以强制 ENDOUTER 状态推进内部扫描。
 							 */
 							node->mj_JoinState = EXEC_MJ_ENDOUTER;
 							node->mj_MatchedInner = true;
 							break;
 						}
-						/* Otherwise we're done. */
+						/* 否则就完成了。 */
 						return NULL;
 				}
 				break;
@@ -700,28 +659,26 @@ ExecMergeJoin(PlanState *pstate)
 				innerTupleSlot = ExecProcNode(innerPlan);
 				node->mj_InnerTupleSlot = innerTupleSlot;
 
-				/* Compute join values and check for unmatchability */
+				/* 计算连接值并检查是否不可匹配 */
 				switch (MJEvalInnerValues(node, innerTupleSlot))
 				{
 					case MJEVAL_MATCHABLE:
 
 						/*
-						 * OK, we have the initial tuples.  Begin by skipping
-						 * non-matching tuples.
+						 * 好了，我们已有初始元组。先跳过不匹配的元组。
 						 */
 						node->mj_JoinState = EXEC_MJ_SKIP_TEST;
 						break;
 					case MJEVAL_NONMATCHABLE:
-						/* Mark before advancing, if wanted */
+						/* 如果需要，在推进之前先标记位置 */
 						if (node->mj_ExtraMarks)
 							ExecMarkPos(innerPlan);
-						/* Stay in same state to fetch next inner tuple */
+						/* 停留在同一状态以获取下一个内部元组 */
 						if (doFillInner)
 						{
 							/*
-							 * Generate a fake join tuple with nulls for the
-							 * outer tuple, and return it if it passes the
-							 * non-join quals.
+							 * 生成一个伪连接元组，其中外部元组用 NULL 填充，并在其通过非连接限定条件
+							 * （non-join quals）时将其返回。
 							 */
 							TupleTableSlot *result;
 
@@ -731,54 +688,45 @@ ExecMergeJoin(PlanState *pstate)
 						}
 						break;
 					case MJEVAL_ENDOFJOIN:
-						/* No more inner tuples */
+						/* 没有更多内部元组 */
 						MJ_printf("ExecMergeJoin: nothing in inner subplan\n");
 						if (doFillOuter)
 						{
 							/*
-							 * Need to emit left-join tuples for all outer
-							 * tuples, including the one we just fetched.  We
-							 * set MatchedOuter = false to force the ENDINNER
-							 * state to emit first tuple before advancing
-							 * outer.
+							 * 需要为所有外部元组（包括刚获取的这一条）发出左连接元组。我们将
+							 * MatchedOuter 设为 false，以强制 ENDINNER 状态在推进外部扫描之前先发出
+							 * 第一个元组。
 							 */
 							node->mj_JoinState = EXEC_MJ_ENDINNER;
 							node->mj_MatchedOuter = false;
 							break;
 						}
-						/* Otherwise we're done. */
+						/* 否则就完成了。 */
 						return NULL;
 				}
 				break;
 
 				/*
-				 * EXEC_MJ_JOINTUPLES means we have two tuples which satisfied
-				 * the merge clause so we join them and then proceed to get
-				 * the next inner tuple (EXEC_MJ_NEXTINNER).
+				 * EXEC_MJ_JOINTUPLES 表示我们有两个满足归并子句的元组，因此我们将它们连接起来，
+				 * 然后继续获取下一个内部元组（EXEC_MJ_NEXTINNER）。
 				 */
 			case EXEC_MJ_JOINTUPLES:
 				MJ_printf("ExecMergeJoin: EXEC_MJ_JOINTUPLES\n");
 
 				/*
-				 * Set the next state machine state.  The right things will
-				 * happen whether we return this join tuple or just fall
-				 * through to continue the state machine execution.
+				 * 设置状态机的下一个状态。无论我们返回此连接元组还是继续向下执行状态机，
+				 * 后续都会发生正确的行为。
 				 */
 				node->mj_JoinState = EXEC_MJ_NEXTINNER;
 
 				/*
-				 * Check the extra qual conditions to see if we actually want
-				 * to return this join tuple.  If not, can proceed with merge.
-				 * We must distinguish the additional joinquals (which must
-				 * pass to consider the tuples "matched" for outer-join logic)
-				 * from the otherquals (which must pass before we actually
-				 * return the tuple).
+				 * 检查额外的限定条件，以确定我们是否确实希望返回此连接元组。如果不希望，
+				 * 则可以继续归并。我们必须区分额外的 joinqual（必须通过才能将元组视为
+				 * 外连接逻辑中的"已匹配"）和 otherqual（必须通过才能实际返回元组）。
 				 *
-				 * We don't bother with a ResetExprContext here, on the
-				 * assumption that we just did one while checking the merge
-				 * qual.  One per tuple should be sufficient.  We do have to
-				 * set up the econtext links to the tuples for ExecQual to
-				 * use.
+				 * 这里我们不费心调用 ResetExprContext，因为假设在检查归并限定条件时刚调用过
+				 * 一次。每个元组重置一次应当足够了。我们确实需要设置 econtext 中指向这些
+				 * 元组的链接，供 ExecQual 使用。
 				 */
 				outerTupleSlot = node->mj_OuterTupleSlot;
 				econtext->ecxt_outertuple = outerTupleSlot;
@@ -794,7 +742,7 @@ ExecMergeJoin(PlanState *pstate)
 					node->mj_MatchedOuter = true;
 					node->mj_MatchedInner = true;
 
-					/* In an antijoin, we never return a matched tuple */
+					/* 在反连接中，我们从不返回已匹配的元组 */
 					if (node->js.jointype == JOIN_ANTI)
 					{
 						node->mj_JoinState = EXEC_MJ_NEXTOUTER;
@@ -802,18 +750,15 @@ ExecMergeJoin(PlanState *pstate)
 					}
 
 					/*
-					 * If we only need to consider the first matching inner
-					 * tuple, then advance to next outer tuple after we've
-					 * processed this one.
+					 * 如果我们只需要考虑第一个匹配的内部元组，那么在处理完这一条之后就推进到
+					 * 下一个外部元组。
 					 */
 					if (node->js.single_match)
 						node->mj_JoinState = EXEC_MJ_NEXTOUTER;
 
 					/*
-					 * In a right-antijoin, we never return a matched tuple.
-					 * If it's not an inner_unique join, we need to stay on
-					 * the current outer tuple to continue scanning the inner
-					 * side for matches.
+					 * 在右反连接中，我们从不返回已匹配的元组。如果这不是 inner_unique 连接，
+					 * 我们需要停留在当前外部元组上，继续扫描内部一侧以查找匹配项。
 					 */
 					if (node->js.jointype == JOIN_RIGHT_ANTI)
 						break;
@@ -825,8 +770,7 @@ ExecMergeJoin(PlanState *pstate)
 					if (qualResult)
 					{
 						/*
-						 * qualification succeeded.  now form the desired
-						 * projection tuple and return the slot containing it.
+						 * 限定条件检查成功。现在形成所需的投影元组并返回包含它的槽。
 						 */
 						MJ_printf("ExecMergeJoin: returning tuple\n");
 
@@ -840,12 +784,10 @@ ExecMergeJoin(PlanState *pstate)
 				break;
 
 				/*
-				 * EXEC_MJ_NEXTINNER means advance the inner scan to the next
-				 * tuple. If the tuple is not nil, we then proceed to test it
-				 * against the join qualification.
+				 * EXEC_MJ_NEXTINNER 表示将内部扫描推进到下一个元组。如果该元组非空，
+				 * 我们接着将其与连接限定条件进行测试。
 				 *
-				 * Before advancing, we check to see if we must emit an
-				 * outer-join fill tuple for this inner tuple.
+				 * 在推进之前，我们检查是否必须为此内部元组发出外连接填充元组。
 				 */
 			case EXEC_MJ_NEXTINNER:
 				MJ_printf("ExecMergeJoin: EXEC_MJ_NEXTINNER\n");
@@ -853,12 +795,12 @@ ExecMergeJoin(PlanState *pstate)
 				if (doFillInner && !node->mj_MatchedInner)
 				{
 					/*
-					 * Generate a fake join tuple with nulls for the outer
-					 * tuple, and return it if it passes the non-join quals.
+					 * 生成一个伪连接元组，其中外部元组用 NULL 填充，并在其通过非连接限定条件
+					 * （non-join quals）时将其返回。
 					 */
 					TupleTableSlot *result;
 
-					node->mj_MatchedInner = true;	/* do it only once */
+					node->mj_MatchedInner = true;	/* 只执行一次 */
 
 					result = MJFillInner(node);
 					if (result)
@@ -866,32 +808,28 @@ ExecMergeJoin(PlanState *pstate)
 				}
 
 				/*
-				 * now we get the next inner tuple, if any.  If there's none,
-				 * advance to next outer tuple (which may be able to join to
-				 * previously marked tuples).
+				 * 现在我们获取下一个内部元组（如果有）。如果没有，则推进到下一个外部元组
+				 * （它可能能够与先前标记的元组连接）。
 				 *
-				 * NB: must NOT do "extraMarks" here, since we may need to
-				 * return to previously marked tuples.
+				 * 注意：这里不得执行 "extraMarks"，因为我们可能需要返回到先前标记的元组。
 				 */
 				innerTupleSlot = ExecProcNode(innerPlan);
 				node->mj_InnerTupleSlot = innerTupleSlot;
 				MJ_DEBUG_PROC_NODE(innerTupleSlot);
 				node->mj_MatchedInner = false;
 
-				/* Compute join values and check for unmatchability */
+				/* 计算连接值并检查是否不可匹配 */
 				switch (MJEvalInnerValues(node, innerTupleSlot))
 				{
 					case MJEVAL_MATCHABLE:
 
 						/*
-						 * Test the new inner tuple to see if it matches
-						 * outer.
+						 * 测试新的内部元组是否与外部元组匹配。
 						 *
-						 * If they do match, then we join them and move on to
-						 * the next inner tuple (EXEC_MJ_JOINTUPLES).
+						 * 如果匹配，我们就将它们连接起来并转入下一个内部元组
+						 * （EXEC_MJ_JOINTUPLES）。
 						 *
-						 * If they do not match then advance to next outer
-						 * tuple.
+						 * 如果不匹配，则推进到下一个外部元组。
 						 */
 						compareResult = MJCompare(node);
 						MJ_DEBUG_COMPARE(compareResult);
@@ -900,27 +838,23 @@ ExecMergeJoin(PlanState *pstate)
 							node->mj_JoinState = EXEC_MJ_JOINTUPLES;
 						else if (compareResult < 0)
 							node->mj_JoinState = EXEC_MJ_NEXTOUTER;
-						else	/* compareResult > 0 should not happen */
+						else	/* compareResult > 0 不应发生 */
 							elog(ERROR, "mergejoin input data is out of order");
 						break;
 					case MJEVAL_NONMATCHABLE:
 
 						/*
-						 * It contains a NULL and hence can't match any outer
-						 * tuple, so we can skip the comparison and assume the
-						 * new tuple is greater than current outer.
+						 * 它包含 NULL，因此无法匹配任何外部元组，所以我们可以跳过比较并假设
+						 * 新元组大于当前外部元组。
 						 */
 						node->mj_JoinState = EXEC_MJ_NEXTOUTER;
 						break;
 					case MJEVAL_ENDOFJOIN:
 
 						/*
-						 * No more inner tuples.  However, this might be only
-						 * effective and not physical end of inner plan, so
-						 * force mj_InnerTupleSlot to null to make sure we
-						 * don't fetch more inner tuples.  (We need this hack
-						 * because we are not transiting to a state where the
-						 * inner plan is assumed to be exhausted.)
+						 * 没有更多内部元组了。然而，这可能只是内部计划的有效结束而不是物理结束，
+						 * 因此强制将 mj_InnerTupleSlot 置为 NULL，以确保不会再获取更多内部元组。
+						 * （我们需要这个变通方法，因为没有转入一个假定内部计划已耗尽的状态。）
 						 */
 						node->mj_InnerTupleSlot = NULL;
 						node->mj_JoinState = EXEC_MJ_NEXTOUTER;
@@ -929,24 +863,20 @@ ExecMergeJoin(PlanState *pstate)
 				break;
 
 				/*-------------------------------------------
-				 * EXEC_MJ_NEXTOUTER means
+				 * EXEC_MJ_NEXTOUTER 表示
 				 *
-				 *				outer inner
-				 * outer tuple -  5		5  - marked tuple
-				 *				  5		5
-				 *				  6		6  - inner tuple
-				 *				  7		7
+				 * 				outer inner
+				 *   外部元组 -  5		5  - 已标记元组
+				 * 				  5		5
+				 * 				  6		6  - 内部元组
+				 * 				  7		7
 				 *
-				 * we know we just bumped into the
-				 * first inner tuple > current outer tuple (or possibly
-				 * the end of the inner stream)
-				 * so get a new outer tuple and then
-				 * proceed to test it against the marked tuple
-				 * (EXEC_MJ_TESTOUTER)
+				 * 我们知道刚刚遇到了第一个大于当前外部元组的内部元组（或者可能是内部流的
+				 * 末尾），因此获取一个新的外部元组，然后继续将其与已标记元组进行测试
+				 * （EXEC_MJ_TESTOUTER）。
 				 *
-				 * Before advancing, we check to see if we must emit an
-				 * outer-join fill tuple for this outer tuple.
-				 *------------------------------------------------
+				 * 在推进之前，我们检查是否必须为此外部元组发出外连接填充元组。
+				 * ------------------------------------------------
 				 */
 			case EXEC_MJ_NEXTOUTER:
 				MJ_printf("ExecMergeJoin: EXEC_MJ_NEXTOUTER\n");
@@ -954,12 +884,12 @@ ExecMergeJoin(PlanState *pstate)
 				if (doFillOuter && !node->mj_MatchedOuter)
 				{
 					/*
-					 * Generate a fake join tuple with nulls for the inner
-					 * tuple, and return it if it passes the non-join quals.
+					 * 生成一个伪连接元组，其中内部元组用 NULL 填充，并在其通过非连接限定条件
+					 * （non-join quals）时将其返回。
 					 */
 					TupleTableSlot *result;
 
-					node->mj_MatchedOuter = true;	/* do it only once */
+					node->mj_MatchedOuter = true;	/* 只执行一次 */
 
 					result = MJFillOuter(node);
 					if (result)
@@ -967,84 +897,78 @@ ExecMergeJoin(PlanState *pstate)
 				}
 
 				/*
-				 * now we get the next outer tuple, if any
+				 * 现在我们获取下一个外部元组（如果有）
 				 */
 				outerTupleSlot = ExecProcNode(outerPlan);
 				node->mj_OuterTupleSlot = outerTupleSlot;
 				MJ_DEBUG_PROC_NODE(outerTupleSlot);
 				node->mj_MatchedOuter = false;
 
-				/* Compute join values and check for unmatchability */
+				/* 计算连接值并检查是否不可匹配 */
 				switch (MJEvalOuterValues(node))
 				{
 					case MJEVAL_MATCHABLE:
-						/* Go test the new tuple against the marked tuple */
+						/* 去将新元组与已标记元组进行测试 */
 						node->mj_JoinState = EXEC_MJ_TESTOUTER;
 						break;
 					case MJEVAL_NONMATCHABLE:
-						/* Can't match, so fetch next outer tuple */
+						/* 无法匹配，因此获取下一个外部元组 */
 						node->mj_JoinState = EXEC_MJ_NEXTOUTER;
 						break;
 					case MJEVAL_ENDOFJOIN:
-						/* No more outer tuples */
+						/* 没有更多外部元组 */
 						MJ_printf("ExecMergeJoin: end of outer subplan\n");
 						innerTupleSlot = node->mj_InnerTupleSlot;
 						if (doFillInner && !TupIsNull(innerTupleSlot))
 						{
 							/*
-							 * Need to emit right-join tuples for remaining
-							 * inner tuples.
+							 * 需要为剩余的内部元组发出右连接元组。
 							 */
 							node->mj_JoinState = EXEC_MJ_ENDOUTER;
 							break;
 						}
-						/* Otherwise we're done. */
+						/* 否则就完成了。 */
 						return NULL;
 				}
 				break;
 
 				/*--------------------------------------------------------
-				 * EXEC_MJ_TESTOUTER If the new outer tuple and the marked
-				 * tuple satisfy the merge clause then we know we have
-				 * duplicates in the outer scan so we have to restore the
-				 * inner scan to the marked tuple and proceed to join the
-				 * new outer tuple with the inner tuples.
+				 * EXEC_MJ_TESTOUTER：如果新的外部元组与已标记元组满足归并子句，那么我们
+				 * 知道外部扫描中存在重复值，因此必须将内部扫描恢复到已标记元组，然后继续
+				 * 将新的外部元组与这些内部元组连接起来。
 				 *
-				 * This is the case when
-				 *						  outer inner
-				 *							4	  5  - marked tuple
-				 *			 outer tuple -	5	  5
-				 *		 new outer tuple -	5	  5
-				 *							6	  8  - inner tuple
-				 *							7	 12
+				 * 这就是如下情况：
+				 * 						  outer inner
+				 * 							4	  5  - 已标记元组
+				 * 			   外部元组 -	5	  5
+				 * 			 新外部元组 -	5	  5
+				 * 							6	  8  - 内部元组
+				 * 							7	 12
 				 *
-				 *				new outer tuple == marked tuple
+				 * 				新外部元组 == 已标记元组
 				 *
-				 * If the outer tuple fails the test, then we are done
-				 * with the marked tuples, and we have to look for a
-				 * match to the current inner tuple.  So we will
-				 * proceed to skip outer tuples until outer >= inner
-				 * (EXEC_MJ_SKIP_TEST).
+				 * 如果该外部元组未通过测试，那么我们就处理完了已标记的元组，必须寻找与
+				 * 当前内部元组匹配的元组。因此我们将继续跳过外部元组，直到 outer >= inner
+				 * （EXEC_MJ_SKIP_TEST）。
 				 *
-				 *		This is the case when
+				 * 		这就是如下情况：
 				 *
-				 *						  outer inner
-				 *							5	  5  - marked tuple
-				 *			 outer tuple -	5	  5
-				 *		 new outer tuple -	6	  8  - inner tuple
-				 *							7	 12
+				 * 						  outer inner
+				 * 							5	  5  - 已标记元组
+				 * 			   外部元组 -	5	  5
+				 * 			 新外部元组 -	6	  8  - 内部元组
+				 * 							7	 12
 				 *
-				 *				new outer tuple > marked tuple
+				 * 				新外部元组 > 已标记元组
 				 *
-				 *---------------------------------------------------------
+				 * ---------------------------------------------------------
 				 */
 			case EXEC_MJ_TESTOUTER:
 				MJ_printf("ExecMergeJoin: EXEC_MJ_TESTOUTER\n");
 
 				/*
-				 * Here we must compare the outer tuple with the marked inner
-				 * tuple.  (We can ignore the result of MJEvalInnerValues,
-				 * since the marked inner tuple is certainly matchable.)
+				 * 这里我们必须将外部元组与已标记的内部元组进行比较。（我们可以忽略
+				 * MJEvalInnerValues 的结果，因为已标记的内部元组肯定是可匹配的。）
 				 */
 				innerTupleSlot = node->mj_MarkedTupleSlot;
 				(void) MJEvalInnerValues(node, innerTupleSlot);
@@ -1055,38 +979,29 @@ ExecMergeJoin(PlanState *pstate)
 				if (compareResult == 0)
 				{
 					/*
-					 * the merge clause matched so now we restore the inner
-					 * scan position to the first mark, and go join that tuple
-					 * (and any following ones) to the new outer.
+					 * 归并子句匹配成功，因此现在将内部扫描位置恢复到第一个标记处，并将该元组
+					 * （以及后续元组）与新的外部元组连接。
 					 *
-					 * If we were able to determine mark and restore are not
-					 * needed, then we don't have to back up; the current
-					 * inner is already the first possible match.
+					 * 如果我们能够确定不需要 mark 和 restore，那么就无需回退；当前内部元组
+					 * 已经是第一个可能的匹配项。
 					 *
-					 * NOTE: we do not need to worry about the MatchedInner
-					 * state for the rescanned inner tuples.  We know all of
-					 * them will match this new outer tuple and therefore
-					 * won't be emitted as fill tuples.  This works *only*
-					 * because we require the extra joinquals to be constant
-					 * when doing a right, right-anti or full join ---
-					 * otherwise some of the rescanned tuples might fail the
-					 * extra joinquals.  This obviously won't happen for a
-					 * constant-true extra joinqual, while the constant-false
-					 * case is handled by forcing the merge clause to never
-					 * match, so we never get here.
+					 * 注意：我们无需担心被重新扫描的内部元组的 MatchedInner 状态。我们知道它们
+					 * 全部都会匹配这个新的外部元组，因此不会被作为填充元组发出。这*仅*在执行
+					 * 右连接、右反连接或全连接时我们要求额外 joinqual 为常量的前提下才成立 ---
+					 * 否则某些被重新扫描的元组可能会未通过额外 joinqual。对于常量为 true 的
+					 * 额外 joinqual 显然不会发生这种情况，而常量为 false 的情况通过强制归并子句
+					 * 永不匹配来处理，因此我们永远不会到达这里。
 					 */
 					if (!node->mj_SkipMarkRestore)
 					{
 						ExecRestrPos(innerPlan);
 
 						/*
-						 * ExecRestrPos probably should give us back a new
-						 * Slot, but since it doesn't, use the marked slot.
-						 * (The previously returned mj_InnerTupleSlot cannot
-						 * be assumed to hold the required tuple.)
+						 * ExecRestrPos 也许应该返回一个新的槽，但由于它没有这么做，因此使用
+						 * 已标记的槽。（不能假设先前返回的 mj_InnerTupleSlot 仍保存着所需的元组。）
 						 */
 						node->mj_InnerTupleSlot = innerTupleSlot;
-						/* we need not do MJEvalInnerValues again */
+						/* 无需再次执行 MJEvalInnerValues */
 					}
 
 					node->mj_JoinState = EXEC_MJ_JOINTUPLES;
@@ -1094,95 +1009,85 @@ ExecMergeJoin(PlanState *pstate)
 				else if (compareResult > 0)
 				{
 					/* ----------------
-					 *	if the new outer tuple didn't match the marked inner
-					 *	tuple then we have a case like:
+					 * 	如果新的外部元组不匹配已标记的内部元组，则遇到如下情况：
 					 *
-					 *			 outer inner
-					 *			   4	 4	- marked tuple
-					 * new outer - 5	 4
-					 *			   6	 5	- inner tuple
-					 *			   7
+					 * 			 outer inner
+					 * 			   4	 4	- 已标记元组
+					 *   新外部元组 - 5	 4
+					 * 			   6	 5	- 内部元组
+					 * 			   7
 					 *
-					 *	which means that all subsequent outer tuples will be
-					 *	larger than our marked inner tuples.  So we need not
-					 *	revisit any of the marked tuples but can proceed to
-					 *	look for a match to the current inner.  If there's
-					 *	no more inners, no more matches are possible.
+					 * 	这意味着所有后续外部元组都将大于已标记的内部元组。因此我们无需重新访问
+					 * 	任何已标记元组，可以继续寻找与当前内部元组匹配的元组。如果没有更多内部
+					 * 	元组，就不可能再有匹配项。
 					 * ----------------
 					 */
 					innerTupleSlot = node->mj_InnerTupleSlot;
 
-					/* reload comparison data for current inner */
+					/* 重新加载当前内部元组的比较数据 */
 					switch (MJEvalInnerValues(node, innerTupleSlot))
 					{
 						case MJEVAL_MATCHABLE:
-							/* proceed to compare it to the current outer */
+							/* 继续将其与当前外部元组进行比较 */
 							node->mj_JoinState = EXEC_MJ_SKIP_TEST;
 							break;
 						case MJEVAL_NONMATCHABLE:
 
 							/*
-							 * current inner can't possibly match any outer;
-							 * better to advance the inner scan than the
-							 * outer.
+							 * 当前内部元组不可能匹配任何外部元组；推进内部扫描比推进外部扫描更好。
 							 */
 							node->mj_JoinState = EXEC_MJ_SKIPINNER_ADVANCE;
 							break;
 						case MJEVAL_ENDOFJOIN:
-							/* No more inner tuples */
+							/* 没有更多内部元组 */
 							if (doFillOuter)
 							{
 								/*
-								 * Need to emit left-join tuples for remaining
-								 * outer tuples.
+								 * 需要为剩余的外部元组发出左连接元组。
 								 */
 								node->mj_JoinState = EXEC_MJ_ENDINNER;
 								break;
 							}
-							/* Otherwise we're done. */
+							/* 否则就完成了。 */
 							return NULL;
 					}
 				}
-				else			/* compareResult < 0 should not happen */
+				else			/* compareResult < 0 不应发生 */
 					elog(ERROR, "mergejoin input data is out of order");
 				break;
 
 				/*----------------------------------------------------------
-				 * EXEC_MJ_SKIP_TEST means compare tuples and if they do not
-				 * match, skip whichever is lesser.
+				 * EXEC_MJ_SKIP_TEST 表示比较元组，如果不匹配，则跳过较小的一方。
 				 *
-				 * For example:
+				 * 例如：
 				 *
-				 *				outer inner
-				 *				  5		5
-				 *				  5		5
-				 * outer tuple -  6		8  - inner tuple
-				 *				  7    12
-				 *				  8    14
+				 * 				outer inner
+				 * 				  5		5
+				 * 				  5		5
+				 *   外部元组 -  6		8  - 内部元组
+				 * 				  7    12
+				 * 				  8    14
 				 *
-				 * we have to advance the outer scan
-				 * until we find the outer 8.
+				 * 我们必须推进外部扫描，直到找到外部的 8。
 				 *
-				 * On the other hand:
+				 * 另一方面：
 				 *
-				 *				outer inner
-				 *				  5		5
-				 *				  5		5
-				 * outer tuple - 12		8  - inner tuple
-				 *				 14    10
-				 *				 17    12
+				 * 				outer inner
+				 * 				  5		5
+				 * 				  5		5
+				 *   外部元组 - 12		8  - 内部元组
+				 * 				 14    10
+				 * 				 17    12
 				 *
-				 * we have to advance the inner scan
-				 * until we find the inner 12.
-				 *----------------------------------------------------------
+				 * 我们必须推进内部扫描，直到找到内部的 12。
+				 * ----------------------------------------------------------
 				 */
 			case EXEC_MJ_SKIP_TEST:
 				MJ_printf("ExecMergeJoin: EXEC_MJ_SKIP_TEST\n");
 
 				/*
-				 * before we advance, make sure the current tuples do not
-				 * satisfy the mergeclauses.  If they do, then we update the
-				 * marked tuple position and go join them.
+				 * 在推进之前，确保当前元组不满足归并子句。如果满足，则更新已标记元组的
+				 * 位置并前去连接它们。
 				 */
 				compareResult = MJCompare(node);
 				MJ_DEBUG_COMPARE(compareResult);
@@ -1204,11 +1109,9 @@ ExecMergeJoin(PlanState *pstate)
 				break;
 
 				/*
-				 * EXEC_MJ_SKIPOUTER_ADVANCE: advance over an outer tuple that
-				 * is known not to join to any inner tuple.
+				 * EXEC_MJ_SKIPOUTER_ADVANCE：跳过已知不会与任何内部元组连接的外部元组。
 				 *
-				 * Before advancing, we check to see if we must emit an
-				 * outer-join fill tuple for this outer tuple.
+				 * 在推进之前，我们检查是否必须为此外部元组发出外连接填充元组。
 				 */
 			case EXEC_MJ_SKIPOUTER_ADVANCE:
 				MJ_printf("ExecMergeJoin: EXEC_MJ_SKIPOUTER_ADVANCE\n");
@@ -1216,12 +1119,12 @@ ExecMergeJoin(PlanState *pstate)
 				if (doFillOuter && !node->mj_MatchedOuter)
 				{
 					/*
-					 * Generate a fake join tuple with nulls for the inner
-					 * tuple, and return it if it passes the non-join quals.
+					 * 生成一个伪连接元组，其中内部元组用 NULL 填充，并在其通过非连接限定条件
+					 * （non-join quals）时将其返回。
 					 */
 					TupleTableSlot *result;
 
-					node->mj_MatchedOuter = true;	/* do it only once */
+					node->mj_MatchedOuter = true;	/* 只执行一次 */
 
 					result = MJFillOuter(node);
 					if (result)
@@ -1229,48 +1132,45 @@ ExecMergeJoin(PlanState *pstate)
 				}
 
 				/*
-				 * now we get the next outer tuple, if any
+				 * 现在我们获取下一个外部元组（如果有）
 				 */
 				outerTupleSlot = ExecProcNode(outerPlan);
 				node->mj_OuterTupleSlot = outerTupleSlot;
 				MJ_DEBUG_PROC_NODE(outerTupleSlot);
 				node->mj_MatchedOuter = false;
 
-				/* Compute join values and check for unmatchability */
+				/* 计算连接值并检查是否不可匹配 */
 				switch (MJEvalOuterValues(node))
 				{
 					case MJEVAL_MATCHABLE:
-						/* Go test the new tuple against the current inner */
+						/* 去将新元组与当前内部元组进行测试 */
 						node->mj_JoinState = EXEC_MJ_SKIP_TEST;
 						break;
 					case MJEVAL_NONMATCHABLE:
-						/* Can't match, so fetch next outer tuple */
+						/* 无法匹配，因此获取下一个外部元组 */
 						node->mj_JoinState = EXEC_MJ_SKIPOUTER_ADVANCE;
 						break;
 					case MJEVAL_ENDOFJOIN:
-						/* No more outer tuples */
+						/* 没有更多外部元组 */
 						MJ_printf("ExecMergeJoin: end of outer subplan\n");
 						innerTupleSlot = node->mj_InnerTupleSlot;
 						if (doFillInner && !TupIsNull(innerTupleSlot))
 						{
 							/*
-							 * Need to emit right-join tuples for remaining
-							 * inner tuples.
+							 * 需要为剩余的内部元组发出右连接元组。
 							 */
 							node->mj_JoinState = EXEC_MJ_ENDOUTER;
 							break;
 						}
-						/* Otherwise we're done. */
+						/* 否则就完成了。 */
 						return NULL;
 				}
 				break;
 
 				/*
-				 * EXEC_MJ_SKIPINNER_ADVANCE: advance over an inner tuple that
-				 * is known not to join to any outer tuple.
+				 * EXEC_MJ_SKIPINNER_ADVANCE：跳过已知不会与任何外部元组连接的内部元组。
 				 *
-				 * Before advancing, we check to see if we must emit an
-				 * outer-join fill tuple for this inner tuple.
+				 * 在推进之前，我们检查是否必须为此内部元组发出外连接填充元组。
 				 */
 			case EXEC_MJ_SKIPINNER_ADVANCE:
 				MJ_printf("ExecMergeJoin: EXEC_MJ_SKIPINNER_ADVANCE\n");
@@ -1278,67 +1178,64 @@ ExecMergeJoin(PlanState *pstate)
 				if (doFillInner && !node->mj_MatchedInner)
 				{
 					/*
-					 * Generate a fake join tuple with nulls for the outer
-					 * tuple, and return it if it passes the non-join quals.
+					 * 生成一个伪连接元组，其中外部元组用 NULL 填充，并在其通过非连接限定条件
+					 * （non-join quals）时将其返回。
 					 */
 					TupleTableSlot *result;
 
-					node->mj_MatchedInner = true;	/* do it only once */
+					node->mj_MatchedInner = true;	/* 只执行一次 */
 
 					result = MJFillInner(node);
 					if (result)
 						return result;
 				}
 
-				/* Mark before advancing, if wanted */
+				/* 如果需要，在推进之前先标记位置 */
 				if (node->mj_ExtraMarks)
 					ExecMarkPos(innerPlan);
 
 				/*
-				 * now we get the next inner tuple, if any
+				 * 现在我们获取下一个内部元组（如果有）
 				 */
 				innerTupleSlot = ExecProcNode(innerPlan);
 				node->mj_InnerTupleSlot = innerTupleSlot;
 				MJ_DEBUG_PROC_NODE(innerTupleSlot);
 				node->mj_MatchedInner = false;
 
-				/* Compute join values and check for unmatchability */
+				/* 计算连接值并检查是否不可匹配 */
 				switch (MJEvalInnerValues(node, innerTupleSlot))
 				{
 					case MJEVAL_MATCHABLE:
-						/* proceed to compare it to the current outer */
+						/* 继续将其与当前外部元组进行比较 */
 						node->mj_JoinState = EXEC_MJ_SKIP_TEST;
 						break;
 					case MJEVAL_NONMATCHABLE:
 
 						/*
-						 * current inner can't possibly match any outer;
-						 * better to advance the inner scan than the outer.
+						 * 当前内部元组不可能匹配任何外部元组；推进内部扫描比推进外部扫描更好。
 						 */
 						node->mj_JoinState = EXEC_MJ_SKIPINNER_ADVANCE;
 						break;
 					case MJEVAL_ENDOFJOIN:
-						/* No more inner tuples */
+						/* 没有更多内部元组 */
 						MJ_printf("ExecMergeJoin: end of inner subplan\n");
 						outerTupleSlot = node->mj_OuterTupleSlot;
 						if (doFillOuter && !TupIsNull(outerTupleSlot))
 						{
 							/*
-							 * Need to emit left-join tuples for remaining
-							 * outer tuples.
+							 * 需要为剩余的外部元组发出左连接元组。
 							 */
 							node->mj_JoinState = EXEC_MJ_ENDINNER;
 							break;
 						}
-						/* Otherwise we're done. */
+						/* 否则就完成了。 */
 						return NULL;
 				}
 				break;
 
 				/*
-				 * EXEC_MJ_ENDOUTER means we have run out of outer tuples, but
-				 * are doing a right/right-anti/full join and therefore must
-				 * null-fill any remaining unmatched inner tuples.
+				 * EXEC_MJ_ENDOUTER 表示外部元组已耗尽，但正在执行右连接/右反连接/全连接，
+				 * 因此必须对任何剩余的未匹配内部元组填充 NULL。
 				 */
 			case EXEC_MJ_ENDOUTER:
 				MJ_printf("ExecMergeJoin: EXEC_MJ_ENDOUTER\n");
@@ -1348,24 +1245,24 @@ ExecMergeJoin(PlanState *pstate)
 				if (!node->mj_MatchedInner)
 				{
 					/*
-					 * Generate a fake join tuple with nulls for the outer
-					 * tuple, and return it if it passes the non-join quals.
+					 * 生成一个伪连接元组，其中外部元组用 NULL 填充，并在其通过非连接限定条件
+					 * （non-join quals）时将其返回。
 					 */
 					TupleTableSlot *result;
 
-					node->mj_MatchedInner = true;	/* do it only once */
+					node->mj_MatchedInner = true;	/* 只执行一次 */
 
 					result = MJFillInner(node);
 					if (result)
 						return result;
 				}
 
-				/* Mark before advancing, if wanted */
+				/* 如果需要，在推进之前先标记位置 */
 				if (node->mj_ExtraMarks)
 					ExecMarkPos(innerPlan);
 
 				/*
-				 * now we get the next inner tuple, if any
+				 * 现在我们获取下一个内部元组（如果有）
 				 */
 				innerTupleSlot = ExecProcNode(innerPlan);
 				node->mj_InnerTupleSlot = innerTupleSlot;
@@ -1378,13 +1275,12 @@ ExecMergeJoin(PlanState *pstate)
 					return NULL;
 				}
 
-				/* Else remain in ENDOUTER state and process next tuple. */
+				/* 否则保持在 ENDOUTER 状态并处理下一个元组。 */
 				break;
 
 				/*
-				 * EXEC_MJ_ENDINNER means we have run out of inner tuples, but
-				 * are doing a left/full join and therefore must null- fill
-				 * any remaining unmatched outer tuples.
+				 * EXEC_MJ_ENDINNER 表示内部元组已耗尽，但正在执行左连接/全连接，
+				 * 因此必须对任何剩余的未匹配外部元组填充 NULL。
 				 */
 			case EXEC_MJ_ENDINNER:
 				MJ_printf("ExecMergeJoin: EXEC_MJ_ENDINNER\n");
@@ -1394,12 +1290,12 @@ ExecMergeJoin(PlanState *pstate)
 				if (!node->mj_MatchedOuter)
 				{
 					/*
-					 * Generate a fake join tuple with nulls for the inner
-					 * tuple, and return it if it passes the non-join quals.
+					 * 生成一个伪连接元组，其中内部元组用 NULL 填充，并在其通过非连接限定条件
+					 * （non-join quals）时将其返回。
 					 */
 					TupleTableSlot *result;
 
-					node->mj_MatchedOuter = true;	/* do it only once */
+					node->mj_MatchedOuter = true;	/* 只执行一次 */
 
 					result = MJFillOuter(node);
 					if (result)
@@ -1407,7 +1303,7 @@ ExecMergeJoin(PlanState *pstate)
 				}
 
 				/*
-				 * now we get the next outer tuple, if any
+				 * 现在我们获取下一个外部元组（如果有）
 				 */
 				outerTupleSlot = ExecProcNode(outerPlan);
 				node->mj_OuterTupleSlot = outerTupleSlot;
@@ -1420,11 +1316,11 @@ ExecMergeJoin(PlanState *pstate)
 					return NULL;
 				}
 
-				/* Else remain in ENDINNER state and process next tuple. */
+				/* 否则保持在 ENDINNER 状态并处理下一个元组。 */
 				break;
 
 				/*
-				 * broken state value?
+				 * 状态值损坏？
 				 */
 			default:
 				elog(ERROR, "unrecognized mergejoin state: %d",
@@ -1434,7 +1330,7 @@ ExecMergeJoin(PlanState *pstate)
 }
 
 /* ----------------------------------------------------------------
- *		ExecInitMergeJoin
+ * 		ExecInitMergeJoin
  * ----------------------------------------------------------------
  */
 MergeJoinState *
@@ -1445,14 +1341,14 @@ ExecInitMergeJoin(MergeJoin *node, EState *estate, int eflags)
 				innerDesc;
 	const TupleTableSlotOps *innerOps;
 
-	/* check for unsupported flags */
+	/* 检查不支持的标志 */
 	Assert(!(eflags & (EXEC_FLAG_BACKWARD | EXEC_FLAG_MARK)));
 
 	MJ1_printf("ExecInitMergeJoin: %s\n",
 			   "initializing node");
 
 	/*
-	 * create state structure
+	 * 创建状态结构体
 	 */
 	mergestate = makeNode(MergeJoinState);
 	mergestate->js.ps.plan = (Plan *) node;
@@ -1462,26 +1358,25 @@ ExecInitMergeJoin(MergeJoin *node, EState *estate, int eflags)
 	mergestate->mj_ConstFalseJoin = false;
 
 	/*
-	 * Miscellaneous initialization
+	 * 杂项初始化
 	 *
-	 * create expression context for node
+	 * 为节点创建表达式上下文
 	 */
 	ExecAssignExprContext(estate, &mergestate->js.ps);
 
 	/*
-	 * we need two additional econtexts in which we can compute the join
-	 * expressions from the left and right input tuples.  The node's regular
-	 * econtext won't do because it gets reset too often.
+	 * 我们需要两个额外的 econtext，以便从中计算左、右输入元组的连接表达式。
+	 * 节点常规的 econtext 不行，因为它重置得太频繁。
 	 */
 	mergestate->mj_OuterEContext = CreateExprContext(estate);
 	mergestate->mj_InnerEContext = CreateExprContext(estate);
 
 	/*
-	 * initialize child nodes
+	 * 初始化子节点
 	 *
-	 * inner child must support MARK/RESTORE, unless we have detected that we
-	 * don't need that.  Note that skip_mark_restore must never be set if
-	 * there are non-mergeclause joinquals, since the logic wouldn't work.
+	 * 内部子节点必须支持 MARK/RESTORE，除非我们检测到不需要这样做。
+	 * 请注意，如果存在非归并子句的 joinqual，则决不能设置 skip_mark_restore，
+	 * 因为该逻辑无法正常工作。
 	 */
 	Assert(node->join.joinqual == NIL || !node->skip_mark_restore);
 	mergestate->mj_SkipMarkRestore = node->skip_mark_restore;
@@ -1495,18 +1390,16 @@ ExecInitMergeJoin(MergeJoin *node, EState *estate, int eflags)
 	innerDesc = ExecGetResultType(innerPlanState(mergestate));
 
 	/*
-	 * For certain types of inner child nodes, it is advantageous to issue
-	 * MARK every time we advance past an inner tuple we will never return to.
-	 * For other types, MARK on a tuple we cannot return to is a waste of
-	 * cycles.  Detect which case applies and set mj_ExtraMarks if we want to
-	 * issue "unnecessary" MARK calls.
+	 * 对于某些类型的内部子节点，每当我们越过一个永远不会返回的内部元组时
+	 * 发出 MARK 是有利的。对于其他类型，在无法返回的元组上执行 MARK 是浪费
+	 * 周期。检测适用哪种情况；如果我们希望发出"不必要的" MARK 调用，则设置
+	 * mj_ExtraMarks。
 	 *
-	 * Currently, only Material wants the extra MARKs, and it will be helpful
-	 * only if eflags doesn't specify REWIND.
+	 * 目前，只有 Material 希望获得额外的 MARK，且仅当 eflags 未指定 REWIND
+	 * 时才会有帮助。
 	 *
-	 * Note that for IndexScan and IndexOnlyScan, it is *necessary* that we
-	 * not set mj_ExtraMarks; otherwise we might attempt to set a mark before
-	 * the first inner tuple, which they do not support.
+	 * 请注意，对于 IndexScan 和 IndexOnlyScan，*必须*不设置 mj_ExtraMarks；
+	 * 否则我们可能会尝试在第一个内部元组之前设置标记，而它们不支持这样做。
 	 */
 	if (IsA(innerPlan(node), Material) &&
 		(eflags & EXEC_FLAG_REWIND) == 0 &&
@@ -1516,34 +1409,34 @@ ExecInitMergeJoin(MergeJoin *node, EState *estate, int eflags)
 		mergestate->mj_ExtraMarks = false;
 
 	/*
-	 * Initialize result slot, type and projection.
+	 * 初始化结果槽、类型和投影。
 	 */
 	ExecInitResultTupleSlotTL(&mergestate->js.ps, &TTSOpsVirtual);
 	ExecAssignProjectionInfo(&mergestate->js.ps, NULL);
 
 	/*
-	 * tuple table initialization
+	 * 元组表初始化
 	 */
 	innerOps = ExecGetResultSlotOps(innerPlanState(mergestate), NULL);
 	mergestate->mj_MarkedTupleSlot = ExecInitExtraTupleSlot(estate, innerDesc,
 															innerOps);
 
 	/*
-	 * initialize child expressions
+	 * 初始化子表达式
 	 */
 	mergestate->js.ps.qual =
 		ExecInitQual(node->join.plan.qual, (PlanState *) mergestate);
 	mergestate->js.joinqual =
 		ExecInitQual(node->join.joinqual, (PlanState *) mergestate);
-	/* mergeclauses are handled below */
+	/* mergeclauses 在下面处理 */
 
 	/*
-	 * detect whether we need only consider the first matching inner tuple
+	 * 检测是否只需要考虑第一个匹配的内部元组
 	 */
 	mergestate->js.single_match = (node->join.inner_unique ||
 								   node->join.jointype == JOIN_SEMI);
 
-	/* set up null tuples for outer joins, if needed */
+	/* 如果需要，为外连接设置 NULL 元组 */
 	switch (node->join.jointype)
 	{
 		case JOIN_INNER:
@@ -1566,8 +1459,8 @@ ExecInitMergeJoin(MergeJoin *node, EState *estate, int eflags)
 				ExecInitNullTupleSlot(estate, outerDesc, &TTSOpsVirtual);
 
 			/*
-			 * Can't handle right, right-anti or full join with non-constant
-			 * extra joinclauses.  This should have been caught by planner.
+			 * 无法处理带有非常量额外连接子句的右连接、右反连接或全连接。
+			 * 规划器应该已经捕获了这种情况。
 			 */
 			if (!check_constant_qual(node->join.joinqual,
 									 &mergestate->mj_ConstFalseJoin))
@@ -1584,8 +1477,8 @@ ExecInitMergeJoin(MergeJoin *node, EState *estate, int eflags)
 				ExecInitNullTupleSlot(estate, innerDesc, &TTSOpsVirtual);
 
 			/*
-			 * Can't handle right, right-anti or full join with non-constant
-			 * extra joinclauses.  This should have been caught by planner.
+			 * 无法处理带有非常量额外连接子句的右连接、右反连接或全连接。
+			 * 规划器应该已经捕获了这种情况。
 			 */
 			if (!check_constant_qual(node->join.joinqual,
 									 &mergestate->mj_ConstFalseJoin))
@@ -1599,7 +1492,7 @@ ExecInitMergeJoin(MergeJoin *node, EState *estate, int eflags)
 	}
 
 	/*
-	 * preprocess the merge clauses
+	 * 预处理归并子句
 	 */
 	mergestate->mj_NumClauses = list_length(node->mergeclauses);
 	mergestate->mj_Clauses = MJExamineQuals(node->mergeclauses,
@@ -1610,7 +1503,7 @@ ExecInitMergeJoin(MergeJoin *node, EState *estate, int eflags)
 											(PlanState *) mergestate);
 
 	/*
-	 * initialize join state
+	 * 初始化连接状态
 	 */
 	mergestate->mj_JoinState = EXEC_MJ_INITIALIZE_OUTER;
 	mergestate->mj_MatchedOuter = false;
@@ -1619,7 +1512,7 @@ ExecInitMergeJoin(MergeJoin *node, EState *estate, int eflags)
 	mergestate->mj_InnerTupleSlot = NULL;
 
 	/*
-	 * initialization successful
+	 * 初始化成功
 	 */
 	MJ1_printf("ExecInitMergeJoin: %s\n",
 			   "node initialized");
@@ -1628,10 +1521,10 @@ ExecInitMergeJoin(MergeJoin *node, EState *estate, int eflags)
 }
 
 /* ----------------------------------------------------------------
- *		ExecEndMergeJoin
+ * 		ExecEndMergeJoin
  *
- * old comments
- *		frees storage allocated through C routines.
+ * 旧注释
+ * 		释放通过 C 例程分配的存储空间。
  * ----------------------------------------------------------------
  */
 void
@@ -1641,7 +1534,7 @@ ExecEndMergeJoin(MergeJoinState *node)
 			   "ending node processing");
 
 	/*
-	 * shut down the subplans
+	 * 关闭子计划
 	 */
 	ExecEndNode(innerPlanState(node));
 	ExecEndNode(outerPlanState(node));
@@ -1665,8 +1558,7 @@ ExecReScanMergeJoin(MergeJoinState *node)
 	node->mj_InnerTupleSlot = NULL;
 
 	/*
-	 * if chgParam of subnodes is not null then plans will be re-scanned by
-	 * first ExecProcNode.
+	 * 如果子节点的 chgParam 不为 NULL，那么计划将在首次 ExecProcNode 时被重新扫描。
 	 */
 	if (outerPlan->chgParam == NULL)
 		ExecReScan(outerPlan);

@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * nodeLockRows.c
- *	  Routines to handle FOR UPDATE/FOR SHARE row locking
+ * 	  处理 FOR UPDATE/FOR SHARE 行锁定的例程
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -13,10 +13,10 @@
  *-------------------------------------------------------------------------
  */
 /*
- * INTERFACE ROUTINES
- *		ExecLockRows		- fetch locked rows
- *		ExecInitLockRows	- initialize node and subnodes..
- *		ExecEndLockRows		- shutdown node and subnodes
+ * 接口例程
+ * 		ExecLockRows		- 获取已锁定的行
+ * 		ExecInitLockRows	- 初始化节点和子节点
+ * 		ExecEndLockRows		- 关闭节点和子节点
  */
 
 #include "postgres.h"
@@ -31,10 +31,10 @@
 
 
 /* ----------------------------------------------------------------
- *		ExecLockRows
+ * 		ExecLockRows
  * ----------------------------------------------------------------
  */
-static TupleTableSlot *			/* return: a tuple or NULL */
+static TupleTableSlot *			/* 返回：元组或 NULL */
 ExecLockRows(PlanState *pstate)
 {
 	LockRowsState *node = castNode(LockRowsState, pstate);
@@ -47,30 +47,29 @@ ExecLockRows(PlanState *pstate)
 	CHECK_FOR_INTERRUPTS();
 
 	/*
-	 * get information from the node
+	 * 从节点获取信息
 	 */
 	estate = node->ps.state;
 	outerPlan = outerPlanState(node);
 
 	/*
-	 * Get next tuple from subplan, if any.
+	 * 如果存在，从子计划获取下一个元组。
 	 */
 lnext:
 	slot = ExecProcNode(outerPlan);
 
 	if (TupIsNull(slot))
 	{
-		/* Release any resources held by EPQ mechanism before exiting */
+		/* 退出前释放 EPQ 机制持有的所有资源 */
 		EvalPlanQualEnd(&node->lr_epqstate);
 		return NULL;
 	}
 
-	/* We don't need EvalPlanQual unless we get updated tuple version(s) */
+	/* 除非收到已更新的元组版本，否则不需要 EvalPlanQual */
 	epq_needed = false;
 
 	/*
-	 * Attempt to lock the source tuple(s).  (Note we only have locking
-	 * rowmarks in lr_arowMarks.)
+	 * 尝试锁定源元组。（注意 lr_arowMarks 中仅包含加锁的行标记。）
 	 */
 	foreach(lc, node->lr_arowMarks)
 	{
@@ -85,11 +84,11 @@ lnext:
 		TM_Result	test;
 		TupleTableSlot *markSlot;
 
-		/* clear any leftover test tuple for this rel */
+		/* 清除此关系残留的任何测试元组 */
 		markSlot = EvalPlanQualSlot(&node->lr_epqstate, erm->relation, erm->rti);
 		ExecClearTuple(markSlot);
 
-		/* if child rel, must check whether it produced this row */
+		/* 如果是子关系，必须检查是否是它产生了该行 */
 		if (erm->rti != erm->prti)
 		{
 			Oid			tableoid;
@@ -97,7 +96,7 @@ lnext:
 			datum = ExecGetJunkAttribute(slot,
 										 aerm->toidAttNo,
 										 &isNull);
-			/* shouldn't ever get a null result... */
+			/* 永远不应该得到空值结果... */
 			if (isNull)
 				elog(ERROR, "tableoid is NULL");
 			tableoid = DatumGetObjectId(datum);
@@ -105,7 +104,7 @@ lnext:
 			Assert(OidIsValid(erm->relid));
 			if (tableoid != erm->relid)
 			{
-				/* this child is inactive right now */
+				/* 此子关系当前处于非活跃状态 */
 				erm->ermActive = false;
 				ItemPointerSetInvalid(&(erm->curCtid));
 				continue;
@@ -113,22 +112,22 @@ lnext:
 		}
 		erm->ermActive = true;
 
-		/* fetch the tuple's ctid */
+		/* 获取元组的 ctid */
 		datum = ExecGetJunkAttribute(slot,
 									 aerm->ctidAttNo,
 									 &isNull);
-		/* shouldn't ever get a null result... */
+		/* 永远不应该得到空值结果... */
 		if (isNull)
 			elog(ERROR, "ctid is NULL");
 
-		/* requests for foreign tables must be passed to their FDW */
+		/* 外部表的请求必须传递给其 FDW */
 		if (erm->relation->rd_rel->relkind == RELKIND_FOREIGN_TABLE)
 		{
 			FdwRoutine *fdwroutine;
 			bool		updated = false;
 
 			fdwroutine = GetFdwRoutineForRelation(erm->relation, false);
-			/* this should have been checked already, but let's be safe */
+			/* 这应当已经检查过了，但为安全起见再检查一次 */
 			if (fdwroutine->RefetchForeignRow == NULL)
 				ereport(ERROR,
 						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
@@ -142,13 +141,13 @@ lnext:
 										  &updated);
 			if (TupIsNull(markSlot))
 			{
-				/* couldn't get the lock, so skip this row */
+				/* 无法获取锁，因此跳过此行 */
 				goto lnext;
 			}
 
 			/*
-			 * if FDW says tuple was updated before getting locked, we need to
-			 * perform EPQ testing to see if quals are still satisfied
+			 * 如果 FDW 报告元组在加锁前已更新，我们需要执行 EPQ 测试以查看过滤条件
+			 * 是否仍然满足
 			 */
 			if (updated)
 				epq_needed = true;
@@ -156,7 +155,7 @@ lnext:
 			continue;
 		}
 
-		/* okay, try to lock (and fetch) the tuple */
+		/* 好的，尝试锁定（并获取）该元组 */
 		tid = *((ItemPointer) DatumGetPointer(datum));
 		switch (erm->markType)
 		{
@@ -174,7 +173,7 @@ lnext:
 				break;
 			default:
 				elog(ERROR, "unsupported rowmark type");
-				lockmode = LockTupleNoKeyExclusive; /* keep compiler quiet */
+				lockmode = LockTupleNoKeyExclusive; /* 让编译器保持安静 */
 				break;
 		}
 
@@ -191,31 +190,27 @@ lnext:
 		switch (test)
 		{
 			case TM_WouldBlock:
-				/* couldn't lock tuple in SKIP LOCKED mode */
+				/* 无法在 SKIP LOCKED 模式下锁定元组 */
 				goto lnext;
 
 			case TM_SelfModified:
 
 				/*
-				 * The target tuple was already updated or deleted by the
-				 * current command, or by a later command in the current
-				 * transaction.  We *must* ignore the tuple in the former
-				 * case, so as to avoid the "Halloween problem" of repeated
-				 * update attempts.  In the latter case it might be sensible
-				 * to fetch the updated tuple instead, but doing so would
-				 * require changing heap_update and heap_delete to not
-				 * complain about updating "invisible" tuples, which seems
-				 * pretty scary (table_tuple_lock will not complain, but few
-				 * callers expect TM_Invisible, and we're not one of them). So
-				 * for now, treat the tuple as deleted and do not process.
+				 * 目标元组已被当前命令或当前事务中更晚的命令更新或删除。在前一种情况下，
+				 * 我们*必须*忽略该元组，以避免重复更新尝试的 "万圣节问题"（Halloween
+				 * problem）。在后一种情况下，改而获取已更新的元组或许是合理的，但这样做
+				 * 需要修改 heap_update 和 heap_delete，使它们不再抱怨更新"不可见"元组，
+				 * 这看起来相当吓人（table_tuple_lock 不会抱怨，但很少有调用方预期
+				 * TM_Invisible，我们也不是其中之一）。因此目前将该元组视为已删除而不予
+				 * 处理。
 				 */
 				goto lnext;
 
 			case TM_Ok:
 
 				/*
-				 * Got the lock successfully, the locked tuple saved in
-				 * markSlot for, if needed, EvalPlanQual testing below.
+				 * 成功获取锁，已锁定的元组保存在 markSlot 中，以便在需要时用于下面的
+				 * EvalPlanQual 测试。
 				 */
 				if (tmfd.traversed)
 					epq_needed = true;
@@ -235,7 +230,7 @@ lnext:
 					ereport(ERROR,
 							(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 							 errmsg("could not serialize access due to concurrent delete")));
-				/* tuple was deleted so don't return it */
+				/* 元组已删除，因此不要返回它 */
 				goto lnext;
 
 			case TM_Invisible:
@@ -247,44 +242,42 @@ lnext:
 					 test);
 		}
 
-		/* Remember locked tuple's TID for EPQ testing and WHERE CURRENT OF */
+		/* 记住已锁定元组的 TID，以供 EPQ 测试和 WHERE CURRENT OF 使用 */
 		erm->curCtid = tid;
 	}
 
 	/*
-	 * If we need to do EvalPlanQual testing, do so.
+	 * 如果我们需要执行 EvalPlanQual 测试，则执行它。
 	 */
 	if (epq_needed)
 	{
-		/* Initialize EPQ machinery */
+		/* 初始化 EPQ 机制 */
 		EvalPlanQualBegin(&node->lr_epqstate);
 
 		/*
-		 * To fetch non-locked source rows the EPQ logic needs to access junk
-		 * columns from the tuple being tested.
+		 * 为了获取未锁定的源行，EPQ 逻辑需要访问被测试元组中的垃圾列（junk column）。
 		 */
 		EvalPlanQualSetSlot(&node->lr_epqstate, slot);
 
 		/*
-		 * And finally we can re-evaluate the tuple.
+		 * 最后，我们可以重新求值该元组。
 		 */
 		slot = EvalPlanQualNext(&node->lr_epqstate);
 		if (TupIsNull(slot))
 		{
-			/* Updated tuple fails qual, so ignore it and go on */
+			/* 已更新的元组未通过过滤条件，因此忽略它并继续 */
 			goto lnext;
 		}
 	}
 
-	/* Got all locks, so return the current tuple */
+	/* 获取了全部锁，因此返回当前元组 */
 	return slot;
 }
 
 /* ----------------------------------------------------------------
- *		ExecInitLockRows
+ * 		ExecInitLockRows
  *
- *		This initializes the LockRows node state structures and
- *		the node's subplan.
+ * 		这会初始化 LockRows 节点状态结构和该节点的子计划。
  * ----------------------------------------------------------------
  */
 LockRowsState *
@@ -295,11 +288,11 @@ ExecInitLockRows(LockRows *node, EState *estate, int eflags)
 	List	   *epq_arowmarks;
 	ListCell   *lc;
 
-	/* check for unsupported flags */
+	/* 检查不支持的标志 */
 	Assert(!(eflags & EXEC_FLAG_MARK));
 
 	/*
-	 * create state structure
+	 * 创建状态结构
 	 */
 	lrstate = makeNode(LockRowsState);
 	lrstate->ps.plan = (Plan *) node;
@@ -307,37 +300,34 @@ ExecInitLockRows(LockRows *node, EState *estate, int eflags)
 	lrstate->ps.ExecProcNode = ExecLockRows;
 
 	/*
-	 * Miscellaneous initialization
+	 * 杂项初始化
 	 *
-	 * LockRows nodes never call ExecQual or ExecProject, therefore no
-	 * ExprContext is needed.
+	 * LockRows 节点从不调用 ExecQual 或 ExecProject，因此不需要 ExprContext。
 	 */
 
 	/*
-	 * Initialize result type.
+	 * 初始化结果类型。
 	 */
 	ExecInitResultTypeTL(&lrstate->ps);
 
 	/*
-	 * then initialize outer plan
+	 * 然后初始化外表计划
 	 */
 	outerPlanState(lrstate) = ExecInitNode(outerPlan, estate, eflags);
 
-	/* node returns unmodified slots from the outer plan */
+	/* 节点返回来自外表计划的未修改槽 */
 	lrstate->ps.resultopsset = true;
 	lrstate->ps.resultops = ExecGetResultSlotOps(outerPlanState(lrstate),
 												 &lrstate->ps.resultopsfixed);
 
 	/*
-	 * LockRows nodes do no projections, so initialize projection info for
-	 * this node appropriately
+	 * LockRows 节点不执行投影，因此相应地初始化此节点的投影信息
 	 */
 	lrstate->ps.ps_ProjInfo = NULL;
 
 	/*
-	 * Locate the ExecRowMark(s) that this node is responsible for, and
-	 * construct ExecAuxRowMarks for them.  (InitPlan should already have
-	 * built the global list of ExecRowMarks.)
+	 * 定位此节点负责的 ExecRowMark，并为其构建 ExecAuxRowMark。（InitPlan
+	 * 应该已经构建了 ExecRowMark 的全局列表。）
 	 */
 	lrstate->lr_arowMarks = NIL;
 	epq_arowmarks = NIL;
@@ -348,27 +338,24 @@ ExecInitLockRows(LockRows *node, EState *estate, int eflags)
 		ExecRowMark *erm;
 		ExecAuxRowMark *aerm;
 
-		/* ignore "parent" rowmarks; they are irrelevant at runtime */
+		/* 忽略"父"行标记；它们在运行时无关紧要 */
 		if (rc->isParent)
 			continue;
 
 		/*
-		 * Also ignore rowmarks belonging to child tables that have been
-		 * pruned in ExecDoInitialPruning().
+		 * 同时忽略属于已在 ExecDoInitialPruning() 中剪枝的子表的行标记。
 		 */
 		if (rte->rtekind == RTE_RELATION &&
 			!bms_is_member(rc->rti, estate->es_unpruned_relids))
 			continue;
 
-		/* find ExecRowMark and build ExecAuxRowMark */
+		/* 查找 ExecRowMark 并构建 ExecAuxRowMark */
 		erm = ExecFindRowMark(estate, rc->rti, false);
 		aerm = ExecBuildAuxRowMark(erm, outerPlan->targetlist);
 
 		/*
-		 * Only locking rowmarks go into our own list.  Non-locking marks are
-		 * passed off to the EvalPlanQual machinery.  This is because we don't
-		 * want to bother fetching non-locked rows unless we actually have to
-		 * do an EPQ recheck.
+		 * 只有加锁的行标记进入我们自己的列表。非加锁标记交给 EvalPlanQual 机制。
+		 * 这是因为除非我们确实必须执行 EPQ 复检，否则不想费心获取未锁定的行。
 		 */
 		if (RowMarkRequiresRowShareLock(erm->markType))
 			lrstate->lr_arowMarks = lappend(lrstate->lr_arowMarks, aerm);
@@ -376,7 +363,7 @@ ExecInitLockRows(LockRows *node, EState *estate, int eflags)
 			epq_arowmarks = lappend(epq_arowmarks, aerm);
 	}
 
-	/* Now we have the info needed to set up EPQ state */
+	/* 现在我们有了设置 EPQ 状态所需的信息 */
 	EvalPlanQualInit(&lrstate->lr_epqstate, estate,
 					 outerPlan, epq_arowmarks, node->epqParam, NIL);
 
@@ -384,16 +371,15 @@ ExecInitLockRows(LockRows *node, EState *estate, int eflags)
 }
 
 /* ----------------------------------------------------------------
- *		ExecEndLockRows
+ * 		ExecEndLockRows
  *
- *		This shuts down the subplan and frees resources allocated
- *		to this node.
+ * 		这会关闭子计划并释放分配给此节点的资源。
  * ----------------------------------------------------------------
  */
 void
 ExecEndLockRows(LockRowsState *node)
 {
-	/* We may have shut down EPQ already, but no harm in another call */
+	/* 我们可能已经关闭了 EPQ，但再调用一次也无妨 */
 	EvalPlanQualEnd(&node->lr_epqstate);
 	ExecEndNode(outerPlanState(node));
 }
@@ -405,8 +391,7 @@ ExecReScanLockRows(LockRowsState *node)
 	PlanState  *outerPlan = outerPlanState(node);
 
 	/*
-	 * if chgParam of subnode is not null then plan will be re-scanned by
-	 * first ExecProcNode.
+	 * 如果子节点的 chgParam 不为空，则首次 ExecProcNode 会重新扫描该计划。
 	 */
 	if (outerPlan->chgParam == NULL)
 		ExecReScan(outerPlan);

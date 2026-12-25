@@ -1,12 +1,12 @@
 /*-------------------------------------------------------------------------
  *
  * tqueue.c
- *	  Use shm_mq to send & receive tuples between parallel backends
+ * 	  使用 shm_mq 在并行后端之间发送和接收元组
  *
- * A DestReceiver of type DestTupleQueue, which is a TQueueDestReceiver
- * under the hood, writes tuples from the executor to a shm_mq.
+ * 类型为 DestTupleQueue 的 DestReceiver（底层为 TQueueDestReceiver）将元组
+ * 从执行器写入 shm_mq。
  *
- * A TupleQueueReader reads tuples from a shm_mq and returns the tuples.
+ * TupleQueueReader 从 shm_mq 读取元组并返回这些元组。
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -23,32 +23,32 @@
 #include "executor/tqueue.h"
 
 /*
- * DestReceiver object's private contents
+ * DestReceiver 对象的私有内容
  *
- * queue is a pointer to data supplied by DestReceiver's caller.
+ * queue 是指向由 DestReceiver 调用方提供的数据的指针。
  */
 typedef struct TQueueDestReceiver
 {
-	DestReceiver pub;			/* public fields */
-	shm_mq_handle *queue;		/* shm_mq to send to */
+	DestReceiver pub;			/* 公共字段 */
+	shm_mq_handle *queue;		/* 要发送到的 shm_mq */
 } TQueueDestReceiver;
 
 /*
- * TupleQueueReader object's private contents
+ * TupleQueueReader 对象的私有内容
  *
- * queue is a pointer to data supplied by reader's caller.
+ * queue 是指向由读取器调用方提供的数据的指针。
  *
- * "typedef struct TupleQueueReader TupleQueueReader" is in tqueue.h
+ * "typedef struct TupleQueueReader TupleQueueReader" 位于 tqueue.h 中
  */
 struct TupleQueueReader
 {
-	shm_mq_handle *queue;		/* shm_mq to receive from */
+	shm_mq_handle *queue;		/* 要从中接收的 shm_mq */
 };
 
 /*
- * Receive a tuple from a query, and send it to the designated shm_mq.
+ * 从查询接收一个元组，并将其发送到指定的 shm_mq。
  *
- * Returns true if successful, false if shm_mq has been detached.
+ * 如果成功则返回 true，如果 shm_mq 已分离（detached）则返回 false。
  */
 static bool
 tqueueReceiveSlot(TupleTableSlot *slot, DestReceiver *self)
@@ -58,14 +58,14 @@ tqueueReceiveSlot(TupleTableSlot *slot, DestReceiver *self)
 	shm_mq_result result;
 	bool		should_free;
 
-	/* Send the tuple itself. */
+	/* 发送元组本身。 */
 	tuple = ExecFetchSlotMinimalTuple(slot, &should_free);
 	result = shm_mq_send(tqueue->queue, tuple->t_len, tuple, false, false);
 
 	if (should_free)
 		pfree(tuple);
 
-	/* Check for failure. */
+	/* 检查失败情况。 */
 	if (result == SHM_MQ_DETACHED)
 		return false;
 	else if (result != SHM_MQ_SUCCESS)
@@ -77,16 +77,16 @@ tqueueReceiveSlot(TupleTableSlot *slot, DestReceiver *self)
 }
 
 /*
- * Prepare to receive tuples from executor.
+ * 准备从执行器接收元组。
  */
 static void
 tqueueStartupReceiver(DestReceiver *self, int operation, TupleDesc typeinfo)
 {
-	/* do nothing */
+	/* 什么也不做 */
 }
 
 /*
- * Clean up at end of an executor run
+ * 在执行器运行结束时进行清理
  */
 static void
 tqueueShutdownReceiver(DestReceiver *self)
@@ -99,21 +99,21 @@ tqueueShutdownReceiver(DestReceiver *self)
 }
 
 /*
- * Destroy receiver when done with it
+ * 使用完毕后销毁接收器
  */
 static void
 tqueueDestroyReceiver(DestReceiver *self)
 {
 	TQueueDestReceiver *tqueue = (TQueueDestReceiver *) self;
 
-	/* We probably already detached from queue, but let's be sure */
+	/* 我们很可能已经与队列分离了，但还是确保一下 */
 	if (tqueue->queue != NULL)
 		shm_mq_detach(tqueue->queue);
 	pfree(self);
 }
 
 /*
- * Create a DestReceiver that writes tuples to a tuple queue.
+ * 创建一个向元组队列写入元组的 DestReceiver。
  */
 DestReceiver *
 CreateTupleQueueDestReceiver(shm_mq_handle *handle)
@@ -133,7 +133,7 @@ CreateTupleQueueDestReceiver(shm_mq_handle *handle)
 }
 
 /*
- * Create a tuple queue reader.
+ * 创建一个元组队列读取器。
  */
 TupleQueueReader *
 CreateTupleQueueReader(shm_mq_handle *handle)
@@ -146,10 +146,10 @@ CreateTupleQueueReader(shm_mq_handle *handle)
 }
 
 /*
- * Destroy a tuple queue reader.
+ * 销毁元组队列读取器。
  *
- * Note: cleaning up the underlying shm_mq is the caller's responsibility.
- * We won't access it here, as it may be detached already.
+ * 注意：清理底层 shm_mq 是调用方的责任。我们不会在这里访问它，因为
+ * 它可能已经分离。
  */
 void
 DestroyTupleQueueReader(TupleQueueReader *reader)
@@ -158,19 +158,17 @@ DestroyTupleQueueReader(TupleQueueReader *reader)
 }
 
 /*
- * Fetch a tuple from a tuple queue reader.
+ * 从元组队列读取器获取一个元组。
  *
- * The return value is NULL if there are no remaining tuples or if
- * nowait = true and no tuple is ready to return.  *done, if not NULL,
- * is set to true when there are no remaining tuples and otherwise to false.
+ * 如果没有剩余元组，或者 nowait = true 且没有就绪可返回的元组，则返回值为
+ * NULL。如果 done 不为 NULL，则在没有剩余元组时设为 true，否则设为 false。
  *
- * The returned tuple, if any, is either in shared memory or a private buffer
- * and should not be freed.  The pointer is invalid after the next call to
- * TupleQueueReaderNext().
+ * 返回的元组（如果有）位于共享内存或私有缓冲区中，不应释放。该指针在下一次
+ * 调用 TupleQueueReaderNext() 后失效。
  *
- * Even when shm_mq_receive() returns SHM_MQ_WOULD_BLOCK, this can still
- * accumulate bytes from a partially-read message, so it's useful to call
- * this with nowait = true even if nothing is returned.
+ * 即使 shm_mq_receive() 返回 SHM_MQ_WOULD_BLOCK，这仍可能从部分读取的
+ * 消息中累积字节，因此即使未返回任何内容，用 nowait = true 调用此函数也是
+ * 有用的。
  */
 MinimalTuple
 TupleQueueReaderNext(TupleQueueReader *reader, bool nowait, bool *done)
@@ -183,10 +181,10 @@ TupleQueueReaderNext(TupleQueueReader *reader, bool nowait, bool *done)
 	if (done != NULL)
 		*done = false;
 
-	/* Attempt to read a message. */
+	/* 尝试读取一条消息。 */
 	result = shm_mq_receive(reader->queue, &nbytes, &data, nowait);
 
-	/* If queue is detached, set *done and return NULL. */
+	/* 如果队列已分离，则设置 *done 并返回 NULL。 */
 	if (result == SHM_MQ_DETACHED)
 	{
 		if (done != NULL)
@@ -194,14 +192,13 @@ TupleQueueReaderNext(TupleQueueReader *reader, bool nowait, bool *done)
 		return NULL;
 	}
 
-	/* In non-blocking mode, bail out if no message ready yet. */
+	/* 在非阻塞模式下，如果尚无就绪消息则退出。 */
 	if (result == SHM_MQ_WOULD_BLOCK)
 		return NULL;
 	Assert(result == SHM_MQ_SUCCESS);
 
 	/*
-	 * Return a pointer to the queue memory directly (which had better be
-	 * sufficiently aligned).
+	 * 直接返回指向队列内存的指针（该内存最好已足够对齐）。
 	 */
 	tuple = (MinimalTuple) data;
 	Assert(tuple->t_len == nbytes);

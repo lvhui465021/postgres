@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * execGrouping.c
- *	  executor utility routines for grouping, hashing, and aggregation
+ * 	  用于分组、哈希与聚合的执行器辅助例程
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -31,9 +31,8 @@ static inline TupleHashEntry LookupTupleHashEntry_internal(TupleHashTable hashta
 														   bool *isnew, uint32 hash);
 
 /*
- * Define parameters for tuple hash table code generation. The interface is
- * *also* declared in execnodes.h (to generate the types, which are externally
- * visible).
+ * 定义用于元组哈希表代码生成的参数。该接口*也*在 execnodes.h 中声明
+ * （以生成外部可见的类型）。
  */
 #define SH_PREFIX tuplehash
 #define SH_ELEMENT_TYPE TupleHashEntryData
@@ -49,13 +48,13 @@ static inline TupleHashEntry LookupTupleHashEntry_internal(TupleHashTable hashta
 
 
 /*****************************************************************************
- *		Utility routines for grouping tuples together
+ * 		用于将元组分组在一起的辅助例程
  *****************************************************************************/
 
 /*
  * execTuplesMatchPrepare
- *		Build expression that can be evaluated using ExecQual(), returning
- *		whether an ExprContext's inner/outer tuples are NOT DISTINCT
+ * 		构建可使用 ExecQual() 求值的表达式，用于返回
+ * 		ExprContext 的内/外元组是否 NOT DISTINCT。
  */
 ExprState *
 execTuplesMatchPrepare(TupleDesc desc,
@@ -74,11 +73,11 @@ execTuplesMatchPrepare(TupleDesc desc,
 
 	eqFunctions = (Oid *) palloc(numCols * sizeof(Oid));
 
-	/* lookup equality functions */
+	/* 查找等值比较函数 */
 	for (i = 0; i < numCols; i++)
 		eqFunctions[i] = get_opcode(eqOperators[i]);
 
-	/* build actual expression */
+	/* 构建实际表达式 */
 	expr = ExecBuildGroupingEqual(desc, desc, NULL, NULL,
 								  numCols, keyColIdx, eqFunctions, collations,
 								  parent);
@@ -88,13 +87,12 @@ execTuplesMatchPrepare(TupleDesc desc,
 
 /*
  * execTuplesHashPrepare
- *		Look up the equality and hashing functions needed for a TupleHashTable.
+ * 		查找 TupleHashTable 所需的等值比较函数和哈希函数。
  *
- * This is similar to execTuplesMatchPrepare, but we also need to find the
- * hash functions associated with the equality operators.  *eqFunctions and
- * *hashFunctions receive the palloc'd result arrays.
+ * 这与 execTuplesMatchPrepare 类似，但我们还需要找到与等值操作符
+ * 关联的哈希函数。*eqFunctions 和 *hashFunctions 接收 palloc 分配的结果数组。
  *
- * Note: we expect that the given operators are not cross-type comparisons.
+ * 注意：我们预期传入的操作符不是跨类型比较。
  */
 void
 execTuplesHashPrepare(int numCols,
@@ -119,7 +117,7 @@ execTuplesHashPrepare(int numCols,
 								   &left_hash_function, &right_hash_function))
 			elog(ERROR, "could not find hash function for hash operator %u",
 				 eq_opr);
-		/* We're not supporting cross-type cases here */
+		/* 这里不支持跨类型情况 */
 		Assert(left_hash_function == right_hash_function);
 		(*eqFuncOids)[i] = eq_function;
 		fmgr_info(right_hash_function, &(*hashFunctions)[i]);
@@ -128,57 +126,51 @@ execTuplesHashPrepare(int numCols,
 
 
 /*****************************************************************************
- *		Utility routines for all-in-memory hash tables
+ * 		用于全内存哈希表的辅助例程
  *
- * These routines build hash tables for grouping tuples together (eg, for
- * hash aggregation).  There is one entry for each not-distinct set of tuples
- * presented.
+ * 这些例程构建用于将元组分组在一起的哈希表（例如用于哈希聚合）。
+ * 对于传入的每一组互不相同（not-distinct）的元组，表中都有一个条目。
  *****************************************************************************/
 
 /*
- * Construct an empty TupleHashTable
+ * 构造一个空的 TupleHashTable
  *
- *	parent: PlanState node that will own this hash table
- *	inputDesc: tuple descriptor for input tuples
- *	inputOps: slot ops for input tuples, or NULL if unknown or not fixed
- *	numCols: number of columns to be compared (length of next 4 arrays)
- *	keyColIdx: indexes of tuple columns to compare
- *	eqfuncoids: OIDs of equality comparison functions to use
- *	hashfunctions: FmgrInfos of datatype-specific hashing functions to use
- *	collations: collations to use in comparisons
- *	nelements: initial estimate of hashtable size
- *	additionalsize: size of data that may be stored along with the hash entry
- *	metacxt: memory context for long-lived data and the simplehash table
- *	tuplescxt: memory context in which to store the hashed tuples themselves
- *	tempcxt: short-lived context for evaluation hash and comparison functions
- *	use_variable_hash_iv: if true, adjust hash IV per-parallel-worker
+ * 	parent：将拥有此哈希表的 PlanState 节点
+ * 	inputDesc：输入元组的元组描述符
+ * 	inputOps：输入元组的槽操作（slot ops）；若未知或不固定则为 NULL
+ * 	numCols：要比较的列数（后续 4 个数组的长度）
+ * 	keyColIdx：要比较的元组列索引
+ * 	eqfuncoids：要使用的等值比较函数的 OID
+ * 	hashfunctions：要使用的特定于数据类型的哈希函数的 FmgrInfo
+ * 	collations：比较时要使用的排序规则
+ * 	nelements：哈希表大小的初始估算值
+ * 	additionalsize：可与哈希条目一同存储的数据大小
+ * 	metacxt：用于长期数据与 simplehash 表的内存上下文
+ * 	tuplescxt：用于存储哈希化元组本身的内存上下文
+ * 	tempcxt：用于求值哈希函数和比较函数的短期内存上下文
+ * 	use_variable_hash_iv：若为 true，则按并行工作进程调整哈希 IV
  *
- * The hashfunctions array may be made with execTuplesHashPrepare().  Note they
- * are not cross-type functions, but expect to see the table datatype(s)
- * on both sides.
+ * hashfunctions 数组可使用 execTuplesHashPrepare() 生成。请注意它们
+ * 不是跨类型函数，而是预期在两侧都看到表的数据类型。
  *
- * Note that the keyColIdx, hashfunctions, and collations arrays must be
- * allocated in storage that will live as long as the hashtable does.
+ * 请注意，keyColIdx、hashfunctions 和 collations 数组必须分配在
+ * 生命周期至少与哈希表相同的存储空间中。
  *
- * The metacxt and tuplescxt are separate because it's usually desirable for
- * tuplescxt to be a BumpContext to avoid memory wastage, while metacxt must
- * support pfree in case the simplehash table needs to be enlarged.  (We could
- * simplify the API of TupleHashTables by managing the tuplescxt internally.
- * But that would be disadvantageous to nodeAgg.c and nodeSubplan.c, which use
- * a single tuplescxt for multiple TupleHashTables that are reset together.)
+ * metacxt 和 tuplescxt 是分离的，因为通常希望 tuplescxt 使用 BumpContext
+ * 以避免内存浪费，而 metacxt 必须支持 pfree，以便在 simplehash 表需要扩容时
+ * 释放旧表。（我们可以通过在内部管理 tuplescxt 来简化 TupleHashTable 的 API，
+ * 但这对 nodeAgg.c 和 nodeSubplan.c 不利，因为它们将单个 tuplescxt 用于多个
+ * 需要一起重置的 TupleHashTable。）
  *
- * LookupTupleHashEntry, FindTupleHashEntry, and related functions may leak
- * memory in the tempcxt.  It is caller's responsibility to reset that context
- * reasonably often, typically once per tuple.  (We do it that way, rather
- * than managing an extra context within the hashtable, because in many cases
- * the caller can specify a tempcxt that it needs to reset per-tuple anyway.)
+ * LookupTupleHashEntry、FindTupleHashEntry 及相关函数可能会在 tempcxt 中
+ * 泄漏内存。调用方有责任相当频繁地重置该上下文，通常是每处理一个元组重置一次。
+ * （我们这样做，而不是在哈希表内部管理额外上下文，因为在许多情况下，调用方可以
+ * 指定一个本身无论如何都需要按元组重置的 tempcxt。）
  *
- * We don't currently provide DestroyTupleHashTable functionality; the hash
- * table will be cleaned up at destruction of the metacxt.  (Some callers
- * bother to delete the tuplescxt explicitly, though it'd be sufficient to
- * ensure it's a child of the metacxt.)  There's not much point in working
- * harder than this so long as the expression-evaluation infrastructure
- * behaves similarly.
+ * 目前我们不提供 DestroyTupleHashTable 功能；哈希表将在销毁 metacxt 时
+ * 一并清理。（有些调用方会显式删除 tuplescxt，不过只要确保它是 metacxt 的
+ * 子上下文就足够了。）只要表达式求值基础设施的行为仍然类似，就没有太大必要
+ * 在这里做得更复杂。
  */
 TupleHashTable
 BuildTupleHashTable(PlanState *parent,
@@ -202,12 +194,11 @@ BuildTupleHashTable(PlanState *parent,
 	uint32		hash_iv = 0;
 
 	/*
-	 * tuplehash_create requires a uint32 element count, so we had better
-	 * clamp the given nelements to fit in that.  As long as we have to do
-	 * that, we might as well protect against completely insane input like
-	 * zero or NaN.  But it is not our job here to enforce issues like staying
-	 * within hash_mem: the caller should have done that, and we don't have
-	 * enough info to second-guess.
+	 * tuplehash_create 需要一个 uint32 元素计数，因此我们最好将传入的
+	 * nelements 钳制到该范围内。既然必须这么做，不妨也防范一下诸如 0 或 NaN
+	 * 之类的完全异常输入。但在这里强制执行诸如不超过 hash_mem 之类的约束
+	 * 并不是我们的职责：调用方应该已经处理过这一点，而且我们没有足够的信息
+	 * 来事后重新判断。
 	 */
 	if (isnan(nelements) || nelements <= 0)
 		nbuckets = 1;
@@ -216,10 +207,10 @@ BuildTupleHashTable(PlanState *parent,
 	else
 		nbuckets = (uint32) nelements;
 
-	/* tuplescxt must be separate, else ResetTupleHashTable breaks things */
+	/* tuplescxt 必须独立，否则 ResetTupleHashTable 会出错 */
 	Assert(metacxt != tuplescxt);
 
-	/* ensure additionalsize is maxalign'ed */
+	/* 确保 additionalsize 按 maxalign 对齐 */
 	additionalsize = MAXALIGN(additionalsize);
 
 	oldcontext = MemoryContextSwitchTo(metacxt);
@@ -232,18 +223,15 @@ BuildTupleHashTable(PlanState *parent,
 	hashtable->tuplescxt = tuplescxt;
 	hashtable->tempcxt = tempcxt;
 	hashtable->additionalsize = additionalsize;
-	hashtable->tableslot = NULL;	/* will be made on first lookup */
+	hashtable->tableslot = NULL;	/* 将在首次查找时创建 */
 	hashtable->inputslot = NULL;
 	hashtable->in_hash_expr = NULL;
 	hashtable->cur_eq_func = NULL;
 
 	/*
-	 * If parallelism is in use, even if the leader backend is performing the
-	 * scan itself, we don't want to create the hashtable exactly the same way
-	 * in all workers. As hashtables are iterated over in keyspace-order,
-	 * doing so in all processes in the same way is likely to lead to
-	 * "unbalanced" hashtables when the table size initially is
-	 * underestimated.
+	 * 如果正在使用并行执行，即使领导后端自己在执行扫描，我们也不希望在所有
+	 * 工作进程中以完全相同的方式创建哈希表。由于哈希表是按键空间顺序遍历的，
+	 * 在所有进程中以相同方式创建很可能会在初始低估表大小时导致哈希表"不均衡"。
 	 */
 	if (use_variable_hash_iv)
 		hash_iv = murmurhash32(ParallelWorkerNumber);
@@ -251,13 +239,12 @@ BuildTupleHashTable(PlanState *parent,
 	hashtable->hashtab = tuplehash_create(metacxt, nbuckets, hashtable);
 
 	/*
-	 * We copy the input tuple descriptor just for safety --- we assume all
-	 * input tuples will have equivalent descriptors.
+	 * 仅为安全起见拷贝输入元组描述符 --- 我们假设所有输入元组都具有等价的描述符。
 	 */
 	hashtable->tableslot = MakeSingleTupleTableSlot(CreateTupleDescCopy(inputDesc),
 													&TTSOpsMinimalTuple);
 
-	/* build hash ExprState for all columns */
+	/* 为所有列构建哈希 ExprState */
 	hashtable->tab_hash_expr = ExecBuildHash32FromAttrs(inputDesc,
 														inputOps,
 														hashfunctions,
@@ -267,7 +254,7 @@ BuildTupleHashTable(PlanState *parent,
 														parent,
 														hash_iv);
 
-	/* build comparator for all columns */
+	/* 为所有列构建比较器 */
 	hashtable->tab_eq_func = ExecBuildGroupingEqual(inputDesc, inputDesc,
 													inputOps,
 													&TTSOpsMinimalTuple,
@@ -276,10 +263,9 @@ BuildTupleHashTable(PlanState *parent,
 													parent);
 
 	/*
-	 * While not pretty, it's ok to not shut down this context, but instead
-	 * rely on the containing memory context being reset, as
-	 * ExecBuildGroupingEqual() only builds a very simple expression calling
-	 * functions (i.e. nothing that'd employ RegisterExprContextCallback()).
+	 * 虽然不够美观，但不关闭此上下文而改用依赖包含它的内存上下文被重置
+	 * 是可以接受的，因为 ExecBuildGroupingEqual() 只构建调用函数的非常简单的
+	 * 表达式（即不会用到 RegisterExprContextCallback()）。
 	 */
 	hashtable->exprcontext = CreateStandaloneExprContext();
 
@@ -289,14 +275,12 @@ BuildTupleHashTable(PlanState *parent,
 }
 
 /*
- * Reset contents of the hashtable to be empty, preserving all the non-content
- * state.
+ * 将哈希表的内容重置为空，同时保留所有非内容状态。
  *
- * Note: in usages where several TupleHashTables share a tuplescxt, all must
- * be reset together, as the first one's reset call will destroy all their
- * data.  The additional reset calls for the rest will redundantly reset the
- * tuplescxt.  But because of mcxt.c's isReset flag, that's cheap enough that
- * we need not avoid it.
+ * 注意：在多个 TupleHashTable 共享一个 tuplescxt 的用法中，所有哈希表
+ * 必须一起重置，因为第一个哈希表的重置调用会销毁它们全部的数据。对剩余
+ * 哈希表的额外重置调用会冗余地重置 tuplescxt，但鉴于 mcxt.c 中的 isReset
+ * 标志，这足够廉价，无需刻意避免。
  */
 void
 ResetTupleHashTable(TupleHashTable hashtable)
@@ -306,16 +290,15 @@ ResetTupleHashTable(TupleHashTable hashtable)
 }
 
 /*
- * Estimate the amount of space needed for a TupleHashTable with nentries
- * entries, if the tuples have average data width tupleWidth and the caller
- * requires additionalsize extra space per entry.
+ * 估算拥有 nentries 个条目的 TupleHashTable 所需的空间大小，前提是元组
+ * 的平均数据宽度为 tupleWidth，且调用方要求每个条目额外保留 additionalsize
+ * 字节的空间。
  *
- * Return SIZE_MAX if it'd overflow size_t.
+ * 如果结果会溢出 size_t，则返回 SIZE_MAX。
  *
- * nentries is "double" because this is meant for use by the planner,
- * which typically works with double rowcount estimates.  So we'd need to
- * clamp to integer somewhere and that might as well be here.  We do expect
- * the value not to be NaN or negative, else the result will be garbage.
+ * nentries 的类型为 "double"，因为该函数用于规划器，而规划器通常使用
+ * double 类型的行数估算值。因此我们需要在某处将其钳制为整数，不如就在
+ * 这里做。我们确实预期该值不是 NaN 或负数，否则结果将是垃圾值。
  */
 Size
 EstimateTupleHashTableSpace(double nentries,
@@ -325,58 +308,52 @@ EstimateTupleHashTableSpace(double nentries,
 	Size		sh_space;
 	double		tuples_space;
 
-	/* First estimate the space needed for the simplehash table */
+	/* 首先估算 simplehash 表所需的空间 */
 	sh_space = tuplehash_estimate_space(nentries);
 
-	/* Give up if that's already too big */
+	/* 如果那部分已经太大，就直接放弃 */
 	if (sh_space >= SIZE_MAX)
 		return sh_space;
 
 	/*
-	 * Compute space needed for hashed tuples with additional data.  nentries
-	 * must be somewhat sane, so it should be safe to compute this product.
+	 * 计算哈希化元组及其附加数据所需的空间。nentries 必须大致合理，
+	 * 因此计算此乘积应当是安全的。
 	 *
-	 * We assume that the hashed tuples will be kept in a BumpContext so that
-	 * there is not additional per-tuple overhead.
+	 * 我们假设哈希化元组将保存在 BumpContext 中，以便没有额外的每元组开销。
 	 *
-	 * (Note that this is only accurate if MEMORY_CONTEXT_CHECKING is off,
-	 * else bump.c will add a MemoryChunk header to each tuple.  However, it
-	 * seems undesirable for debug builds to make different planning choices
-	 * than production builds, so we assume the production behavior always.)
+	 * （注意，这仅在关闭 MEMORY_CONTEXT_CHECKING 时才准确，否则 bump.c 会为
+	 * 每个元组添加一个 MemoryChunk 头。不过，让调试构建做出与生产构建不同的
+	 * 规划选择似乎并不可取，因此我们始终假设生产构建的行为。）
 	 */
 	tuples_space = nentries * (MAXALIGN(SizeofMinimalTupleHeader) +
 							   MAXALIGN(tupleWidth) +
 							   MAXALIGN(additionalsize));
 
 	/*
-	 * Check for size_t overflow.  This coding is trickier than it may appear,
-	 * because on 64-bit machines SIZE_MAX cannot be represented exactly as a
-	 * double.  We must cast it explicitly to suppress compiler warnings about
-	 * an inexact conversion, and we must trust that any double value that
-	 * compares strictly less than "(double) SIZE_MAX" will cast to a
-	 * representable size_t value.
+	 * 检查 size_t 溢出。这段代码比看起来更棘手，因为在 64 位机器上 SIZE_MAX
+	 * 无法用 double 精确表示。我们必须显式强制转换以抑制编译器关于不精确转换的
+	 * 警告，并且必须相信任何严格小于 "(double) SIZE_MAX" 的 double 值都会转换
+	 * 为一个可表示的 size_t 值。
 	 */
 	if (sh_space + tuples_space >= (double) SIZE_MAX)
 		return SIZE_MAX;
 
-	/* We don't bother estimating size of the miscellaneous overhead data */
+	/* 我们不费心估算各种杂项开销数据的大小 */
 	return (Size) (sh_space + tuples_space);
 }
 
 /*
- * Find or create a hashtable entry for the tuple group containing the
- * given tuple.  The tuple must be the same type as the hashtable entries.
+ * 查找或创建包含给定元组的元组组的哈希表条目。该元组必须与哈希表条目
+ * 类型相同。
  *
- * If isnew is NULL, we do not create new entries; we return NULL if no
- * match is found.
+ * 如果 isnew 为 NULL，我们不创建新条目；若未找到匹配项则返回 NULL。
  *
- * If hash is not NULL, we set it to the calculated hash value. This allows
- * callers access to the hash value even if no entry is returned.
+ * 如果 hash 不为 NULL，我们会将其设置为计算得到的哈希值。这允许调用方
+ * 即使在没有返回条目时也能获取哈希值。
  *
- * If isnew isn't NULL, then a new entry is created if no existing entry
- * matches.  On return, *isnew is true if the entry is newly created,
- * false if it existed already.  The additional data in the new entry has
- * been zeroed.
+ * 如果 isnew 不为 NULL，则在没有匹配现有条目时创建一个新条目。返回时，
+ * 若条目为新建则 *isnew 为 true，若已存在则为 false。新条目中的附加数据
+ * 已清零。
  */
 TupleHashEntry
 LookupTupleHashEntry(TupleHashTable hashtable, TupleTableSlot *slot,
@@ -386,10 +363,10 @@ LookupTupleHashEntry(TupleHashTable hashtable, TupleTableSlot *slot,
 	MemoryContext oldContext;
 	uint32		local_hash;
 
-	/* Need to run the hash functions in short-lived context */
+	/* 需要在短期内存上下文中运行哈希函数 */
 	oldContext = MemoryContextSwitchTo(hashtable->tempcxt);
 
-	/* set up data needed by hash and match functions */
+	/* 设置哈希函数和匹配函数所需的数据 */
 	hashtable->inputslot = slot;
 	hashtable->in_hash_expr = hashtable->tab_hash_expr;
 	hashtable->cur_eq_func = hashtable->tab_eq_func;
@@ -408,7 +385,7 @@ LookupTupleHashEntry(TupleHashTable hashtable, TupleTableSlot *slot,
 }
 
 /*
- * Compute the hash value for a tuple
+ * 计算元组的哈希值
  */
 uint32
 TupleHashTableHash(TupleHashTable hashtable, TupleTableSlot *slot)
@@ -419,7 +396,7 @@ TupleHashTableHash(TupleHashTable hashtable, TupleTableSlot *slot)
 	hashtable->inputslot = slot;
 	hashtable->in_hash_expr = hashtable->tab_hash_expr;
 
-	/* Need to run the hash functions in short-lived context */
+	/* 需要在短期内存上下文中运行哈希函数 */
 	oldContext = MemoryContextSwitchTo(hashtable->tempcxt);
 
 	hash = TupleHashTableHash_internal(hashtable->hashtab, NULL);
@@ -430,8 +407,7 @@ TupleHashTableHash(TupleHashTable hashtable, TupleTableSlot *slot)
 }
 
 /*
- * A variant of LookupTupleHashEntry for callers that have already computed
- * the hash value.
+ * LookupTupleHashEntry 的一个变体，供已计算过哈希值的调用方使用。
  */
 TupleHashEntry
 LookupTupleHashEntryHash(TupleHashTable hashtable, TupleTableSlot *slot,
@@ -440,10 +416,10 @@ LookupTupleHashEntryHash(TupleHashTable hashtable, TupleTableSlot *slot,
 	TupleHashEntry entry;
 	MemoryContext oldContext;
 
-	/* Need to run the hash functions in short-lived context */
+	/* 需要在短期内存上下文中运行哈希函数 */
 	oldContext = MemoryContextSwitchTo(hashtable->tempcxt);
 
-	/* set up data needed by hash and match functions */
+	/* 设置哈希函数和匹配函数所需的数据 */
 	hashtable->inputslot = slot;
 	hashtable->in_hash_expr = hashtable->tab_hash_expr;
 	hashtable->cur_eq_func = hashtable->tab_eq_func;
@@ -457,13 +433,10 @@ LookupTupleHashEntryHash(TupleHashTable hashtable, TupleTableSlot *slot,
 }
 
 /*
- * Search for a hashtable entry matching the given tuple.  No entry is
- * created if there's not a match.  This is similar to the non-creating
- * case of LookupTupleHashEntry, except that it supports cross-type
- * comparisons, in which the given tuple is not of the same type as the
- * table entries.  The caller must provide the hash ExprState to use for
- * the input tuple, as well as the equality ExprState, since these may be
- * different from the table's internal functions.
+ * 搜索与给定元组匹配的哈希表条目。如果没有匹配项，则不创建条目。
+ * 这与 LookupTupleHashEntry 不创建条目的情形类似，区别在于它支持跨类型
+ * 比较，即给定元组与表条目的类型不同。调用方必须为输入元组提供哈希
+ * ExprState 以及等值比较 ExprState，因为它们可能不同于表的内部函数。
  */
 TupleHashEntry
 FindTupleHashEntry(TupleHashTable hashtable, TupleTableSlot *slot,
@@ -474,16 +447,16 @@ FindTupleHashEntry(TupleHashTable hashtable, TupleTableSlot *slot,
 	MemoryContext oldContext;
 	MinimalTuple key;
 
-	/* Need to run the hash functions in short-lived context */
+	/* 需要在短期内存上下文中运行哈希函数 */
 	oldContext = MemoryContextSwitchTo(hashtable->tempcxt);
 
-	/* Set up data needed by hash and match functions */
+	/* 设置哈希函数和匹配函数所需的数据 */
 	hashtable->inputslot = slot;
 	hashtable->in_hash_expr = hashexpr;
 	hashtable->cur_eq_func = eqcomp;
 
-	/* Search the hash table */
-	key = NULL;					/* flag to reference inputslot */
+	/* 搜索哈希表 */
+	key = NULL;					/* 用于引用 inputslot 的标志 */
 	entry = tuplehash_lookup(hashtable->hashtab, key);
 	MemoryContextSwitchTo(oldContext);
 
@@ -491,12 +464,10 @@ FindTupleHashEntry(TupleHashTable hashtable, TupleTableSlot *slot,
 }
 
 /*
- * If tuple is NULL, use the input slot instead. This convention avoids the
- * need to materialize virtual input tuples unless they actually need to get
- * copied into the table.
+ * 如果 tuple 为 NULL，则改用输入槽。该约定避免了在虚拟输入元组实际需要
+ * 拷贝进哈希表之前就物化它们。
  *
- * Also, the caller must select an appropriate memory context for running
- * the hash functions.
+ * 此外，调用方必须为运行哈希函数选择合适的内存上下文。
  */
 static uint32
 TupleHashTableHash_internal(struct tuplehash_hash *tb,
@@ -509,7 +480,7 @@ TupleHashTableHash_internal(struct tuplehash_hash *tb,
 
 	if (tuple == NULL)
 	{
-		/* Process the current input tuple for the table */
+		/* 处理当前针对该表的输入元组 */
 		hashtable->exprcontext->ecxt_innertuple = hashtable->inputslot;
 		hashkey = DatumGetUInt32(ExecEvalExpr(hashtable->in_hash_expr,
 											  hashtable->exprcontext,
@@ -518,10 +489,10 @@ TupleHashTableHash_internal(struct tuplehash_hash *tb,
 	else
 	{
 		/*
-		 * Process a tuple already stored in the table.
+		 * 处理已存储在表中的元组。
 		 *
-		 * (this case never actually occurs due to the way simplehash.h is
-		 * used, as the hash-value is stored in the entries)
+		 * （由于 simplehash.h 的使用方式是将哈希值存储在条目中，这种情况实际上
+		 * 永远不会发生）
 		 */
 		slot = hashtable->exprcontext->ecxt_innertuple = hashtable->tableslot;
 		ExecStoreMinimalTuple(tuple, slot, false);
@@ -531,20 +502,17 @@ TupleHashTableHash_internal(struct tuplehash_hash *tb,
 	}
 
 	/*
-	 * The hashing done above, even with an initial value, doesn't tend to
-	 * result in good hash perturbation.  Running the value produced above
-	 * through murmurhash32 leads to near perfect hash perturbation.
+	 * 上面完成的哈希计算即使带有初始值，也往往无法产生良好的哈希扰动。
+	 * 将上述结果再经过 murmurhash32 处理可以获得近乎完美的哈希扰动。
 	 */
 	return murmurhash32(hashkey);
 }
 
 /*
- * Does the work of LookupTupleHashEntry and LookupTupleHashEntryHash. Useful
- * so that we can avoid switching the memory context multiple times for
- * LookupTupleHashEntry.
+ * 执行 LookupTupleHashEntry 和 LookupTupleHashEntryHash 的实际工作。
+ * 这有助于避免在 LookupTupleHashEntry 中多次切换内存上下文。
  *
- * NB: This function may or may not change the memory context. Caller is
- * expected to change it back.
+ * 注意：此函数可能会也可能不会切换内存上下文。调用方负责将其切换回去。
  */
 static inline TupleHashEntry
 LookupTupleHashEntry_internal(TupleHashTable hashtable, TupleTableSlot *slot,
@@ -554,7 +522,7 @@ LookupTupleHashEntry_internal(TupleHashTable hashtable, TupleTableSlot *slot,
 	bool		found;
 	MinimalTuple key;
 
-	key = NULL;					/* flag to reference inputslot */
+	key = NULL;					/* 用于引用 inputslot 的标志 */
 
 	if (isnew)
 	{
@@ -562,25 +530,22 @@ LookupTupleHashEntry_internal(TupleHashTable hashtable, TupleTableSlot *slot,
 
 		if (found)
 		{
-			/* found pre-existing entry */
+			/* 找到已存在的条目 */
 			*isnew = false;
 		}
 		else
 		{
-			/* created new entry */
+			/* 创建了新条目 */
 			*isnew = true;
 
 			MemoryContextSwitchTo(hashtable->tuplescxt);
 
 			/*
-			 * Copy the first tuple into the tuples context, and request
-			 * additionalsize extra bytes before the allocation.
+			 * 将第一个元组拷贝到元组上下文中，并在分配前请求额外的 additionalsize 字节。
 			 *
-			 * The caller can get a pointer to the additional data with
-			 * TupleHashEntryGetAdditional(), and store arbitrary data there.
-			 * Placing both the tuple and additional data in the same
-			 * allocation avoids the need to store an extra pointer in
-			 * TupleHashEntryData or allocate an additional chunk.
+			 * 调用方可以通过 TupleHashEntryGetAdditional() 获取指向附加数据的指针，
+			 * 并在那里存储任意数据。将元组和附加数据放在同一块分配内存中，可以避免在
+			 * TupleHashEntryData 中存储额外指针或分配额外的内存块。
 			 */
 			entry->firstTuple = ExecCopySlotMinimalTupleExtra(slot,
 															  hashtable->additionalsize);
@@ -595,7 +560,7 @@ LookupTupleHashEntry_internal(TupleHashTable hashtable, TupleTableSlot *slot,
 }
 
 /*
- * See whether two tuples (presumably of the same hash value) match
+ * 检查两个元组（假定哈希值相同）是否匹配
  */
 static int
 TupleHashTableMatch(struct tuplehash_hash *tb, MinimalTuple tuple1, MinimalTuple tuple2)
@@ -606,10 +571,9 @@ TupleHashTableMatch(struct tuplehash_hash *tb, MinimalTuple tuple1, MinimalTuple
 	ExprContext *econtext = hashtable->exprcontext;
 
 	/*
-	 * We assume that simplehash.h will only ever call us with the first
-	 * argument being an actual table entry, and the second argument being
-	 * LookupTupleHashEntry's dummy TupleHashEntryData.  The other direction
-	 * could be supported too, but is not currently required.
+	 * 我们假设 simplehash.h 只会在第一个参数是实际表条目、第二个参数是
+	 * LookupTupleHashEntry 的哑 TupleHashEntryData 时调用我们。反向情况
+	 * 也可以支持，但目前不需要。
 	 */
 	Assert(tuple1 != NULL);
 	slot1 = hashtable->tableslot;
@@ -617,7 +581,7 @@ TupleHashTableMatch(struct tuplehash_hash *tb, MinimalTuple tuple1, MinimalTuple
 	Assert(tuple2 == NULL);
 	slot2 = hashtable->inputslot;
 
-	/* For crosstype comparisons, the inputslot must be first */
+	/* 对于跨类型比较，inputslot 必须放在第一位 */
 	econtext->ecxt_innertuple = slot2;
 	econtext->ecxt_outertuple = slot1;
 	return !ExecQualAndReset(hashtable->cur_eq_func, econtext);

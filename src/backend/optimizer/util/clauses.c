@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * clauses.c
- *	  routines to manipulate qualification clauses
+ * 	  操作过滤条件子句的例程
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -95,17 +95,16 @@ typedef struct
 
 typedef struct
 {
-	char		max_hazard;		/* worst proparallel hazard found so far */
-	char		max_interesting;	/* worst proparallel hazard of interest */
-	List	   *safe_param_ids; /* PARAM_EXEC Param IDs to treat as safe */
+	char		max_hazard;		/* 迄今为止发现的最严重 proparallel 风险 */
+	char		max_interesting;	/* 需要关注的最严重 proparallel 风险 */
+	List	   *safe_param_ids; /* 视为安全的 PARAM_EXEC Param ID */
 } max_parallel_hazard_context;
 
 /*
- * Walker context for expression_has_grouping_conflict.  get_eqop is a callback
- * that returns the equality operator used for grouping.  cb_context is opaque
- * to the walker and is forwarded to get_eqop unchanged.  case_var is the Var
- * that the CaseTestExprs of the simple CASE being walked stand for, or NULL if
- * there is none.
+ * expression_has_grouping_conflict 的遍历器上下文。get_eqop 是一个回调，
+ * 返回用于分组的相等操作符。cb_context 对遍历器不透明，原样转发给
+ * get_eqop。case_var 是所遍历的简单 CASE 中 CaseTestExpr 所代表的 Var，
+ * 如果没有则为 NULL。
  */
 typedef struct
 {
@@ -194,21 +193,20 @@ static bool pull_paramids_walker(Node *node, Bitmapset **context);
 
 
 /*****************************************************************************
- *		Aggregate-function clause manipulation
+ * 		聚合函数子句操作
  *****************************************************************************/
 
 /*
  * contain_agg_clause
- *	  Recursively search for Aggref/GroupingFunc nodes within a clause.
+ * 	  递归搜索子句中的 Aggref/GroupingFunc 节点。
  *
- *	  Returns true if any aggregate found.
+ * 	  如果找到任何聚合则返回 true。
  *
- * This does not descend into subqueries, and so should be used only after
- * reduction of sublinks to subplans, or in contexts where it's known there
- * are no subqueries.  There mustn't be outer-aggregate references either.
+ * 此函数不会下降到子查询内部，因此只应在 sublink 归约为 subplan 之后，
+ * 或在已知没有子查询的上下文中使用。也不能存在外层聚合引用。
  *
- * (If you want something like this but able to deal with subqueries,
- * see rewriteManip.c's contain_aggs_of_level().)
+ * （如果需要类似功能但又需要能够处理子查询，请参见 rewriteManip.c 的
+ * contain_aggs_of_level()。）
  */
 bool
 contain_agg_clause(Node *clause)
@@ -224,28 +222,27 @@ contain_agg_clause_walker(Node *node, void *context)
 	if (IsA(node, Aggref))
 	{
 		Assert(((Aggref *) node)->agglevelsup == 0);
-		return true;			/* abort the tree traversal and return true */
+		return true;			/* 中止树遍历并返回 true */
 	}
 	if (IsA(node, GroupingFunc))
 	{
 		Assert(((GroupingFunc *) node)->agglevelsup == 0);
-		return true;			/* abort the tree traversal and return true */
+		return true;			/* 中止树遍历并返回 true */
 	}
 	Assert(!IsA(node, SubLink));
 	return expression_tree_walker(node, contain_agg_clause_walker, context);
 }
 
 /*****************************************************************************
- *		Window-function clause manipulation
+ * 		窗口函数子句操作
  *****************************************************************************/
 
 /*
  * contain_window_function
- *	  Recursively search for WindowFunc nodes within a clause.
+ * 	  递归搜索子句中的 WindowFunc 节点。
  *
- * Since window functions don't have level fields, but are hard-wired to
- * be associated with the current query level, this is just the same as
- * rewriteManip.c's function.
+ * 由于窗口函数没有层级字段，而是硬编码关联到当前查询层级，因此该函数与
+ * rewriteManip.c 中的函数完全相同。
  */
 bool
 contain_window_function(Node *clause)
@@ -255,10 +252,9 @@ contain_window_function(Node *clause)
 
 /*
  * find_window_functions
- *	  Locate all the WindowFunc nodes in an expression tree, and organize
- *	  them by winref ID number.
+ * 	  定位表达式树中的所有 WindowFunc 节点，并按 winref ID 编号组织它们。
  *
- * Caller must provide an upper bound on the winref IDs expected in the tree.
+ * 调用方必须提供树中预期 winref ID 的上界。
  */
 WindowFuncLists *
 find_window_functions(Node *clause, Index maxWinRef)
@@ -281,7 +277,7 @@ find_window_functions_walker(Node *node, WindowFuncLists *lists)
 	{
 		WindowFunc *wfunc = (WindowFunc *) node;
 
-		/* winref is unsigned, so one-sided test is OK */
+		/* winref 是无符号数，因此单边测试即可 */
 		if (wfunc->winref > lists->maxWinRef)
 			elog(ERROR, "WindowFunc contains out-of-range winref %u",
 				 wfunc->winref);
@@ -291,10 +287,9 @@ find_window_functions_walker(Node *node, WindowFuncLists *lists)
 		lists->numWindowFuncs++;
 
 		/*
-		 * We assume that the parser checked that there are no window
-		 * functions in the arguments or filter clause.  Hence, we need not
-		 * recurse into them.  (If either the parser or the planner screws up
-		 * on this point, the executor will still catch it; see ExecInitExpr.)
+		 * 我们假定解析器已检查参数或过滤子句中不含窗口函数。因此无需递归进入
+		 * 它们。（如果解析器或规划器在这一点上出了错，执行器仍会捕获该错误；
+		 * 见 ExecInitExpr。）
 		 */
 		return false;
 	}
@@ -304,19 +299,18 @@ find_window_functions_walker(Node *node, WindowFuncLists *lists)
 
 
 /*****************************************************************************
- *		Support for expressions returning sets
+ * 		对返回集合之表达式的支持
  *****************************************************************************/
 
 /*
  * expression_returns_set_rows
- *	  Estimate the number of rows returned by a set-returning expression.
- *	  The result is 1 if it's not a set-returning expression.
+ * 	  估算返回集合的表达式所返回的行数。如果不是返回集合的表达式，
+ * 	  则结果为 1。
  *
- * We should only examine the top-level function or operator; it used to be
- * appropriate to recurse, but not anymore.  (Even if there are more SRFs in
- * the function's inputs, their multipliers are accounted for separately.)
+ * 我们只应检查顶层函数或操作符；过去需要递归，但现在不再需要。
+ * （即使函数的输入中还有更多 SRF，它们的乘数也会单独计入。）
  *
- * Note: keep this in sync with expression_returns_set() in nodes/nodeFuncs.c.
+ * 注意：请与 nodes/nodeFuncs.c 中的 expression_returns_set() 保持同步。
  */
 double
 expression_returns_set_rows(PlannerInfo *root, Node *clause)
@@ -345,19 +339,18 @@ expression_returns_set_rows(PlannerInfo *root, Node *clause)
 
 
 /*****************************************************************************
- *		Subplan clause manipulation
+ * 		子计划子句操作
  *****************************************************************************/
 
 /*
  * contain_subplans
- *	  Recursively search for subplan nodes within a clause.
+ * 	  递归搜索子句中的子计划节点。
  *
- * If we see a SubLink node, we will return true.  This is only possible if
- * the expression tree hasn't yet been transformed by subselect.c.  We do not
- * know whether the node will produce a true subplan or just an initplan,
- * but we make the conservative assumption that it will be a subplan.
+ * 如果看到 SubLink 节点，则返回 true。这只在表达式树尚未经 subselect.c
+ * 转换时才可能发生。我们不知道该节点最终会生成真正的子计划还是初始化
+ * 计划，但我们做出保守假设，认为它会是一个子计划。
  *
- * Returns true if any subplan found.
+ * 如果找到任何子计划，则返回 true。
  */
 bool
 contain_subplans(Node *clause)
@@ -373,31 +366,29 @@ contain_subplans_walker(Node *node, void *context)
 	if (IsA(node, SubPlan) ||
 		IsA(node, AlternativeSubPlan) ||
 		IsA(node, SubLink))
-		return true;			/* abort the tree traversal and return true */
+		return true;			/* 中止树遍历并返回 true */
 	return expression_tree_walker(node, contain_subplans_walker, context);
 }
 
 
 /*****************************************************************************
- *		Check clauses for mutable functions
+ * 		检查子句中是否包含可变函数
  *****************************************************************************/
 
 /*
  * contain_mutable_functions
- *	  Recursively search for mutable functions within a clause.
+ * 	  递归搜索子句中的可变函数。
  *
- * Returns true if any mutable function (or operator implemented by a
- * mutable function) is found.  This test is needed so that we don't
- * mistakenly think that something like "WHERE random() < 0.5" can be treated
- * as a constant qualification.
+ * 如果找到任何可变函数（或由可变函数实现的操作符），则返回 true。
+ * 需要该测试是为了避免我们错误地把诸如 "WHERE random() < 0.5" 的条件
+ * 当作常量过滤条件处理。
  *
- * This will give the right answer only for clauses that have been put
- * through expression preprocessing.  Callers outside the planner typically
- * should use contain_mutable_functions_after_planning() instead, for the
- * reasons given there.
+ * 此函数只对经过表达式预处理的子句给出正确答案。规划器外部的调用方
+ * 通常应改用 contain_mutable_functions_after_planning()，原因见该处
+ * 注释。
  *
- * We will recursively look into Query nodes (i.e., SubLink sub-selects)
- * but not into SubPlans.  See comments for contain_volatile_functions().
+ * 我们会递归查看 Query 节点（即 SubLink 子查询），但不会进入 SubPlan。
+ * 参见 contain_volatile_functions() 的注释。
  */
 bool
 contain_mutable_functions(Node *clause)
@@ -416,7 +407,7 @@ contain_mutable_functions_walker(Node *node, void *context)
 {
 	if (node == NULL)
 		return false;
-	/* Check for mutable functions in node itself */
+	/* 检查节点本身中的可变函数 */
 	if (check_functions_in_node(node, contain_mutable_functions_checker,
 								context))
 		return true;
@@ -430,10 +421,9 @@ contain_mutable_functions_walker(Node *node, void *context)
 		is_jsonb = ctor->returning->format->format_type == JS_FORMAT_JSONB;
 
 		/*
-		 * Check argument_type => json[b] conversions specifically.  We still
-		 * recurse to check 'args' below, but here we want to specifically
-		 * check whether or not the emitted clause would fail to be immutable
-		 * because of TimeZone, for example.
+		 * 专门检查 argument_type => json[b] 转换。下面我们仍会递归检查 "args"，
+		 * 但在此处我们想专门检查发出的子句是否会因例如 TimeZone 而无法保持
+		 * 不可变（immutable）。
 		 */
 		foreach(lc, ctor->args)
 		{
@@ -445,7 +435,7 @@ contain_mutable_functions_walker(Node *node, void *context)
 				return true;
 		}
 
-		/* Check all subnodes */
+		/* 检查所有子节点 */
 	}
 
 	if (IsA(node, JsonExpr))
@@ -469,36 +459,34 @@ contain_mutable_functions_walker(Node *node, void *context)
 
 	if (IsA(node, SQLValueFunction))
 	{
-		/* all variants of SQLValueFunction are stable */
+		/* SQLValueFunction 的所有变体都是稳定（stable）的 */
 		return true;
 	}
 
 	if (IsA(node, XmlExpr))
 	{
-		/* some variants of XmlExpr are only stable */
+		/* XmlExpr 的某些变体仅是稳定（stable）的 */
 		if (!xmlexpr_is_immutable((XmlExpr *) node))
 			return true;
 	}
 
 	if (IsA(node, NextValueExpr))
 	{
-		/* NextValueExpr is volatile */
+		/* NextValueExpr 是易变（volatile）的 */
 		return true;
 	}
 
 	/*
-	 * It should be safe to treat MinMaxExpr as immutable, because it will
-	 * depend on a non-cross-type btree comparison function, and those should
-	 * always be immutable.  Treating CoerceToDomain as immutable is outright
-	 * dangerous, but we have done so historically, and changing this would
-	 * probably cause more problems than it would fix.  In practice, if you
-	 * have a non-immutable domain constraint you are in for pain anyhow.
+	 * 将 MinMaxExpr 视为不可变应该是安全的，因为它依赖于非跨类型的 btree
+	 * 比较函数，而这类函数应当始终是不可变的。将 CoerceToDomain 视为不可变
+	 * 则完全是危险的，但历史上我们一直这么做，改动它引发的问题可能比解决的
+	 * 还多。实际上，如果你有非不可变的域约束，无论如何都会遇到麻烦。
 	 */
 
-	/* Recurse to check arguments */
+	/* 递归检查参数 */
 	if (IsA(node, Query))
 	{
-		/* Recurse into subselects */
+		/* 递归进入子查询 */
 		return query_tree_walker((Query *) node,
 								 contain_mutable_functions_walker,
 								 context, 0);
@@ -509,8 +497,8 @@ contain_mutable_functions_walker(Node *node, void *context)
 
 /*
  * xmlexpr_is_immutable
- *	  True if this XmlExpr node represents immutable processing
- *	  (considering just the node itself, not its arguments)
+ * 	  如果该 XmlExpr 节点代表不可变处理（仅考虑节点本身，不考虑其参数），
+ * 	  则返回 true
  */
 static bool
 xmlexpr_is_immutable(XmlExpr *xexpr)
@@ -523,93 +511,78 @@ xmlexpr_is_immutable(XmlExpr *xexpr)
 		case IS_XMLROOT:
 		case IS_XMLSERIALIZE:
 		case IS_DOCUMENT:
-			/* These variants manipulate XML text in a self-contained way */
+			/* 这些变体以自包含方式操作 XML 文本 */
 			return true;
 
 		case IS_XMLELEMENT:
 		case IS_XMLFOREST:
 
 			/*
-			 * These variants invoke I/O conversion functions for a wide range
-			 * of data types, and have various special rules too, so in some
-			 * cases they are only stable.  In principle we could analyze
-			 * their behavior precisely, but keeping such code in sync with
-			 * the actual implementation seems like more maintenance risk than
-			 * it's worth.
+			 * 这些变体为各种数据类型调用 I/O 转换函数，并且还有各种特殊规则，因此
+			 * 在某些情况下它们仅是稳定（stable）的。原则上我们可以精确分析它们的
+			 * 行为，但让这类代码与实际实现保持同步的维护风险似乎得不偿失。
 			 */
 			return false;
 
-			/* There is intentionally no default: case here */
+			/* 此处有意不设 default: 分支 */
 	}
-	/* We shouldn't get here, but if we do, say "not immutable" */
+	/* 不应执行到此处，但万一到了，返回 "非不可变" */
 	return false;
 }
 
 /*
  * contain_mutable_functions_after_planning
- *	  Test whether given expression contains mutable functions.
+ * 	  测试给定表达式是否包含可变函数。
  *
- * This is a wrapper for contain_mutable_functions() that is safe to use from
- * outside the planner.  The difference is that it first runs the expression
- * through expression_planner().  There are two key reasons why we need that:
+ * 这是 contain_mutable_functions() 的包装器，可安全地在规划器外部使用。
+ * 区别在于它会先让表达式经过 expression_planner()。我们需要这样做的关键
+ * 原因有两个：
  *
- * First, function default arguments will get inserted, which may affect
- * volatility (consider "default now()").
+ * 第一，函数默认参数会被插入，而这可能影响易变性（想想 "default now()"）。
  *
- * Second, inline-able functions will get inlined, which may allow us to
- * conclude that the function is really less volatile than it's marked.
- * As an example, polymorphic functions must be marked with the most volatile
- * behavior that they have for any input type, but once we inline the
- * function we may be able to conclude that it's not so volatile for the
- * particular input type we're dealing with.
+ * 第二，可内联的函数会被内联，这可能让我们得出该函数实际上的易变性低于
+ * 其标记值的结论。例如，多态函数必须按其在任意输入类型下最易变的行为来
+ * 标记，但一旦内联该函数，我们可能就能得出对于当前正在处理的特定输入类型
+ * 而言它没那么易变的结论。
  */
 bool
 contain_mutable_functions_after_planning(Expr *expr)
 {
-	/* We assume here that expression_planner() won't scribble on its input */
+	/* 此处假定 expression_planner() 不会修改其输入 */
 	expr = expression_planner(expr);
 
-	/* Now we can search for non-immutable functions */
+	/* 现在可以搜索非不可变函数了 */
 	return contain_mutable_functions((Node *) expr);
 }
 
 
 /*****************************************************************************
- *		Check clauses for volatile functions
+ * 		检查子句中是否包含易变函数
  *****************************************************************************/
 
 /*
  * contain_volatile_functions
- *	  Recursively search for volatile functions within a clause.
+ * 	  递归搜索子句中的易变（volatile）函数。
  *
- * Returns true if any volatile function (or operator implemented by a
- * volatile function) is found. This test prevents, for example,
- * invalid conversions of volatile expressions into indexscan quals.
+ * 如果找到任何易变函数（或由易变函数实现的操作符），则返回 true。此测试
+ * 可防止例如将易变表达式错误地转换为索引扫描过滤条件。
  *
- * This will give the right answer only for clauses that have been put
- * through expression preprocessing.  Callers outside the planner typically
- * should use contain_volatile_functions_after_planning() instead, for the
- * reasons given there.
+ * 此函数只对经过表达式预处理的子句给出正确答案。规划器外部的调用方通常
+ * 应改用 contain_volatile_functions_after_planning()，原因见该处注释。
  *
- * We will recursively look into Query nodes (i.e., SubLink sub-selects)
- * but not into SubPlans.  This is a bit odd, but intentional.  If we are
- * looking at a SubLink, we are probably deciding whether a query tree
- * transformation is safe, and a contained sub-select should affect that;
- * for example, duplicating a sub-select containing a volatile function
- * would be bad.  However, once we've got to the stage of having SubPlans,
- * subsequent planning need not consider volatility within those, since
- * the executor won't change its evaluation rules for a SubPlan based on
- * volatility.
+ * 我们会递归查看 Query 节点（即 SubLink 子查询），但不会进入 SubPlan。
+ * 这有点奇怪，但是是有意为之的。如果我们查看的是 SubLink，很可能正在
+ * 判定某个查询树变换是否安全，而其中包含的子查询应当影响该判定；例如，
+ * 复制一个包含易变函数的子查询是不好的。然而，一旦进入已经有了 SubPlan
+ * 的阶段，后续规划无需再考虑它们内部的易变性，因为执行器不会根据易变性
+ * 改变 SubPlan 的求值规则。
  *
- * For some node types, for example, RestrictInfo and PathTarget, we cache
- * whether we found any volatile functions or not and reuse that value in any
- * future checks for that node.  All of the logic for determining if the
- * cached value should be set to VOLATILITY_NOVOLATILE or VOLATILITY_VOLATILE
- * belongs in this function.  Any code which makes changes to these nodes
- * which could change the outcome this function must set the cached value back
- * to VOLATILITY_UNKNOWN.  That allows this function to redetermine the
- * correct value during the next call, should we need to redetermine if the
- * node contains any volatile functions again in the future.
+ * 对于某些节点类型（例如 RestrictInfo 和 PathTarget），我们会缓存是否
+ * 找到了任何易变函数，并在以后对该节点的任何检查中重用该值。所有用于
+ * 确定应将缓存值设为 VOLATILITY_NOVOLATILE 还是 VOLATILITY_VOLATILE 的
+ * 逻辑都属于此函数。任何对这些节点作出可能改变本函数结果的修改的代码，
+ * 都必须将缓存值重置为 VOLATILITY_UNKNOWN。这样，如果将来再次需要判定
+ * 该节点是否包含任何易变函数，本函数就可以在下次调用时重新确定正确的值。
  */
 bool
 contain_volatile_functions(Node *clause)
@@ -628,14 +601,14 @@ contain_volatile_functions_walker(Node *node, void *context)
 {
 	if (node == NULL)
 		return false;
-	/* Check for volatile functions in node itself */
+	/* 检查节点本身中的易变函数 */
 	if (check_functions_in_node(node, contain_volatile_functions_checker,
 								context))
 		return true;
 
 	if (IsA(node, NextValueExpr))
 	{
-		/* NextValueExpr is volatile */
+		/* NextValueExpr 是易变（volatile）的 */
 		return true;
 	}
 
@@ -644,10 +617,9 @@ contain_volatile_functions_walker(Node *node, void *context)
 		RestrictInfo *rinfo = (RestrictInfo *) node;
 
 		/*
-		 * For RestrictInfo, check if we've checked the volatility of it
-		 * before.  If so, we can just use the cached value and not bother
-		 * checking it again.  Otherwise, check it and cache if whether we
-		 * found any volatile functions.
+		 * 对于 RestrictInfo，检查以前是否已经检查过它的易变性。如果检查过，就
+		 * 可以直接使用缓存值而不必再检查一遍。否则，检查它并缓存是否发现了任何
+		 * 易变函数。
 		 */
 		if (rinfo->has_volatile == VOLATILITY_NOVOLATILE)
 			return false;
@@ -673,8 +645,7 @@ contain_volatile_functions_walker(Node *node, void *context)
 		PathTarget *target = (PathTarget *) node;
 
 		/*
-		 * We also do caching for PathTarget the same as we do above for
-		 * RestrictInfos.
+		 * 我们也像上面处理 RestrictInfo 那样对 PathTarget 进行缓存。
 		 */
 		if (target->has_volatile_expr == VOLATILITY_NOVOLATILE)
 			return false;
@@ -697,16 +668,16 @@ contain_volatile_functions_walker(Node *node, void *context)
 	}
 
 	/*
-	 * See notes in contain_mutable_functions_walker about why we treat
-	 * MinMaxExpr and CoerceToDomain as immutable.  SQLValueFunction is
-	 * stable, and XmlExpr might be immutable or stable, but it should never
-	 * be volatile.  Hence, none of them are of interest here.
+	 * 关于为何将 MinMaxExpr 和 CoerceToDomain 视为不可变，参见
+	 * contain_mutable_functions_walker 中的注释。SQLValueFunction 是稳定的，
+	 * XmlExpr 可能是不可变或稳定的，但绝不可能是易变的。因此它们在这里都不
+	 * 值得关注。
 	 */
 
-	/* Recurse to check arguments */
+	/* 递归检查参数 */
 	if (IsA(node, Query))
 	{
-		/* Recurse into subselects */
+		/* 递归进入子查询 */
 		return query_tree_walker((Query *) node,
 								 contain_volatile_functions_walker,
 								 context, 0);
@@ -717,35 +688,32 @@ contain_volatile_functions_walker(Node *node, void *context)
 
 /*
  * contain_volatile_functions_after_planning
- *	  Test whether given expression contains volatile functions.
+ * 	  测试给定表达式是否包含易变函数。
  *
- * This is a wrapper for contain_volatile_functions() that is safe to use from
- * outside the planner.  The difference is that it first runs the expression
- * through expression_planner().  There are two key reasons why we need that:
+ * 这是 contain_volatile_functions() 的包装器，可安全地在规划器外部使用。
+ * 区别在于它会先让表达式经过 expression_planner()。我们需要这样做的关键
+ * 原因有两个：
  *
- * First, function default arguments will get inserted, which may affect
- * volatility (consider "default random()").
+ * 第一，函数默认参数会被插入，而这可能影响易变性（想想 "default random()"）。
  *
- * Second, inline-able functions will get inlined, which may allow us to
- * conclude that the function is really less volatile than it's marked.
- * As an example, polymorphic functions must be marked with the most volatile
- * behavior that they have for any input type, but once we inline the
- * function we may be able to conclude that it's not so volatile for the
- * particular input type we're dealing with.
+ * 第二，可内联的函数会被内联，这可能让我们得出该函数实际上的易变性低于
+ * 其标记值的结论。例如，多态函数必须按其在任意输入类型下最易变的行为来
+ * 标记，但一旦内联该函数，我们可能就能得出对于当前正在处理的特定输入类型
+ * 而言它没那么易变的结论。
  */
 bool
 contain_volatile_functions_after_planning(Expr *expr)
 {
-	/* We assume here that expression_planner() won't scribble on its input */
+	/* 此处假定 expression_planner() 不会修改其输入 */
 	expr = expression_planner(expr);
 
-	/* Now we can search for volatile functions */
+	/* 现在可以搜索易变函数了 */
 	return contain_volatile_functions((Node *) expr);
 }
 
 /*
- * Special purpose version of contain_volatile_functions() for use in COPY:
- * ignore nextval(), but treat all other functions normally.
+ * 供 COPY 使用的 contain_volatile_functions() 专用版本：忽略 nextval()，
+ * 但正常处理其他所有函数。
  */
 bool
 contain_volatile_functions_not_nextval(Node *clause)
@@ -765,25 +733,24 @@ contain_volatile_functions_not_nextval_walker(Node *node, void *context)
 {
 	if (node == NULL)
 		return false;
-	/* Check for volatile functions in node itself */
+	/* 检查节点本身中的易变函数 */
 	if (check_functions_in_node(node,
 								contain_volatile_functions_not_nextval_checker,
 								context))
 		return true;
 
 	/*
-	 * See notes in contain_mutable_functions_walker about why we treat
-	 * MinMaxExpr and CoerceToDomain as immutable.  SQLValueFunction is
-	 * stable, and XmlExpr might be immutable or stable, but it should never
-	 * be volatile.  Hence, none of them are of interest here.  Also, since
-	 * we're intentionally ignoring nextval(), presumably we should ignore
-	 * NextValueExpr.
+	 * 关于为何将 MinMaxExpr 和 CoerceToDomain 视为不可变，参见
+	 * contain_mutable_functions_walker 中的注释。SQLValueFunction 是稳定的，
+	 * XmlExpr 可能是不可变或稳定的，但绝不可能是易变的。因此它们在这里都不
+	 * 值得关注。此外，既然我们有意忽略 nextval()，大概也应该忽略
+	 * NextValueExpr。
 	 */
 
-	/* Recurse to check arguments */
+	/* 递归检查参数 */
 	if (IsA(node, Query))
 	{
-		/* Recurse into subselects */
+		/* 递归进入子查询 */
 		return query_tree_walker((Query *) node,
 								 contain_volatile_functions_not_nextval_walker,
 								 context, 0);
@@ -795,19 +762,18 @@ contain_volatile_functions_not_nextval_walker(Node *node, void *context)
 
 
 /*****************************************************************************
- *		Check queries for parallel unsafe and/or restricted constructs
+ * 		检查查询中是否包含并行不安全和/或并行受限的构造
  *****************************************************************************/
 
 /*
  * max_parallel_hazard
- *		Find the worst parallel-hazard level in the given query
+ * 		查找给定查询中最严重的并行风险级别
  *
- * Returns the worst function hazard property (the earliest in this list:
- * PROPARALLEL_UNSAFE, PROPARALLEL_RESTRICTED, PROPARALLEL_SAFE) that can
- * be found in the given parsetree.  We use this to find out whether the query
- * can be parallelized at all.  The caller will also save the result in
- * PlannerGlobal so as to short-circuit checks of portions of the querytree
- * later, in the common case where everything is SAFE.
+ * 返回在给定解析树中能够找到的最严重的函数风险属性（按以下列表从先到后：
+ * PROPARALLEL_UNSAFE、PROPARALLEL_RESTRICTED、PROPARALLEL_SAFE）。我们
+ * 用它来判断该查询是否根本可以并行化。调用方还会将结果保存到
+ * PlannerGlobal 中，以便后续在一切皆 SAFE 的常见情况下对查询树各部分的
+ * 检查进行短路。
  */
 char
 max_parallel_hazard(Query *parse)
@@ -823,10 +789,10 @@ max_parallel_hazard(Query *parse)
 
 /*
  * is_parallel_safe
- *		Detect whether the given expr contains only parallel-safe functions
+ * 		检测给定表达式是否仅包含并行安全函数
  *
- * root->glob->maxParallelHazard must previously have been set to the
- * result of max_parallel_hazard() on the whole query.
+ * root->glob->maxParallelHazard 此前必须已设置为对整个查询调用
+ * max_parallel_hazard() 的结果。
  */
 bool
 is_parallel_safe(PlannerInfo *root, Node *node)
@@ -836,23 +802,21 @@ is_parallel_safe(PlannerInfo *root, Node *node)
 	ListCell   *l;
 
 	/*
-	 * Even if the original querytree contained nothing unsafe, we need to
-	 * search the expression if we have generated any PARAM_EXEC Params while
-	 * planning, because those are parallel-restricted and there might be one
-	 * in this expression.  But otherwise we don't need to look.
+	 * 即使原始查询树不包含任何不安全内容，只要我们在规划期间生成了任何
+	 * PARAM_EXEC Param，就需要搜索该表达式，因为它们是并行受限的，而该表达式
+	 * 中可能包含其中一个。否则就无需查找。
 	 */
 	if (root->glob->maxParallelHazard == PROPARALLEL_SAFE &&
 		root->glob->paramExecTypes == NIL)
 		return true;
-	/* Else use max_parallel_hazard's search logic, but stop on RESTRICTED */
+	/* 否则使用 max_parallel_hazard 的搜索逻辑，但在 RESTRICTED 处停止 */
 	context.max_hazard = PROPARALLEL_SAFE;
 	context.max_interesting = PROPARALLEL_RESTRICTED;
 	context.safe_param_ids = NIL;
 
 	/*
-	 * The params that refer to the same or parent query level are considered
-	 * parallel-safe.  The idea is that we compute such params at Gather or
-	 * Gather Merge node and pass their value to workers.
+	 * 引用相同或父查询层级的参数被视为并行安全。其思路是我们在 Gather 或
+	 * Gather Merge 节点处计算此类参数，并将它们的值传递给工作进程。
 	 */
 	for (proot = root; proot != NULL; proot = proot->parent_root)
 	{
@@ -868,26 +832,26 @@ is_parallel_safe(PlannerInfo *root, Node *node)
 	return !max_parallel_hazard_walker(node, &context);
 }
 
-/* core logic for all parallel-hazard checks */
+/* 所有并行风险检查的核心逻辑 */
 static bool
 max_parallel_hazard_test(char proparallel, max_parallel_hazard_context *context)
 {
 	switch (proparallel)
 	{
 		case PROPARALLEL_SAFE:
-			/* nothing to see here, move along */
+			/* 这里没什么好看的，继续 */
 			break;
 		case PROPARALLEL_RESTRICTED:
-			/* increase max_hazard to RESTRICTED */
+			/* 将 max_hazard 提高到 RESTRICTED */
 			Assert(context->max_hazard != PROPARALLEL_UNSAFE);
 			context->max_hazard = proparallel;
-			/* done if we are not expecting any unsafe functions */
+			/* 如果我们不期望任何不安全函数，则结束 */
 			if (context->max_interesting == proparallel)
 				return true;
 			break;
 		case PROPARALLEL_UNSAFE:
 			context->max_hazard = proparallel;
-			/* we're always done at the first unsafe construct */
+			/* 遇到第一个不安全构造时总是直接结束 */
 			return true;
 		default:
 			elog(ERROR, "unrecognized proparallel value \"%c\"", proparallel);
@@ -896,7 +860,7 @@ max_parallel_hazard_test(char proparallel, max_parallel_hazard_context *context)
 	return false;
 }
 
-/* check_functions_in_node callback */
+/* check_functions_in_node 回调 */
 static bool
 max_parallel_hazard_checker(Oid func_id, void *context)
 {
@@ -910,21 +874,18 @@ max_parallel_hazard_walker(Node *node, max_parallel_hazard_context *context)
 	if (node == NULL)
 		return false;
 
-	/* Check for hazardous functions in node itself */
+	/* 检查节点本身中的风险函数 */
 	if (check_functions_in_node(node, max_parallel_hazard_checker,
 								context))
 		return true;
 
 	/*
-	 * It should be OK to treat MinMaxExpr as parallel-safe, since btree
-	 * opclass support functions are generally parallel-safe.  XmlExpr is a
-	 * bit more dubious but we can probably get away with it.  We err on the
-	 * side of caution by treating CoerceToDomain as parallel-restricted.
-	 * (Note: in principle that's wrong because a domain constraint could
-	 * contain a parallel-unsafe function; but useful constraints probably
-	 * never would have such, and assuming they do would cripple use of
-	 * parallel query in the presence of domain types.)  SQLValueFunction
-	 * should be safe in all cases.  NextValueExpr is parallel-unsafe.
+	 * 将 MinMaxExpr 视为并行安全应该没问题，因为 btree 操作符类的支持函数
+	 * 通常是并行安全的。XmlExpr 稍微可疑一些，但大概也能蒙混过关。我们偏于
+	 * 谨慎地将 CoerceToDomain 视为并行受限。（注意：原则上这是错的，因为域
+	 * 约束可能包含并行不安全函数；但有用的约束大概永远不会有那种东西，而假定
+	 * 它们有会严重妨碍在存在域类型时使用并行查询。）SQLValueFunction 在所有
+	 * 情况下都应当是安全的。NextValueExpr 是并行不安全的。
 	 */
 	if (IsA(node, CoerceToDomain))
 	{
@@ -939,12 +900,9 @@ max_parallel_hazard_walker(Node *node, max_parallel_hazard_context *context)
 	}
 
 	/*
-	 * Treat window functions as parallel-restricted because we aren't sure
-	 * whether the input row ordering is fully deterministic, and the output
-	 * of window functions might vary across workers if not.  (In some cases,
-	 * like where the window frame orders by a primary key, we could relax
-	 * this restriction.  But it doesn't currently seem worth expending extra
-	 * effort to do so.)
+	 * 将窗口函数视为并行受限，因为我们不确定输入行序是否完全确定，如果不确定，
+	 * 窗口函数的输出在不同工作进程间可能会有所差异。（在某些情况下，例如窗口
+	 * 帧按主键排序时，我们可以放宽这一限制。但目前似乎不值得为此投入额外精力。）
 	 */
 	else if (IsA(node, WindowFunc))
 	{
@@ -953,7 +911,7 @@ max_parallel_hazard_walker(Node *node, max_parallel_hazard_context *context)
 	}
 
 	/*
-	 * As a notational convenience for callers, look through RestrictInfo.
+	 * 为方便调用方书写，穿透 RestrictInfo 查看其内部。
 	 */
 	else if (IsA(node, RestrictInfo))
 	{
@@ -963,8 +921,8 @@ max_parallel_hazard_walker(Node *node, max_parallel_hazard_context *context)
 	}
 
 	/*
-	 * Really we should not see SubLink during a max_interesting == restricted
-	 * scan, but if we do, return true.
+	 * 在 max_interesting == restricted 的扫描中，我们实在不应该看到 SubLink，
+	 * 但如果真的看到了，就返回 true。
 	 */
 	else if (IsA(node, SubLink))
 	{
@@ -973,10 +931,9 @@ max_parallel_hazard_walker(Node *node, max_parallel_hazard_context *context)
 	}
 
 	/*
-	 * Only parallel-safe SubPlans can be sent to workers.  Within the
-	 * testexpr of the SubPlan, Params representing the output columns of the
-	 * subplan can be treated as parallel-safe, so temporarily add their IDs
-	 * to the safe_param_ids list while examining the testexpr.
+	 * 只有并行安全的 SubPlan 才能发送给工作进程。在 SubPlan 的 testexpr 内部，
+	 * 代表该子计划输出列的 Param 可以被视为并行安全，因此在检查 testexpr 期间
+	 * 临时将它们的 ID 添加到 safe_param_ids 列表中。
 	 */
 	else if (IsA(node, SubPlan))
 	{
@@ -990,22 +947,21 @@ max_parallel_hazard_walker(Node *node, max_parallel_hazard_context *context)
 		context->safe_param_ids = list_concat_copy(context->safe_param_ids,
 												   subplan->paramIds);
 		if (max_parallel_hazard_walker(subplan->testexpr, context))
-			return true;		/* no need to restore safe_param_ids */
+			return true;		/* 无需恢复 safe_param_ids */
 		list_free(context->safe_param_ids);
 		context->safe_param_ids = save_safe_param_ids;
-		/* we must also check args, but no special Param treatment there */
+		/* 还必须检查 args，但那里不做特殊的 Param 处理 */
 		if (max_parallel_hazard_walker((Node *) subplan->args, context))
 			return true;
-		/* don't want to recurse normally, so we're done */
+		/* 不想正常递归，因此结束 */
 		return false;
 	}
 
 	/*
-	 * We can't pass Params to workers at the moment either, so they are also
-	 * parallel-restricted, unless they are PARAM_EXTERN Params or are
-	 * PARAM_EXEC Params listed in safe_param_ids, meaning they could be
-	 * either generated within workers or can be computed by the leader and
-	 * then their value can be passed to workers.
+	 * 目前我们也无法将 Param 传递给工作进程，因此它们也是并行受限的，除非
+	 * 它们是 PARAM_EXTERN Param，或者是列在 safe_param_ids 中的 PARAM_EXEC
+	 * Param —— 这意味着它们要么可以在工作进程内部生成，要么可以由主进程
+	 * 计算后将其值传递给工作进程。
 	 */
 	else if (IsA(node, Param))
 	{
@@ -1020,32 +976,31 @@ max_parallel_hazard_walker(Node *node, max_parallel_hazard_context *context)
 			if (max_parallel_hazard_test(PROPARALLEL_RESTRICTED, context))
 				return true;
 		}
-		return false;			/* nothing to recurse to */
+		return false;			/* 没有可递归的内容 */
 	}
 
 	/*
-	 * When we're first invoked on a completely unplanned tree, we must
-	 * recurse into subqueries so to as to locate parallel-unsafe constructs
-	 * anywhere in the tree.
+	 * 当首次在完全未规划的树上被调用时，我们必须递归进入子查询，以便定位树中
+	 * 任意位置的并行不安全构造。
 	 */
 	else if (IsA(node, Query))
 	{
 		Query	   *query = (Query *) node;
 
-		/* SELECT FOR UPDATE/SHARE must be treated as unsafe */
+		/* SELECT FOR UPDATE/SHARE 必须被视为不安全 */
 		if (query->rowMarks != NULL)
 		{
 			context->max_hazard = PROPARALLEL_UNSAFE;
 			return true;
 		}
 
-		/* Recurse into subselects */
+		/* 递归进入子查询 */
 		return query_tree_walker(query,
 								 max_parallel_hazard_walker,
 								 context, 0);
 	}
 
-	/* Recurse to check arguments */
+	/* 递归检查参数 */
 	return expression_tree_walker(node,
 								  max_parallel_hazard_walker,
 								  context);
@@ -1053,20 +1008,19 @@ max_parallel_hazard_walker(Node *node, max_parallel_hazard_context *context)
 
 
 /*****************************************************************************
- *		Check clauses for nonstrict functions
+ * 		检查子句中是否包含非严格函数
  *****************************************************************************/
 
 /*
  * contain_nonstrict_functions
- *	  Recursively search for nonstrict functions within a clause.
+ * 	  递归搜索子句中的非严格（nonstrict）函数。
  *
- * Returns true if any nonstrict construct is found --- ie, anything that
- * could produce non-NULL output with a NULL input.
+ * 如果找到任何非严格构造 —— 即任何在 NULL 输入下可能产生非 NULL 输出的
+ * 东西 —— 则返回 true。
  *
- * The idea here is that the caller has verified that the expression contains
- * one or more Var or Param nodes (as appropriate for the caller's need), and
- * now wishes to prove that the expression result will be NULL if any of these
- * inputs is NULL.  If we return false, then the proof succeeded.
+ * 这里的思路是：调用方已经确认表达式包含一个或多个 Var 或 Param 节点
+ * （视调用方需求而定），现在希望证明只要这些输入中的任何一个为 NULL，
+ * 表达式结果就必定为 NULL。如果我们返回 false，则证明成功。
  */
 bool
 contain_nonstrict_functions(Node *clause)
@@ -1087,20 +1041,19 @@ contain_nonstrict_functions_walker(Node *node, void *context)
 		return false;
 	if (IsA(node, Aggref))
 	{
-		/* an aggregate could return non-null with null input */
+		/* 聚合函数在 NULL 输入下可能返回非 NULL */
 		return true;
 	}
 	else if (IsA(node, GroupingFunc))
 	{
 		/*
-		 * A GroupingFunc doesn't evaluate its arguments, and therefore must
-		 * be treated as nonstrict.
+		 * GroupingFunc 不会对其参数求值，因此必须被视为非严格（nonstrict）。
 		 */
 		return true;
 	}
 	else if (IsA(node, WindowFunc))
 	{
-		/* a window function could return non-null with null input */
+		/* 窗口函数在 NULL 输入下可能返回非 NULL */
 		return true;
 	}
 	else if (IsA(node, SubscriptingRef))
@@ -1108,10 +1061,10 @@ contain_nonstrict_functions_walker(Node *node, void *context)
 		SubscriptingRef *sbsref = (SubscriptingRef *) node;
 		const SubscriptRoutines *sbsroutines;
 
-		/* Subscripting assignment is always presumed nonstrict */
+		/* 下标赋值始终被假定为非严格 */
 		if (sbsref->refassgnexpr != NULL)
 			return true;
-		/* Otherwise we must look up the subscripting support methods */
+		/* 否则我们必须查找下标支持方法 */
 		sbsroutines = getSubscriptingRoutines(sbsref->refcontainertype, NULL);
 		if (!(sbsroutines && sbsroutines->fetch_strict))
 			return true;
@@ -1119,12 +1072,12 @@ contain_nonstrict_functions_walker(Node *node, void *context)
 	}
 	else if (IsA(node, DistinctExpr))
 	{
-		/* IS DISTINCT FROM is inherently non-strict */
+		/* IS DISTINCT FROM 本质上是非严格的 */
 		return true;
 	}
 	else if (IsA(node, NullIfExpr))
 	{
-		/* NULLIF is inherently non-strict */
+		/* NULLIF 本质上是非严格的 */
 		return true;
 	}
 	else if (IsA(node, ScalarArrayOpExpr))
@@ -1143,7 +1096,7 @@ contain_nonstrict_functions_walker(Node *node, void *context)
 		{
 			case AND_EXPR:
 			case OR_EXPR:
-				/* AND, OR are inherently non-strict */
+				/* AND、OR 本质上是非严格的 */
 				return true;
 			default:
 				break;
@@ -1151,7 +1104,7 @@ contain_nonstrict_functions_walker(Node *node, void *context)
 	}
 	else if (IsA(node, SubLink))
 	{
-		/* In some cases a sublink might be strict, but in general not */
+		/* 在某些情况下 sublink 可能是严格的，但一般不是 */
 		return true;
 	}
 	else if (IsA(node, SubPlan))
@@ -1163,17 +1116,15 @@ contain_nonstrict_functions_walker(Node *node, void *context)
 	else if (IsA(node, CoerceViaIO))
 	{
 		/*
-		 * CoerceViaIO is strict regardless of whether the I/O functions are,
-		 * so we should skip check_functions_in_node() and just fall through
-		 * to check the arguments.
+		 * 无论 I/O 函数是否严格，CoerceViaIO 都是严格的，因此我们应跳过
+		 * check_functions_in_node() 并直接往下继续检查参数。
 		 */
 	}
 	else if (IsA(node, ArrayCoerceExpr))
 	{
 		/*
-		 * ArrayCoerceExpr is strict at the array level, regardless of what
-		 * the per-element expression is; so we should ignore elemexpr and
-		 * recurse only into the arg.
+		 * 无论逐元素表达式是什么，ArrayCoerceExpr 在数组级别都是严格的；因此
+		 * 我们应忽略 elemexpr，仅递归进入 arg。
 		 */
 		return contain_nonstrict_functions_walker((Node *) ((ArrayCoerceExpr *) node)->arg,
 												  context);
@@ -1200,7 +1151,7 @@ contain_nonstrict_functions_walker(Node *node, void *context)
 		return true;
 	else
 	{
-		/* Check other function-containing nodes */
+		/* 检查其他包含函数的节点 */
 		if (check_functions_in_node(node, contain_nonstrict_functions_checker,
 									context))
 			return true;
@@ -1211,16 +1162,15 @@ contain_nonstrict_functions_walker(Node *node, void *context)
 }
 
 /*****************************************************************************
- *		Check clauses for Params
+ * 		检查子句中的 Param
  *****************************************************************************/
 
 /*
  * contain_exec_param
- *	  Recursively search for PARAM_EXEC Params within a clause.
+ * 	  递归搜索子句中的 PARAM_EXEC Param。
  *
- * Returns true if the clause contains any PARAM_EXEC Param with a paramid
- * appearing in the given list of Param IDs.  Does not descend into
- * subqueries!
+ * 如果子句包含任何 paramid 出现在给定 Param ID 列表中的 PARAM_EXEC Param，
+ * 则返回 true。不会下降到子查询内部！
  */
 bool
 contain_exec_param(Node *clause, List *param_ids)
@@ -1245,25 +1195,23 @@ contain_exec_param_walker(Node *node, List *param_ids)
 }
 
 /*****************************************************************************
- *		Check clauses for context-dependent nodes
+ * 		检查子句中的上下文相关节点
  *****************************************************************************/
 
 /*
  * contain_context_dependent_node
- *	  Recursively search for context-dependent nodes within a clause.
+ * 	  递归搜索子句中的上下文相关节点。
  *
- * CaseTestExpr nodes must appear directly within the corresponding CaseExpr,
- * not nested within another one, or they'll see the wrong test value.  If one
- * appears "bare" in the arguments of a SQL function, then we can't inline the
- * SQL function for fear of creating such a situation.  The same applies for
- * CaseTestExpr used within the elemexpr of an ArrayCoerceExpr or the coercion
- * of a JsonConstructorExpr.
+ * CaseTestExpr 节点必须直接出现在对应的 CaseExpr 内，而不能嵌套在另一个
+ * CaseExpr 内，否则它们会看到错误的测试值。如果一个 CaseTestExpr "裸露"
+ * 出现在 SQL 函数的参数中，我们就不能内联该 SQL 函数，以免造成这种情况。
+ * 对于在 ArrayCoerceExpr 的 elemexpr 或 JsonConstructorExpr 的 coercion 中
+ * 使用的 CaseTestExpr 也是如此。
  *
- * CoerceToDomainValue would have the same issue if domain CHECK expressions
- * could get inlined into larger expressions, but presently that's impossible.
- * Still, it might be allowed in future, or other node types with similar
- * issues might get invented.  So give this function a generic name, and set
- * up the recursion state to allow multiple flag bits.
+ * 如果域 CHECK 表达式可以被内联到更大的表达式中，CoerceToDomainValue 也会有
+ * 同样的问题，但目前这是不可能的。不过将来也许会允许，或者可能会发明出有
+ * 类似问题的其他节点类型。因此给这个函数起一个通用名称，并将递归状态设计为
+ * 允许多个标志位。
  */
 static bool
 contain_context_dependent_node(Node *clause)
@@ -1273,7 +1221,7 @@ contain_context_dependent_node(Node *clause)
 	return contain_context_dependent_node_walker(clause, &flags);
 }
 
-#define CCDN_CASETESTEXPR_OK	0x0001	/* CaseTestExpr okay here? */
+#define CCDN_CASETESTEXPR_OK	0x0001	/* 此处允许 CaseTestExpr 吗？ */
 
 static bool
 contain_context_dependent_node_walker(Node *node, int *flags)
@@ -1287,9 +1235,8 @@ contain_context_dependent_node_walker(Node *node, int *flags)
 		CaseExpr   *caseexpr = (CaseExpr *) node;
 
 		/*
-		 * If this CASE doesn't have a test expression, then it doesn't create
-		 * a context in which CaseTestExprs should appear, so just fall
-		 * through and treat it as a generic expression node.
+		 * 如果此 CASE 没有测试表达式，它就不会创建应当出现 CaseTestExpr 的上下文，
+		 * 因此直接往下继续，将其视为通用表达式节点。
 		 */
 		if (caseexpr->arg)
 		{
@@ -1297,12 +1244,10 @@ contain_context_dependent_node_walker(Node *node, int *flags)
 			bool		res;
 
 			/*
-			 * Note: in principle, we could distinguish the various sub-parts
-			 * of a CASE construct and set the flag bit only for some of them,
-			 * since we are only expecting CaseTestExprs to appear in the
-			 * "expr" subtree of the CaseWhen nodes.  But it doesn't really
-			 * seem worth any extra code.  If there are any bare CaseTestExprs
-			 * elsewhere in the CASE, something's wrong already.
+			 * 注意：原则上我们可以区分 CASE 构造的各个子部分，只为其中一部分设置标志位，
+			 * 因为我们只期望 CaseTestExpr 出现在 CaseWhen 节点的 "expr" 子树中。但这似乎
+			 * 实在不值得多写代码。如果 CASE 的其他位置存在任何裸露的 CaseTestExpr，那说明
+			 * 本来就已经出问题了。
 			 */
 			*flags |= CCDN_CASETESTEXPR_OK;
 			res = expression_tree_walker(node,
@@ -1318,11 +1263,11 @@ contain_context_dependent_node_walker(Node *node, int *flags)
 		int			save_flags;
 		bool		res;
 
-		/* Check the array expression */
+		/* 检查数组表达式 */
 		if (contain_context_dependent_node_walker((Node *) ac->arg, flags))
 			return true;
 
-		/* Check the elemexpr, which is allowed to contain CaseTestExpr */
+		/* 检查允许包含 CaseTestExpr 的 elemexpr */
 		save_flags = *flags;
 		*flags |= CCDN_CASETESTEXPR_OK;
 		res = contain_context_dependent_node_walker((Node *) ac->elemexpr,
@@ -1336,13 +1281,13 @@ contain_context_dependent_node_walker(Node *node, int *flags)
 		int			save_flags;
 		bool		res;
 
-		/* Check the args and func expressions */
+		/* 检查 args 和 func 表达式 */
 		if (contain_context_dependent_node_walker((Node *) jce->args, flags))
 			return true;
 		if (contain_context_dependent_node_walker((Node *) jce->func, flags))
 			return true;
 
-		/* Check the coercion, which is allowed to contain CaseTestExpr */
+		/* 检查允许包含 CaseTestExpr 的 coercion */
 		save_flags = *flags;
 		*flags |= CCDN_CASETESTEXPR_OK;
 		res = contain_context_dependent_node_walker((Node *) jce->coercion,
@@ -1355,19 +1300,17 @@ contain_context_dependent_node_walker(Node *node, int *flags)
 }
 
 /*****************************************************************************
- *		  Check clauses for Vars passed to non-leakproof functions
+ * 		  检查子句中是否包含传递给非防泄漏（non-leakproof）函数的 Var
  *****************************************************************************/
 
 /*
  * contain_leaked_vars
- *		Recursively scan a clause to discover whether it contains any Var
- *		nodes (of the current query level) that are passed as arguments to
- *		leaky functions.
+ * 		递归扫描子句，检查是否包含作为参数传递给可能泄漏数据（leaky）之
+ * 		函数的任何 Var 节点（当前查询层级）。
  *
- * Returns true if the clause contains any non-leakproof functions that are
- * passed Var nodes of the current query level, and which might therefore leak
- * data.  Such clauses must be applied after any lower-level security barrier
- * clauses.
+ * 如果子句包含任何非防泄漏函数且向其传递了当前查询层级的 Var 节点，从而
+ * 可能泄漏数据，则返回 true。此类子句必须在所有更低层的安全屏障子句之后
+ * 应用。
  */
 bool
 contain_leaked_vars(Node *clause)
@@ -1410,8 +1353,7 @@ contain_leaked_vars_walker(Node *node, void *context)
 		case T_List:
 
 			/*
-			 * We know these node types don't contain function calls; but
-			 * something further down in the node tree might.
+			 * 我们知道这些节点类型不包含函数调用；但节点树更下方的内容可能会包含。
 			 */
 			break;
 
@@ -1424,8 +1366,7 @@ contain_leaked_vars_walker(Node *node, void *context)
 		case T_ArrayCoerceExpr:
 
 			/*
-			 * If node contains a leaky function call, and there's any Var
-			 * underneath it, reject.
+			 * 如果节点包含可能泄漏数据的函数调用，且其下方存在任何 Var，则拒绝。
 			 */
 			if (check_functions_in_node(node, contain_leaked_vars_checker,
 										context) &&
@@ -1438,7 +1379,7 @@ contain_leaked_vars_walker(Node *node, void *context)
 				SubscriptingRef *sbsref = (SubscriptingRef *) node;
 				const SubscriptRoutines *sbsroutines;
 
-				/* Consult the subscripting support method info */
+				/* 查询下标支持方法信息 */
 				sbsroutines = getSubscriptingRoutines(sbsref->refcontainertype,
 													  NULL);
 				if (!sbsroutines ||
@@ -1446,7 +1387,7 @@ contain_leaked_vars_walker(Node *node, void *context)
 					  sbsroutines->store_leakproof :
 					  sbsroutines->fetch_leakproof))
 				{
-					/* Node is leaky, so reject if it contains Vars */
+					/* 节点可能泄漏数据，因此如果包含 Var 则拒绝 */
 					if (contain_var_clause(node))
 						return true;
 				}
@@ -1456,9 +1397,8 @@ contain_leaked_vars_walker(Node *node, void *context)
 		case T_RowCompareExpr:
 			{
 				/*
-				 * It's worth special-casing this because a leaky comparison
-				 * function only compromises one pair of row elements, which
-				 * might not contain Vars while others do.
+				 * 此处值得特殊处理，因为一个可能泄漏数据的比较函数只会危及一对行元素，
+				 * 而这对元素可能不包含 Var，其他元素却可能包含。
 				 */
 				RowCompareExpr *rcexpr = (RowCompareExpr *) node;
 				ListCell   *opid;
@@ -1482,14 +1422,13 @@ contain_leaked_vars_walker(Node *node, void *context)
 		case T_MinMaxExpr:
 			{
 				/*
-				 * MinMaxExpr is leakproof if the comparison function it calls
-				 * is leakproof.
+				 * 如果 MinMaxExpr 调用的比较函数是防泄漏（leakproof）的，则它也是防泄漏的。
 				 */
 				MinMaxExpr *minmaxexpr = (MinMaxExpr *) node;
 				TypeCacheEntry *typentry;
 				bool		leakproof;
 
-				/* Look up the btree comparison function for the datatype */
+				/* 查找该数据类型的 btree 比较函数 */
 				typentry = lookup_type_cache(minmaxexpr->minmaxtype,
 											 TYPECACHE_CMP_PROC);
 				if (OidIsValid(typentry->cmp_proc))
@@ -1497,8 +1436,7 @@ contain_leaked_vars_walker(Node *node, void *context)
 				else
 				{
 					/*
-					 * The executor will throw an error, but here we just
-					 * treat the missing function as leaky.
+					 * 执行器会抛出错误，但此处我们只是将缺失的函数视为可能泄漏数据。
 					 */
 					leakproof = false;
 				}
@@ -1512,19 +1450,17 @@ contain_leaked_vars_walker(Node *node, void *context)
 		case T_CurrentOfExpr:
 
 			/*
-			 * WHERE CURRENT OF doesn't contain leaky function calls.
-			 * Moreover, it is essential that this is considered non-leaky,
-			 * since the planner must always generate a TID scan when CURRENT
-			 * OF is present -- cf. cost_tidscan.
+			 * WHERE CURRENT OF 不包含可能泄漏数据的函数调用。此外，必须将其视为
+			 * 非泄漏的，因为当存在 CURRENT OF 时规划器必须始终生成 TID 扫描
+			 * -- 参见 cost_tidscan。
 			 */
 			return false;
 
 		default:
 
 			/*
-			 * If we don't recognize the node tag, assume it might be leaky.
-			 * This prevents an unexpected security hole if someone adds a new
-			 * node type that can call a function.
+			 * 如果我们无法识别节点标签，则假定它可能泄漏数据。这可防止在有人新增
+			 * 一种能够调用函数的节点类型时出现意外的安全漏洞。
 			 */
 			return true;
 	}
@@ -1533,39 +1469,34 @@ contain_leaked_vars_walker(Node *node, void *context)
 }
 
 /*****************************************************************************
- *		  Nullability analysis
+ * 		  可空性分析
  *****************************************************************************/
 
 /*
  * find_nonnullable_rels
- *		Determine which base rels are forced nonnullable by given clause.
+ * 		确定哪些基本关系被给定子句强制为非空。
  *
- * Returns the set of all Relids that are referenced in the clause in such
- * a way that the clause cannot possibly return TRUE if any of these Relids
- * is an all-NULL row.  (It is OK to err on the side of conservatism; hence
- * the analysis here is simplistic.)
+ * 返回在子句中以如下方式被引用的全部 Relid 的集合：如果这些 Relid 中的
+ * 任何一个为全 NULL 行，该子句就不可能返回 TRUE。（偏于保守是可以接受
+ * 的；因此这里的分析比较简单。）
  *
- * The semantics here are subtly different from contain_nonstrict_functions:
- * that function is concerned with NULL results from arbitrary expressions,
- * but here we assume that the input is a Boolean expression, and wish to
- * see if NULL inputs will provably cause a FALSE-or-NULL result.  We expect
- * the expression to have been AND/OR flattened and converted to implicit-AND
- * format.
+ * 这里的语义与 contain_nonstrict_functions 有细微差别：那个函数关心的是
+ * 任意表达式产生的 NULL 结果，而此处我们假设输入是布尔表达式，并希望判断
+ * NULL 输入是否可证明导致 FALSE 或 NULL 结果。我们预期表达式已经过 AND/OR
+ * 展平并转换为隐式 AND 格式。
  *
- * Note: this function is largely duplicative of find_nonnullable_vars().
- * The reason not to simplify this function into a thin wrapper around
- * find_nonnullable_vars() is that the tested conditions really are different:
- * a clause like "t1.v1 IS NOT NULL OR t1.v2 IS NOT NULL" does not prove
- * that either v1 or v2 can't be NULL, but it does prove that the t1 row
- * as a whole can't be all-NULL.  Also, the behavior for PHVs is different.
+ * 注意：此函数在很大程度上与 find_nonnullable_vars() 重复。不将此函数
+ * 简化为对 find_nonnullable_vars() 的薄包装器的原因在于，所测试的条件确实
+ * 不同：像 "t1.v1 IS NOT NULL OR t1.v2 IS NOT NULL" 这样的子句不能证明
+ * v1 或 v2 不能为 NULL，但它确实证明了 t1 整行不可能全为 NULL。此外，
+ * PHV 的行为也不同。
  *
- * top_level is true while scanning top-level AND/OR structure; here, showing
- * the result is either FALSE or NULL is good enough.  top_level is false when
- * we have descended below a NOT or a strict function: now we must be able to
- * prove that the subexpression goes to NULL.
+ * 在扫描顶层 AND/OR 结构时 top_level 为 true；此时证明结果为 FALSE 或
+ * NULL 就足够了。当我们下降到 NOT 或严格函数下方时 top_level 为 false：
+ * 此时我们必须能够证明该子表达式的结果变为 NULL。
  *
- * We don't use expression_tree_walker here because we don't want to descend
- * through very many kinds of nodes; only the ones we can be sure are strict.
+ * 我们不在这里使用 expression_tree_walker，因为不想穿透太多节点类型；
+ * 只穿透那些能确保为严格的节点。
  */
 Relids
 find_nonnullable_rels(Node *clause)
@@ -1591,13 +1522,10 @@ find_nonnullable_rels_walker(Node *node, bool top_level)
 	else if (IsA(node, List))
 	{
 		/*
-		 * At top level, we are examining an implicit-AND list: if any of the
-		 * arms produces FALSE-or-NULL then the result is FALSE-or-NULL. If
-		 * not at top level, we are examining the arguments of a strict
-		 * function: if any of them produce NULL then the result of the
-		 * function must be NULL.  So in both cases, the set of nonnullable
-		 * rels is the union of those found in the arms, and we pass down the
-		 * top_level flag unmodified.
+		 * 在顶层，我们检查的是隐式 AND 列表：如果其中任一分支产生 FALSE 或 NULL，
+		 * 结果就是 FALSE 或 NULL。如果不在顶层，我们检查的是严格函数的参数：如果
+		 * 其中任一参数产生 NULL，函数结果必然为 NULL。因此在两种情况下，非空关系
+		 * 的集合都是各分支中发现集合的并集，且我们原样向下传递 top_level 标志。
 		 */
 		foreach(l, (List *) node)
 		{
@@ -1635,7 +1563,7 @@ find_nonnullable_rels_walker(Node *node, bool top_level)
 		switch (expr->boolop)
 		{
 			case AND_EXPR:
-				/* At top level we can just recurse (to the List case) */
+				/* 在顶层可以直接递归（进入 List 分支） */
 				if (top_level)
 				{
 					result = find_nonnullable_rels_walker((Node *) expr->args,
@@ -1644,19 +1572,16 @@ find_nonnullable_rels_walker(Node *node, bool top_level)
 				}
 
 				/*
-				 * Below top level, even if one arm produces NULL, the result
-				 * could be FALSE (hence not NULL).  However, if *all* the
-				 * arms produce NULL then the result is NULL, so we can take
-				 * the intersection of the sets of nonnullable rels, just as
-				 * for OR.  Fall through to share code.
+				 * 在顶层之下，即使某个分支产生 NULL，结果也可能是 FALSE（因而不是 NULL）。
+				 * 然而，如果*所有*分支都产生 NULL，那么结果就是 NULL，因此我们可以像处理
+				 * OR 那样取非空关系集合的交集。直接贯通（fall through）以共享代码。
 				 */
 				pg_fallthrough;
 			case OR_EXPR:
 
 				/*
-				 * OR is strict if all of its arms are, so we can take the
-				 * intersection of the sets of nonnullable rels for each arm.
-				 * This works for both values of top_level.
+				 * 如果 OR 的所有分支都是严格的，那么 OR 就是严格的，因此我们可以取每个分支
+				 * 的非空关系集合的交集。这对 top_level 的两个取值都适用。
 				 */
 				foreach(l, expr->args)
 				{
@@ -1664,21 +1589,21 @@ find_nonnullable_rels_walker(Node *node, bool top_level)
 
 					subresult = find_nonnullable_rels_walker(lfirst(l),
 															 top_level);
-					if (result == NULL) /* first subresult? */
+					if (result == NULL) /* 首个子结果？ */
 						result = subresult;
 					else
 						result = bms_int_members(result, subresult);
 
 					/*
-					 * If the intersection is empty, we can stop looking. This
-					 * also justifies the test for first-subresult above.
+					 * 如果交集为空，就可以停止查找。这也为上面检查首个子结果的逻辑提供了
+					 * 依据。
 					 */
 					if (bms_is_empty(result))
 						break;
 				}
 				break;
 			case NOT_EXPR:
-				/* NOT will return null if its arg is null */
+				/* 如果参数为 NULL，NOT 将返回 NULL */
 				result = find_nonnullable_rels_walker((Node *) expr->args,
 													  false);
 				break;
@@ -1695,21 +1620,21 @@ find_nonnullable_rels_walker(Node *node, bool top_level)
 	}
 	else if (IsA(node, CoerceViaIO))
 	{
-		/* not clear this is useful, but it can't hurt */
+		/* 不确定这是否有用，但也没坏处 */
 		CoerceViaIO *expr = (CoerceViaIO *) node;
 
 		result = find_nonnullable_rels_walker((Node *) expr->arg, top_level);
 	}
 	else if (IsA(node, ArrayCoerceExpr))
 	{
-		/* ArrayCoerceExpr is strict at the array level; ignore elemexpr */
+		/* ArrayCoerceExpr 在数组级别是严格的；忽略 elemexpr */
 		ArrayCoerceExpr *expr = (ArrayCoerceExpr *) node;
 
 		result = find_nonnullable_rels_walker((Node *) expr->arg, top_level);
 	}
 	else if (IsA(node, ConvertRowtypeExpr))
 	{
-		/* not clear this is useful, but it can't hurt */
+		/* 不确定这是否有用，但也没坏处 */
 		ConvertRowtypeExpr *expr = (ConvertRowtypeExpr *) node;
 
 		result = find_nonnullable_rels_walker((Node *) expr->arg, top_level);
@@ -1722,7 +1647,7 @@ find_nonnullable_rels_walker(Node *node, bool top_level)
 	}
 	else if (IsA(node, NullTest))
 	{
-		/* IS NOT NULL can be considered strict, but only at top level */
+		/* IS NOT NULL 可视为严格，但仅限顶层 */
 		NullTest   *expr = (NullTest *) node;
 
 		if (top_level && expr->nulltesttype == IS_NOT_NULL && !expr->argisrow)
@@ -1730,7 +1655,7 @@ find_nonnullable_rels_walker(Node *node, bool top_level)
 	}
 	else if (IsA(node, BooleanTest))
 	{
-		/* Boolean tests that reject NULL are strict at top level */
+		/* 拒绝 NULL 的布尔测试在顶层是严格的 */
 		BooleanTest *expr = (BooleanTest *) node;
 
 		if (top_level &&
@@ -1744,21 +1669,18 @@ find_nonnullable_rels_walker(Node *node, bool top_level)
 		SubPlan    *splan = (SubPlan *) node;
 
 		/*
-		 * For some types of SubPlan, we can infer strictness from Vars in the
-		 * testexpr (the LHS of the original SubLink).
+		 * 对于某些类型的 SubPlan，我们可以从 testexpr（原始 SubLink 的 LHS）中的
+		 * Var 推断严格性。
 		 *
-		 * For ANY_SUBLINK, if the subquery produces zero rows, the result is
-		 * always FALSE.  If the subquery produces more than one row, the
-		 * per-row results of the testexpr are combined using OR semantics.
-		 * Hence ANY_SUBLINK can be strict only at top level, but there it's
-		 * as strict as the testexpr is.
+		 * 对于 ANY_SUBLINK，如果子查询产生零行，结果始终为 FALSE。如果子查询产生
+		 * 多于一行，testexpr 的逐行结果会用 OR 语义组合。因此 ANY_SUBLINK 仅在
+		 * 顶层可以是严格的，但在顶层它与 testexpr 一样严格。
 		 *
-		 * For ROWCOMPARE_SUBLINK, if the subquery produces zero rows, the
-		 * result is always NULL.  Otherwise, the result is as strict as the
-		 * testexpr is.  So we can check regardless of top_level.
+		 * 对于 ROWCOMPARE_SUBLINK，如果子查询产生零行，结果始终为 NULL。否则，
+		 * 结果与 testexpr 一样严格。因此无论 top_level 取何值我们都可以检查。
 		 *
-		 * We can't prove anything for other sublink types (in particular,
-		 * note that ALL_SUBLINK will return TRUE if the subquery is empty).
+		 * 对于其他 sublink 类型，我们无法证明任何东西（特别注意，如果子查询为空，
+		 * ALL_SUBLINK 将返回 TRUE）。
 		 */
 		if ((top_level && splan->subLinkType == ANY_SUBLINK) ||
 			splan->subLinkType == ROWCOMPARE_SUBLINK)
@@ -1769,19 +1691,16 @@ find_nonnullable_rels_walker(Node *node, bool top_level)
 		PlaceHolderVar *phv = (PlaceHolderVar *) node;
 
 		/*
-		 * If the contained expression forces any rels non-nullable, so does
-		 * the PHV.
+		 * 如果所包含的表达式强制任何关系非空，PHV 也是如此。
 		 */
 		result = find_nonnullable_rels_walker((Node *) phv->phexpr, top_level);
 
 		/*
-		 * If the PHV's syntactic scope is exactly one rel, it will be forced
-		 * to be evaluated at that rel, and so it will behave like a Var of
-		 * that rel: if the rel's entire output goes to null, so will the PHV.
-		 * (If the syntactic scope is a join, we know that the PHV will go to
-		 * null if the whole join does; but that is AND semantics while we
-		 * need OR semantics for find_nonnullable_rels' result, so we can't do
-		 * anything with the knowledge.)
+		 * 如果 PHV 的语法作用域恰好是一个关系，它会被强制在该关系处求值，因此其
+		 * 行为与该关系的 Var 相似：如果该关系的整个输出变为 NULL，该 PHV 也会变为
+		 * NULL。（如果语法作用域是一个连接，我们知道如果整个连接变为 NULL，PHV
+		 * 也会变为 NULL；但那是 AND 语义，而我们需要为 find_nonnullable_rels 的
+		 * 结果使用 OR 语义，因此无法利用这一信息。）
 		 */
 		if (phv->phlevelsup == 0 &&
 			bms_membership(phv->phrels) == BMS_SINGLETON)
@@ -1792,31 +1711,27 @@ find_nonnullable_rels_walker(Node *node, bool top_level)
 
 /*
  * find_nonnullable_vars
- *		Determine which Vars are forced nonnullable by given clause.
+ * 		确定哪些 Var 被给定子句强制为非空。
  *
- * Returns the set of all level-zero Vars that are referenced in the clause in
- * such a way that the clause cannot possibly return TRUE if any of these Vars
- * is NULL.  (It is OK to err on the side of conservatism; hence the analysis
- * here is simplistic.)
+ * 返回在子句中以如下方式被引用的全部零层 Var 的集合：如果这些 Var 中的
+ * 任何一个为 NULL，该子句就不可能返回 TRUE。（偏于保守是可以接受的；
+ * 因此这里的分析比较简单。）
  *
- * The semantics here are subtly different from contain_nonstrict_functions:
- * that function is concerned with NULL results from arbitrary expressions,
- * but here we assume that the input is a Boolean expression, and wish to
- * see if NULL inputs will provably cause a FALSE-or-NULL result.  We expect
- * the expression to have been AND/OR flattened and converted to implicit-AND
- * format (but the results are still good if it wasn't AND/OR flattened).
+ * 这里的语义与 contain_nonstrict_functions 有细微差别：那个函数关心的是
+ * 任意表达式产生的 NULL 结果，而此处我们假设输入是布尔表达式，并希望判断
+ * NULL 输入是否可证明导致 FALSE 或 NULL 结果。我们预期表达式已经过 AND/OR
+ * 展平并转换为隐式 AND 格式（但如果未经 AND/OR 展平，结果仍然正确）。
  *
- * Attnos of the identified Vars are returned in a multibitmapset (a List of
- * Bitmapsets).  List indexes correspond to relids (varnos), while the per-rel
- * Bitmapsets hold varattnos offset by FirstLowInvalidHeapAttributeNumber.
+ * 所识别 Var 的属性号以多重位图集合（Bitmapset 的 List）形式返回。列表
+ * 索引对应 relid（varno），而每个关系的 Bitmapset 保存偏移了
+ * FirstLowInvalidHeapAttributeNumber 的 varattno。
  *
- * top_level is true while scanning top-level AND/OR structure; here, showing
- * the result is either FALSE or NULL is good enough.  top_level is false when
- * we have descended below a NOT or a strict function: now we must be able to
- * prove that the subexpression goes to NULL.
+ * 在扫描顶层 AND/OR 结构时 top_level 为 true；此时证明结果为 FALSE 或
+ * NULL 就足够了。当我们下降到 NOT 或严格函数下方时 top_level 为 false：
+ * 此时我们必须能够证明该子表达式的结果变为 NULL。
  *
- * We don't use expression_tree_walker here because we don't want to descend
- * through very many kinds of nodes; only the ones we can be sure are strict.
+ * 我们不在这里使用 expression_tree_walker，因为不想穿透太多节点类型；
+ * 只穿透那些能确保为严格的节点。
  */
 List *
 find_nonnullable_vars(Node *clause)
@@ -1844,13 +1759,10 @@ find_nonnullable_vars_walker(Node *node, bool top_level)
 	else if (IsA(node, List))
 	{
 		/*
-		 * At top level, we are examining an implicit-AND list: if any of the
-		 * arms produces FALSE-or-NULL then the result is FALSE-or-NULL. If
-		 * not at top level, we are examining the arguments of a strict
-		 * function: if any of them produce NULL then the result of the
-		 * function must be NULL.  So in both cases, the set of nonnullable
-		 * vars is the union of those found in the arms, and we pass down the
-		 * top_level flag unmodified.
+		 * 在顶层，我们检查的是隐式 AND 列表：如果其中任一分支产生 FALSE 或 NULL，
+		 * 结果就是 FALSE 或 NULL。如果不在顶层，我们检查的是严格函数的参数：如果
+		 * 其中任一参数产生 NULL，函数结果必然为 NULL。因此在两种情况下，非空 Var
+		 * 的集合都是各分支中发现集合的并集，且我们原样向下传递 top_level 标志。
 		 */
 		foreach(l, (List *) node)
 		{
@@ -1890,9 +1802,8 @@ find_nonnullable_vars_walker(Node *node, bool top_level)
 			case AND_EXPR:
 
 				/*
-				 * At top level we can just recurse (to the List case), since
-				 * the result should be the union of what we can prove in each
-				 * arm.
+				 * 在顶层可以直接递归（进入 List 分支），因为结果应该是我们在每个分支中
+				 * 能证明的集合的并集。
 				 */
 				if (top_level)
 				{
@@ -1902,19 +1813,16 @@ find_nonnullable_vars_walker(Node *node, bool top_level)
 				}
 
 				/*
-				 * Below top level, even if one arm produces NULL, the result
-				 * could be FALSE (hence not NULL).  However, if *all* the
-				 * arms produce NULL then the result is NULL, so we can take
-				 * the intersection of the sets of nonnullable vars, just as
-				 * for OR.  Fall through to share code.
+				 * 在顶层之下，即使某个分支产生 NULL，结果也可能是 FALSE（因而不是 NULL）。
+				 * 然而，如果*所有*分支都产生 NULL，那么结果就是 NULL，因此我们可以像处理
+				 * OR 那样取非空 Var 集合的交集。直接贯通（fall through）以共享代码。
 				 */
 				pg_fallthrough;
 			case OR_EXPR:
 
 				/*
-				 * OR is strict if all of its arms are, so we can take the
-				 * intersection of the sets of nonnullable vars for each arm.
-				 * This works for both values of top_level.
+				 * 如果 OR 的所有分支都是严格的，那么 OR 就是严格的，因此我们可以取每个分支
+				 * 的非空 Var 集合的交集。这对 top_level 的两个取值都适用。
 				 */
 				foreach(l, expr->args)
 				{
@@ -1922,21 +1830,21 @@ find_nonnullable_vars_walker(Node *node, bool top_level)
 
 					subresult = find_nonnullable_vars_walker(lfirst(l),
 															 top_level);
-					if (result == NIL)	/* first subresult? */
+					if (result == NIL)	/* 首个子结果？ */
 						result = subresult;
 					else
 						result = mbms_int_members(result, subresult);
 
 					/*
-					 * If the intersection is empty, we can stop looking. This
-					 * also justifies the test for first-subresult above.
+					 * 如果交集为空，就可以停止查找。这也为上面检查首个子结果的逻辑提供了
+					 * 依据。
 					 */
 					if (result == NIL)
 						break;
 				}
 				break;
 			case NOT_EXPR:
-				/* NOT will return null if its arg is null */
+				/* 如果参数为 NULL，NOT 将返回 NULL */
 				result = find_nonnullable_vars_walker((Node *) expr->args,
 													  false);
 				break;
@@ -1953,21 +1861,21 @@ find_nonnullable_vars_walker(Node *node, bool top_level)
 	}
 	else if (IsA(node, CoerceViaIO))
 	{
-		/* not clear this is useful, but it can't hurt */
+		/* 不确定这是否有用，但也没坏处 */
 		CoerceViaIO *expr = (CoerceViaIO *) node;
 
 		result = find_nonnullable_vars_walker((Node *) expr->arg, false);
 	}
 	else if (IsA(node, ArrayCoerceExpr))
 	{
-		/* ArrayCoerceExpr is strict at the array level; ignore elemexpr */
+		/* ArrayCoerceExpr 在数组级别是严格的；忽略 elemexpr */
 		ArrayCoerceExpr *expr = (ArrayCoerceExpr *) node;
 
 		result = find_nonnullable_vars_walker((Node *) expr->arg, top_level);
 	}
 	else if (IsA(node, ConvertRowtypeExpr))
 	{
-		/* not clear this is useful, but it can't hurt */
+		/* 不确定这是否有用，但也没坏处 */
 		ConvertRowtypeExpr *expr = (ConvertRowtypeExpr *) node;
 
 		result = find_nonnullable_vars_walker((Node *) expr->arg, top_level);
@@ -1980,7 +1888,7 @@ find_nonnullable_vars_walker(Node *node, bool top_level)
 	}
 	else if (IsA(node, NullTest))
 	{
-		/* IS NOT NULL can be considered strict, but only at top level */
+		/* IS NOT NULL 可视为严格，但仅限顶层 */
 		NullTest   *expr = (NullTest *) node;
 
 		if (top_level && expr->nulltesttype == IS_NOT_NULL && !expr->argisrow)
@@ -1988,7 +1896,7 @@ find_nonnullable_vars_walker(Node *node, bool top_level)
 	}
 	else if (IsA(node, BooleanTest))
 	{
-		/* Boolean tests that reject NULL are strict at top level */
+		/* 拒绝 NULL 的布尔测试在顶层是严格的 */
 		BooleanTest *expr = (BooleanTest *) node;
 
 		if (top_level &&
@@ -2001,7 +1909,7 @@ find_nonnullable_vars_walker(Node *node, bool top_level)
 	{
 		SubPlan    *splan = (SubPlan *) node;
 
-		/* See analysis in find_nonnullable_rels_walker */
+		/* 见 find_nonnullable_rels_walker 中的分析 */
 		if ((top_level && splan->subLinkType == ANY_SUBLINK) ||
 			splan->subLinkType == ROWCOMPARE_SUBLINK)
 			result = find_nonnullable_vars_walker(splan->testexpr, top_level);
@@ -2017,15 +1925,14 @@ find_nonnullable_vars_walker(Node *node, bool top_level)
 
 /*
  * find_forced_null_vars
- *		Determine which Vars must be NULL for the given clause to return TRUE.
+ * 		确定要使给定子句返回 TRUE，哪些 Var 必须为 NULL。
  *
- * This is the complement of find_nonnullable_vars: find the level-zero Vars
- * that must be NULL for the clause to return TRUE.  (It is OK to err on the
- * side of conservatism; hence the analysis here is simplistic.  In fact,
- * we only detect simple "var IS NULL" tests at the top level.)
+ * 这是 find_nonnullable_vars 的补集：查找为使子句返回 TRUE 而必须为 NULL
+ * 的零层 Var。（偏于保守是可以接受的；因此这里的分析比较简单。实际上，
+ * 我们只检测顶层简单的 "var IS NULL" 测试。）
  *
- * As with find_nonnullable_vars, we return the varattnos of the identified
- * Vars in a multibitmapset.
+ * 与 find_nonnullable_vars 一样，我们将所识别 Var 的 varattno 放在多重
+ * 位图集合中返回。
  */
 List *
 find_forced_null_vars(Node *node)
@@ -2036,7 +1943,7 @@ find_forced_null_vars(Node *node)
 
 	if (node == NULL)
 		return NIL;
-	/* Check single-clause cases using subroutine */
+	/* 使用子例程检查单子句情况 */
 	var = find_forced_null_var(node);
 	if (var)
 	{
@@ -2044,12 +1951,12 @@ find_forced_null_vars(Node *node)
 								 var->varno,
 								 var->varattno - FirstLowInvalidHeapAttributeNumber);
 	}
-	/* Otherwise, handle AND-conditions */
+	/* 否则处理 AND 条件 */
 	else if (IsA(node, List))
 	{
 		/*
-		 * At top level, we are examining an implicit-AND list: if any of the
-		 * arms produces FALSE-or-NULL then the result is FALSE-or-NULL.
+		 * 在顶层，我们检查的是隐式 AND 列表：如果其中任一分支产生 FALSE 或 NULL，
+		 * 结果就是 FALSE 或 NULL。
 		 */
 		foreach(l, (List *) node)
 		{
@@ -2062,13 +1969,12 @@ find_forced_null_vars(Node *node)
 		BoolExpr   *expr = (BoolExpr *) node;
 
 		/*
-		 * We don't bother considering the OR case, because it's fairly
-		 * unlikely anyone would write "v1 IS NULL OR v1 IS NULL". Likewise,
-		 * the NOT case isn't worth expending code on.
+		 * 我们不费力考虑 OR 情况，因为不太可能有人会写 "v1 IS NULL OR v1 IS NULL"。
+		 * 同样，NOT 情况也不值得专门写代码。
 		 */
 		if (expr->boolop == AND_EXPR)
 		{
-			/* At top level we can just recurse (to the List case) */
+			/* 在顶层可以直接递归（进入 List 分支） */
 			result = find_forced_null_vars((Node *) expr->args);
 		}
 	}
@@ -2077,17 +1983,15 @@ find_forced_null_vars(Node *node)
 
 /*
  * find_forced_null_var
- *		Return the Var forced null by the given clause, or NULL if it's
- *		not an IS NULL-type clause.  For success, the clause must enforce
- *		*only* nullness of the particular Var, not any other conditions.
+ * 		返回被给定子句强制为 NULL 的 Var，如果它不是 IS NULL 类型的子句
+ * 		则返回 NULL。要成功，该子句必须*只*强制该特定 Var 为空，而不能
+ * 		包含任何其他条件。
  *
- * This is just the single-clause case of find_forced_null_vars(), without
- * any allowance for AND conditions.  It's used by prepjointree.c on
- * individual qual clauses.  The reason for not just applying
- * find_forced_null_vars() is that if an AND of an IS NULL clause with
- * something else were to somehow survive AND/OR flattening, prepjointree.c
- * might get fooled into discarding the whole clause when only the IS NULL
- * part of it had been proved redundant.
+ * 这只是 find_forced_null_vars() 的单子句情况，不允许存在 AND 条件。它由
+ * prepjointree.c 用于单个过滤子句。不直接应用 find_forced_null_vars() 的
+ * 原因在于：如果某个 IS NULL 子句与其他条件的 AND 不知为何逃过了 AND/OR
+ * 展平，prepjointree.c 可能会被误导，在只有 IS NULL 部分被证明冗余时把整个
+ * 子句丢弃。
  */
 Var *
 find_forced_null_var(Node *node)
@@ -2096,7 +2000,7 @@ find_forced_null_var(Node *node)
 		return NULL;
 	if (IsA(node, NullTest))
 	{
-		/* check for var IS NULL */
+		/* 检查 var IS NULL */
 		NullTest   *expr = (NullTest *) node;
 
 		if (expr->nulltesttype == IS_NULL && !expr->argisrow)
@@ -2110,7 +2014,7 @@ find_forced_null_var(Node *node)
 	}
 	else if (IsA(node, BooleanTest))
 	{
-		/* var IS UNKNOWN is equivalent to var IS NULL */
+		/* var IS UNKNOWN 等价于 var IS NULL */
 		BooleanTest *expr = (BooleanTest *) node;
 
 		if (expr->booltesttype == IS_UNKNOWN)
@@ -2127,21 +2031,19 @@ find_forced_null_var(Node *node)
 
 /*
  * query_outputs_are_not_nullable
- *		Returns TRUE if the output values of the Query are certainly not NULL.
- *		All output columns must return non-NULL to answer TRUE.
+ * 		如果 Query 的输出值肯定不为 NULL，则返回 TRUE。所有输出列都必须
+ * 		返回非 NULL 才能回答 TRUE。
  *
- * The reason this takes a Query, and not just an individual tlist expression,
- * is so that we can make use of the query's WHERE/ON clauses to prove it does
- * not return nulls.
+ * 此函数接收 Query 而非单个目标列表表达式的原因在于，我们可以利用该查询的
+ * WHERE/ON 子句来证明它不会返回 NULL。
  *
- * In current usage, the passed sub-Query hasn't yet been through any planner
- * processing.  This means that applying find_nonnullable_vars() to its WHERE
- * clauses isn't really ideal: for lack of const-simplification, we might be
- * unable to prove not-nullness in some cases where we could have proved it
- * afterwards.  However, we should not get any false positive results.
+ * 在当前用法中，传入的子查询尚未经过任何规划器处理。这意味着对其 WHERE
+ * 子句应用 find_nonnullable_vars() 并不算理想：由于缺少常量简化，在之后本
+ * 可以证明非空的某些情况下，此时可能无法证明。不过，我们不应该产生任何
+ * 误报结果。
  *
- * Like the other forms of nullability analysis above, we can err on the
- * side of conservatism: if we're not sure, it's okay to return FALSE.
+ * 与上面其他形式的可空性分析一样，我们可以偏于保守：如果不确定，返回 FALSE
+ * 是可以接受的。
  */
 bool
 query_outputs_are_not_nullable(Query *query)
@@ -2152,45 +2054,41 @@ query_outputs_are_not_nullable(Query *query)
 	bool		computed_nonnullable_vars = false;
 
 	/*
-	 * If the query contains set operations, punt.  The set ops themselves
-	 * couldn't introduce nulls that weren't in their inputs, but the tlist
-	 * present in the top-level query is just dummy and won't give us useful
-	 * info.  We could get an answer by recursing to examine each leaf query,
-	 * but for the moment it doesn't seem worth the extra complication.
+	 * 如果查询包含集合操作，则放弃。集合操作本身不会引入其输入中不存在的 NULL，
+	 * 但顶层查询中的目标列表只是哑列表，不会提供有用信息。我们可以通过递归检查
+	 * 每个叶子查询得到答案，但目前似乎不值得增加这份复杂度。
 	 */
 	if (query->setOperations)
 		return false;
 
 	/*
-	 * If the query contains grouping sets, punt.  Grouping sets can introduce
-	 * NULL values, and we currently lack the PlannerInfo needed to flatten
-	 * grouping Vars in the query's outputs.
+	 * 如果查询包含分组集，则放弃。分组集可能引入 NULL 值，而且我们目前缺少
+	 * 展平查询输出中分组 Var 所需的 PlannerInfo。
 	 */
 	if (query->groupingSets)
 		return false;
 
 	/*
-	 * We need a PlannerInfo to pass to expr_is_nonnullable.  Fortunately, we
-	 * can cons up an entirely dummy one, because only the "parse" link in the
-	 * struct is used by expr_is_nonnullable.
+	 * 我们需要一个 PlannerInfo 传给 expr_is_nonnullable。幸运的是，我们可以
+	 * 构造一个完全是哑结构体的对象，因为 expr_is_nonnullable 只使用该结构体中
+	 * 的 "parse" 链接。
 	 */
 	MemSet(&subroot, 0, sizeof(subroot));
 	subroot.parse = query;
 
 	/*
-	 * Examine each targetlist entry to prove that it can't produce NULL.
+	 * 检查每个目标列表项，以证明它不可能产生 NULL。
 	 */
 	foreach_node(TargetEntry, tle, query->targetList)
 	{
 		Expr	   *expr = tle->expr;
 
-		/* Resjunk columns can be ignored: they don't produce output values */
+		/* 可以忽略 resjunk 列：它们不产生输出值 */
 		if (tle->resjunk)
 			continue;
 
 		/*
-		 * Look through binary relabelings, since we know those don't
-		 * introduce nulls.
+		 * 穿透二进制重标记（RelabelType），因为我们知道它们不会引入 NULL。
 		 */
 		while (expr && IsA(expr, RelabelType))
 			expr = ((RelabelType *) expr)->arg;
@@ -2199,53 +2097,45 @@ query_outputs_are_not_nullable(Query *query)
 			return false;
 
 		/*
-		 * Since the subquery hasn't yet been through expression
-		 * preprocessing, we must explicitly flatten grouping Vars and join
-		 * alias Vars in the given expression.  Note that flatten_group_exprs
-		 * must be applied before flatten_join_alias_vars, as grouping Vars
-		 * can wrap join alias Vars.
+		 * 由于该子查询尚未经过表达式预处理，我们必须显式展平给定表达式中的分组 Var
+		 * 和连接别名 Var。注意 flatten_group_exprs 必须在 flatten_join_alias_vars
+		 * 之前应用，因为分组 Var 可能包裹连接别名 Var。
 		 *
-		 * We must also apply flatten_join_alias_vars to the quals extracted
-		 * by find_subquery_safe_quals.  We do not need to apply
-		 * flatten_group_exprs to these quals, though, because grouping Vars
-		 * cannot appear in jointree quals.
+		 * 我们还必须对 find_subquery_safe_quals 提取出的过滤条件应用
+		 * flatten_join_alias_vars。不过无需对这些过滤条件应用 flatten_group_exprs，
+		 * 因为分组 Var 不可能出现在连接树的过滤条件中。
 		 */
 
 		/*
-		 * We have verified that the query does not contain grouping sets,
-		 * meaning the grouping Vars will not have varnullingrels that need
-		 * preserving, so it's safe to use NULL as the root here.
+		 * 我们已经验证过查询不包含分组集，这意味着分组 Var 不会有需要保留的
+		 * varnullingrels，因此在这里将 root 传为 NULL 是安全的。
 		 */
 		if (query->hasGroupRTE)
 			expr = (Expr *) flatten_group_exprs(NULL, query, (Node *) expr);
 
 		/*
-		 * We won't be dealing with arbitrary expressions, so it's safe to use
-		 * NULL as the root, so long as adjust_standard_join_alias_expression
-		 * can handle everything the parser would make as a join alias
-		 * expression.
+		 * 我们不会处理任意表达式，因此只要 adjust_standard_join_alias_expression
+		 * 能处理解析器可能构建为连接别名表达式的一切内容，在这里将 root 传为 NULL
+		 * 就是安全的。
 		 */
 		expr = (Expr *) flatten_join_alias_vars(NULL, query, (Node *) expr);
 
 		/*
-		 * Check to see if the expr cannot be NULL.  Since we're on a raw
-		 * parse tree, we need to look up the not-null constraints from the
-		 * system catalogs.
+		 * 检查表达式是否不可能为 NULL。由于我们面对的是原始语法解析树，需要从
+		 * 系统目录中查找非空约束。
 		 */
 		if (expr_is_nonnullable(&subroot, expr, NOTNULL_SOURCE_CATALOG))
 			continue;
 
-		/* Note we can only prove things about this query's own Vars */
+		/* 注意我们只能证明关于此查询自身 Var 的性质 */
 		if (IsA(expr, Var) && ((Var *) expr)->varlevelsup == 0)
 		{
 			Var		   *var = (Var *) expr;
 
 			/*
-			 * For a plain Var, even if that didn't work, we can conclude that
-			 * the Var is not nullable if find_nonnullable_vars can find a
-			 * "var IS NOT NULL" or similarly strict condition among the quals
-			 * on non-outerjoined-rels.  Compute the list of Vars having such
-			 * quals if we didn't already.
+			 * 对于普通 Var，即使上述方法不起作用，只要 find_nonnullable_vars 能在非外
+			 * 连接关系的过滤条件中找到 "var IS NOT NULL" 或类似严格的条件，我们也能
+			 * 得出该 Var 不可空的结论。如果尚未计算，则计算具有此类过滤条件的 Var 列表。
 			 */
 			if (!computed_nonnullable_vars)
 			{
@@ -2259,11 +2149,11 @@ query_outputs_are_not_nullable(Query *query)
 			if (!mbms_is_member(var->varno,
 								var->varattno - FirstLowInvalidHeapAttributeNumber,
 								nonnullable_vars))
-				return false;	/* we failed to prove the Var non-null */
+				return false;	/* 我们未能证明该 Var 非空 */
 		}
 		else
 		{
-			/* Punt otherwise */
+			/* 否则放弃 */
 			return false;
 		}
 	}
@@ -2273,14 +2163,13 @@ query_outputs_are_not_nullable(Query *query)
 
 /*
  * find_subquery_safe_quals
- *		Traverse jointree to locate quals on non-outerjoined-rels.
+ * 		遍历连接树，定位非外连接关系上的过滤条件。
  *
- * We locate all WHERE and JOIN/ON quals that constrain the rels that are not
- * below the nullable side of any outer join, and add them to the *safe_quals
- * list (forming a list with implicit-AND semantics).  These quals can be used
- * to prove non-nullability of the subquery's outputs.
+ * 我们定位所有约束了不位于任何外连接可空侧下方之关系的 WHERE 和 JOIN/ON
+ * 过滤条件，并将它们添加到 *safe_quals 列表（形成一个具有隐式 AND 语义的
+ * 列表）。这些过滤条件可用于证明子查询输出的非空性。
  *
- * Top-level caller must initialize *safe_quals to NIL.
+ * 顶层调用方必须将 *safe_quals 初始化为 NIL。
  */
 static void
 find_subquery_safe_quals(Node *jtnode, List **safe_quals)
@@ -2289,17 +2178,17 @@ find_subquery_safe_quals(Node *jtnode, List **safe_quals)
 		return;
 	if (IsA(jtnode, RangeTblRef))
 	{
-		/* Leaf node: nothing to do */
+		/* 叶子节点：无需操作 */
 		return;
 	}
 	else if (IsA(jtnode, FromExpr))
 	{
 		FromExpr   *f = (FromExpr *) jtnode;
 
-		/* All elements of the FROM list are allowable */
+		/* FROM 列表中的所有元素都是允许的 */
 		foreach_ptr(Node, child_node, f->fromlist)
 			find_subquery_safe_quals(child_node, safe_quals);
-		/* ... and its WHERE quals are too */
+		/* ... 它的 WHERE 过滤条件也是 */
 		if (f->quals)
 			*safe_quals = lappend(*safe_quals, f->quals);
 	}
@@ -2310,10 +2199,10 @@ find_subquery_safe_quals(Node *jtnode, List **safe_quals)
 		switch (j->jointype)
 		{
 			case JOIN_INNER:
-				/* visit both children */
+				/* 访问两个子节点 */
 				find_subquery_safe_quals(j->larg, safe_quals);
 				find_subquery_safe_quals(j->rarg, safe_quals);
-				/* and grab the ON quals too */
+				/* 同时获取 ON 过滤条件 */
 				if (j->quals)
 					*safe_quals = lappend(*safe_quals, j->quals);
 				break;
@@ -2323,21 +2212,20 @@ find_subquery_safe_quals(Node *jtnode, List **safe_quals)
 			case JOIN_ANTI:
 
 				/*
-				 * Only the left input is possibly non-nullable; furthermore,
-				 * the quals of this join don't constrain the left input.
-				 * Note: we probably can't see SEMI or ANTI joins at this
-				 * point, but if we do, we can treat them like LEFT joins.
+				 * 只有左输入可能是不可空的；此外，此连接的过滤条件不会约束左输入。
+				 * 注意：此时我们大概不会看到 SEMI 或 ANTI 连接，但如果看到了，可以像
+				 * LEFT 连接一样处理它们。
 				 */
 				find_subquery_safe_quals(j->larg, safe_quals);
 				break;
 
 			case JOIN_RIGHT:
-				/* Reverse of the above case */
+				/* 上述情况的反向情形 */
 				find_subquery_safe_quals(j->rarg, safe_quals);
 				break;
 
 			case JOIN_FULL:
-				/* Neither side is non-nullable, so stop descending */
+				/* 两侧都不是不可空的，因此停止向下遍历 */
 				break;
 
 			default:
@@ -2352,31 +2240,31 @@ find_subquery_safe_quals(Node *jtnode, List **safe_quals)
 }
 
 /*
- * Can we treat a ScalarArrayOpExpr as strict?
+ * 能否将 ScalarArrayOpExpr 视为严格的？
  *
- * If "falseOK" is true, then a "false" result can be considered strict,
- * else we need to guarantee an actual NULL result for NULL input.
+ * 如果 "falseOK" 为 true，则 "false" 结果可视为严格的；否则我们必须保证
+ * 对于 NULL 输入确实返回 NULL 结果。
  *
- * "foo op ALL array" is strict if the op is strict *and* we can prove
- * that the array input isn't an empty array.  We can check that
- * for the cases of an array constant and an ARRAY[] construct.
+ * 如果操作符是严格的 *且* 我们能证明数组输入不是空数组，那么
+ * "foo op ALL array" 就是严格的。对于数组常量和 ARRAY[] 构造的情况，
+ * 我们可以检查这一点。
  *
- * "foo op ANY array" is strict in the falseOK sense if the op is strict.
- * If not falseOK, the test is the same as for "foo op ALL array".
+ * 如果操作符是严格的，"foo op ANY array" 在 falseOK 意义下就是严格的。
+ * 如果 falseOK 不为 true，测试条件与 "foo op ALL array" 相同。
  */
 static bool
 is_strict_saop(ScalarArrayOpExpr *expr, bool falseOK)
 {
 	Node	   *rightop;
 
-	/* The contained operator must be strict. */
+	/* 所包含的操作符必须是严格的。 */
 	set_sa_opfuncid(expr);
 	if (!func_strict(expr->opfuncid))
 		return false;
-	/* If ANY and falseOK, that's all we need to check. */
+	/* 如果是 ANY 且 falseOK，只需要检查这么多。 */
 	if (expr->useOr && falseOK)
 		return true;
-	/* Else, we have to see if the array is provably non-empty. */
+	/* 否则，我们必须检查数组是否可证明非空。 */
 	Assert(list_length(expr->args) == 2);
 	rightop = (Node *) lsecond(expr->args);
 	if (rightop && IsA(rightop, Const))
@@ -2405,35 +2293,29 @@ is_strict_saop(ScalarArrayOpExpr *expr, bool falseOK)
 
 
 /*****************************************************************************
- *		Check for "pseudo-constant" clauses
+ * 		检查 "伪常量" 子句
  *****************************************************************************/
 
 /*
  * is_pseudo_constant_clause
- *	  Detect whether an expression is "pseudo constant", ie, it contains no
- *	  variables of the current query level and no uses of volatile functions.
- *	  Such an expr is not necessarily a true constant: it can still contain
- *	  Params and outer-level Vars, not to mention functions whose results
- *	  may vary from one statement to the next.  However, the expr's value
- *	  will be constant over any one scan of the current query, so it can be
- *	  used as, eg, an indexscan key.  (Actually, the condition for indexscan
- *	  keys is weaker than this; see is_pseudo_constant_for_index().)
+ * 	  检测表达式是否为 "伪常量"，即它不包含当前查询层级的变量，也不使用
+ * 	  易变函数。此类表达式不一定是真正的常量：它仍可能包含 Param 和外层
+ * 	  Var，更不用说结果可能在不同语句之间变化的函数。然而，在当前查询的
+ * 	  任意单次扫描期间该表达式的值将保持恒定，因此它可以用作例如索引扫描
+ * 	  键。（实际上，索引扫描键的条件比这更宽松；见
+ * 	  is_pseudo_constant_for_index()。）
  *
- * CAUTION: this function omits to test for one very important class of
- * not-constant expressions, namely aggregates (Aggrefs).  In current usage
- * this is only applied to WHERE clauses and so a check for Aggrefs would be
- * a waste of cycles; but be sure to also check contain_agg_clause() if you
- * want to know about pseudo-constness in other contexts.  The same goes
- * for window functions (WindowFuncs).
+ * 注意：此函数漏检了一类非常重要的非常量表达式，即聚合函数（Aggref）。
+ * 在当前用法中它只应用于 WHERE 子句，因此检查 Aggref 会浪费周期；但如果你
+ * 想在其他上下文中判定伪常量性，请务必同时检查 contain_agg_clause()。
+ * 窗口函数（WindowFunc）同理。
  */
 bool
 is_pseudo_constant_clause(Node *clause)
 {
 	/*
-	 * We could implement this check in one recursive scan.  But since the
-	 * check for volatile functions is both moderately expensive and unlikely
-	 * to fail, it seems better to look for Vars first and only check for
-	 * volatile functions if we find no Vars.
+	 * 我们本来可以在一次递归扫描中实现此检查。但由于检查易变函数的开销中等
+	 * 且不太可能失败，似乎先查找 Var、仅在未找到 Var 时才检查易变函数会更好。
 	 */
 	if (!contain_var_clause(clause) &&
 		!contain_volatile_functions(clause))
@@ -2443,8 +2325,8 @@ is_pseudo_constant_clause(Node *clause)
 
 /*
  * is_pseudo_constant_clause_relids
- *	  Same as above, except caller already has available the var membership
- *	  of the expression; this lets us avoid the contain_var_clause() scan.
+ * 	  与上面相同，区别在于调用方已经拥有该表达式的变量成员关系；这使我们
+ * 	  可以避免 contain_var_clause() 扫描。
  */
 bool
 is_pseudo_constant_clause_relids(Node *clause, Relids relids)
@@ -2457,16 +2339,16 @@ is_pseudo_constant_clause_relids(Node *clause, Relids relids)
 
 
 /*****************************************************************************
- *																			 *
- *		General clause-manipulating routines								 *
- *																			 *
+ * 																			 *
+ * 		通用子句操作例程													 *
+ * 																			 *
  *****************************************************************************/
 
 /*
  * NumRelids
- *		(formerly clause_relids)
+ * 		（原名 clause_relids）
  *
- * Returns the number of different base relations referenced in 'clause'.
+ * 返回 "clause" 中引用的不同基本关系的数量。
  */
 int
 NumRelids(PlannerInfo *root, Node *clause)
@@ -2481,9 +2363,9 @@ NumRelids(PlannerInfo *root, Node *clause)
 }
 
 /*
- * CommuteOpExpr: commute a binary operator clause
+ * CommuteOpExpr: 交换二元操作符子句的操作数
  *
- * XXX the clause is destructively modified!
+ * XXX 该子句会被破坏性修改！
  */
 void
 CommuteOpExpr(OpExpr *clause)
@@ -2491,7 +2373,7 @@ CommuteOpExpr(OpExpr *clause)
 	Oid			opoid;
 	Node	   *temp;
 
-	/* Sanity checks: caller is at fault if these fail */
+	/* 健全性检查：如果这些失败，则是调用方的错 */
 	if (!is_opclause(clause) ||
 		list_length(clause->args) != 2)
 		elog(ERROR, "cannot commute non-binary-operator clause");
@@ -2503,11 +2385,11 @@ CommuteOpExpr(OpExpr *clause)
 			 clause->opno);
 
 	/*
-	 * modify the clause in-place!
+	 * 原地修改该子句！
 	 */
 	clause->opno = opoid;
 	clause->opfuncid = InvalidOid;
-	/* opresulttype, opretset, opcollid, inputcollid need not change */
+	/* opresulttype、opretset、opcollid、inputcollid 无需改动 */
 
 	temp = linitial(clause->args);
 	linitial(clause->args) = lsecond(clause->args);
@@ -2515,14 +2397,12 @@ CommuteOpExpr(OpExpr *clause)
 }
 
 /*
- * Helper for eval_const_expressions: check that datatype of an attribute
- * is still what it was when the expression was parsed.  This is needed to
- * guard against improper simplification after ALTER COLUMN TYPE.  (XXX we
- * may well need to make similar checks elsewhere?)
+ * eval_const_expressions 的辅助函数：检查属性的数据类型是否仍与解析表达式
+ * 时一致。这用于防止在 ALTER COLUMN TYPE 之后进行不恰当的简化。（XXX 我们
+ * 可能也需要在其他地方做类似检查？）
  *
- * rowtypeid may come from a whole-row Var, and therefore it can be a domain
- * over composite, but for this purpose we only care about checking the type
- * of a contained field.
+ * rowtypeid 可能来自整行 Var，因此它可以是复合类型上的域，但出于此目的我们
+ * 只关心检查所包含字段的类型。
  */
 static bool
 rowtype_field_matches(Oid rowtypeid, int fieldnum,
@@ -2532,7 +2412,7 @@ rowtype_field_matches(Oid rowtypeid, int fieldnum,
 	TupleDesc	tupdesc;
 	Form_pg_attribute attr;
 
-	/* No issue for RECORD, since there is no way to ALTER such a type */
+	/* RECORD 没有这个问题，因为无法对这种类型执行 ALTER */
 	if (rowtypeid == RECORDOID)
 		return true;
 	tupdesc = lookup_rowtype_tupdesc_domain(rowtypeid, -1, false);
@@ -2558,40 +2438,32 @@ rowtype_field_matches(Oid rowtypeid, int fieldnum,
 /*--------------------
  * eval_const_expressions
  *
- * Reduce any recognizably constant subexpressions of the given
- * expression tree, for example "2 + 2" => "4".  More interestingly,
- * we can reduce certain boolean expressions even when they contain
- * non-constant subexpressions: "x OR true" => "true" no matter what
- * the subexpression x is.  (XXX We assume that no such subexpression
- * will have important side-effects, which is not necessarily a good
- * assumption in the presence of user-defined functions; do we need a
- * pg_proc flag that prevents discarding the execution of a function?)
+ * 归约给定表达式树中所有可识别的常量子表达式，例如 "2 + 2" => "4"。更有意思
+ * 的是，即使某些布尔表达式包含非常量子表达式，我们也可以将其归约：无论子
+ * 表达式 x 是什么，"x OR true" => "true"。（XXX 我们假定此类子表达式不会
+ * 产生重要副作用，但在存在用户定义函数时这未必是个好假设；是否需要一个
+ * pg_proc 标志来防止丢弃某个函数的执行？）
  *
- * We do understand that certain functions may deliver non-constant
- * results even with constant inputs, "nextval()" being the classic
- * example.  Functions that are not marked "immutable" in pg_proc
- * will not be pre-evaluated here, although we will reduce their
- * arguments as far as possible.
+ * 我们确实理解某些函数即使在常量输入下也可能返回非常量结果，"nextval()"
+ * 就是经典例子。在 pg_proc 中未标记为 "immutable" 的函数不会在这里被预先
+ * 求值，不过我们会尽可能归约它们的参数。
  *
- * Whenever a function is eliminated from the expression by means of
- * constant-expression evaluation or inlining, we add the function to
- * root->glob->invalItems.  This ensures the plan is known to depend on
- * such functions, even though they aren't referenced anymore.
+ * 每当某个函数通过常量表达式求值或内联而从表达式中消除时，我们都会将该
+ * 函数添加到 root->glob->invalItems 中。这确保即使不再引用这些函数，也已知
+ * 计划依赖于它们。
  *
- * We assume that the tree has already been type-checked and contains
- * only operators and functions that are reasonable to try to execute.
+ * 我们假定该树已经过类型检查，并且只包含合理可尝试执行的操作符和函数。
  *
- * NOTE: "root" can be passed as NULL if the caller never wants to do any
- * Param substitutions nor receive info about inlined functions nor reduce
- * NullTest for Vars to constant true or constant false.
+ * 注意：如果调用方既不希望执行任何 Param 替换，也不需要接收内联函数的相关
+ * 信息，也不需要将针对 Var 的 NullTest 归约为常量 true 或常量 false，则可以
+ * 将 "root" 传为 NULL。
  *
- * NOTE: the planner assumes that this will always flatten nested AND and
- * OR clauses into N-argument form.  See comments in prepqual.c.
+ * 注意：规划器假定此函数总是会将嵌套的 AND 和 OR 子句展平为 N 参数形式。
+ * 参见 prepqual.c 中的注释。
  *
- * NOTE: another critical effect is that any function calls that require
- * default arguments will be expanded, and named-argument calls will be
- * converted to positional notation.  The executor won't handle either.
- *--------------------
+ * 注意：另一个关键效果是，所有需要默认参数的函数调用都会被展开，而且命名
+ * 参数调用会被转换为位置表示法。执行器不处理这两者。
+ * --------------------
  */
 Node *
 eval_const_expressions(PlannerInfo *root, Node *node)
@@ -2599,13 +2471,13 @@ eval_const_expressions(PlannerInfo *root, Node *node)
 	eval_const_expressions_context context;
 
 	if (root)
-		context.boundParams = root->glob->boundParams;	/* bound Params */
+		context.boundParams = root->glob->boundParams;	/* 绑定的 Param */
 	else
 		context.boundParams = NULL;
-	context.root = root;		/* for inlined-function dependencies */
-	context.active_fns = NIL;	/* nothing being recursively simplified */
-	context.case_val = NULL;	/* no CASE being examined */
-	context.estimate = false;	/* safe transformations only */
+	context.root = root;		/* 用于内联函数依赖 */
+	context.active_fns = NIL;	/* 没有正在递归简化的内容 */
+	context.case_val = NULL;	/* 没有正在检查的 CASE */
+	context.estimate = false;	/* 仅执行安全变换 */
 	return eval_const_expressions_mutator(node, &context);
 }
 
@@ -2613,18 +2485,14 @@ eval_const_expressions(PlannerInfo *root, Node *node)
 /*--------------------
  * convert_saop_to_hashed_saop
  *
- * Recursively search 'node' for ScalarArrayOpExprs and fill in the hash
- * function for any ScalarArrayOpExpr that looks like it would be useful to
- * evaluate using a hash table rather than a linear search.
+ * 递归搜索 "node" 中的 ScalarArrayOpExpr，并为任何看起来适合用哈希表而非
+ * 线性搜索来求值的 ScalarArrayOpExpr 填充哈希函数。
  *
- * We'll use a hash table if all of the following conditions are met:
- * 1. The 2nd argument of the array contain only Consts.
- * 2. useOr is true or there is a valid negator operator for the
- *	  ScalarArrayOpExpr's opno.
- * 3. There's valid hash function for both left and righthand operands and
- *	  these hash functions are the same.
- * 4. If the array contains enough elements for us to consider it to be
- *	  worthwhile using a hash table rather than a linear search.
+ * 当且仅当满足以下所有条件时，我们才使用哈希表：
+ * 1. 数组的第二个参数仅包含 Const。
+ * 2. useOr 为 true，或者该 ScalarArrayOpExpr 的 opno 存在有效的取反操作符。
+ * 3. 左右操作数都存在有效的哈希函数，且这两个哈希函数相同。
+ * 4. 数组包含的元素足够多，使得我们认为使用哈希表优于线性搜索。
  */
 void
 convert_saop_to_hashed_saop(Node *node)
@@ -2660,15 +2528,13 @@ convert_saop_to_hashed_saop_walker(Node *node, void *context)
 					int			nitems;
 
 					/*
-					 * Only fill in the hash functions if the array looks
-					 * large enough for it to be worth hashing instead of
-					 * doing a linear search.
+					 * 仅当数组看起来足够大、值得使用哈希而非线性搜索时，才填充哈希函数。
 					 */
 					nitems = ArrayGetNItems(ARR_NDIM(arr), ARR_DIMS(arr));
 
 					if (nitems >= MIN_ARRAY_SIZE_FOR_HASHED_SAOP)
 					{
-						/* Looks good. Fill in the hash functions */
+						/* 看起来不错。填充哈希函数 */
 						saop->hashfuncid = lefthashfunc;
 					}
 					return false;
@@ -2679,9 +2545,8 @@ convert_saop_to_hashed_saop_walker(Node *node, void *context)
 				Oid			negator = get_negator(saop->opno);
 
 				/*
-				 * Check if this is a NOT IN using an operator whose negator
-				 * is hashable.  If so we can still build a hash table and
-				 * just ensure the lookup items are not in the hash table.
+				 * 检查这是否是使用其取反操作符可哈希的操作符的 NOT IN。如果是，我们仍然
+				 * 可以构建哈希表，只需确保查找项不在哈希表中即可。
 				 */
 				if (OidIsValid(negator) &&
 					get_op_hash_functions_ext(negator, exprType(leftarg),
@@ -2693,20 +2558,17 @@ convert_saop_to_hashed_saop_walker(Node *node, void *context)
 					int			nitems;
 
 					/*
-					 * Only fill in the hash functions if the array looks
-					 * large enough for it to be worth hashing instead of
-					 * doing a linear search.
+					 * 仅当数组看起来足够大、值得使用哈希而非线性搜索时，才填充哈希函数。
 					 */
 					nitems = ArrayGetNItems(ARR_NDIM(arr), ARR_DIMS(arr));
 
 					if (nitems >= MIN_ARRAY_SIZE_FOR_HASHED_SAOP)
 					{
-						/* Looks good. Fill in the hash functions */
+						/* 看起来不错。填充哈希函数 */
 						saop->hashfuncid = lefthashfunc;
 
 						/*
-						 * Also set the negfuncid.  The executor will need
-						 * that to perform hashtable lookups.
+						 * 同时设置 negfuncid。执行器将需要它来执行哈希表查找。
 						 */
 						saop->negfuncid = get_opcode(negator);
 					}
@@ -2723,56 +2585,51 @@ convert_saop_to_hashed_saop_walker(Node *node, void *context)
 /*--------------------
  * estimate_expression_value
  *
- * This function attempts to estimate the value of an expression for
- * planning purposes.  It is in essence a more aggressive version of
- * eval_const_expressions(): we will perform constant reductions that are
- * not necessarily 100% safe, but are reasonable for estimation purposes.
+ * 此函数尝试为规划目的估算表达式的值。它本质上是 eval_const_expressions()
+ * 的更激进版本：我们会执行未必 100% 安全、但对于估算而言合理的常量归约。
  *
- * Currently the extra steps that are taken in this mode are:
- * 1. Substitute values for Params, where a bound Param value has been made
- *	  available by the caller of planner(), even if the Param isn't marked
- *	  constant.  This effectively means that we plan using the first supplied
- *	  value of the Param.
- * 2. Fold stable, as well as immutable, functions to constants.
- * 3. Reduce PlaceHolderVar nodes to their contained expressions.
- *--------------------
+ * 当前在此模式下采取的额外步骤包括：
+ * 1. 对于 planner() 的调用方已提供绑定值的 Param，即使该 Param 未标记为
+ * 	  常量，也替换为其值。这实际上意味着我们使用首次提供的 Param 值进行
+ * 	  规划。
+ * 2. 将 stable 以及 immutable 函数折叠为常量。
+ * 3. 将 PlaceHolderVar 节点归约为其包含的表达式。
+ * --------------------
  */
 Node *
 estimate_expression_value(PlannerInfo *root, Node *node)
 {
 	eval_const_expressions_context context;
 
-	context.boundParams = root->glob->boundParams;	/* bound Params */
-	/* we do not need to mark the plan as depending on inlined functions */
+	context.boundParams = root->glob->boundParams;	/* 绑定的 Param */
+	/* 无需将计划标记为依赖于内联函数 */
 	context.root = NULL;
-	context.active_fns = NIL;	/* nothing being recursively simplified */
-	context.case_val = NULL;	/* no CASE being examined */
-	context.estimate = true;	/* unsafe transformations OK */
+	context.active_fns = NIL;	/* 没有正在递归简化的内容 */
+	context.case_val = NULL;	/* 没有正在检查的 CASE */
+	context.estimate = true;	/* 允许不安全的变换 */
 	return eval_const_expressions_mutator(node, &context);
 }
 
 /*
- * The generic case in eval_const_expressions_mutator is to recurse using
- * expression_tree_mutator, which will copy the given node unchanged but
- * const-simplify its arguments (if any) as far as possible.  If the node
- * itself does immutable processing, and each of its arguments were reduced
- * to a Const, we can then reduce it to a Const using evaluate_expr.  (Some
- * node types need more complicated logic; for example, a CASE expression
- * might be reducible to a constant even if not all its subtrees are.)
+ * eval_const_expressions_mutator 中的通用情况是使用 expression_tree_mutator
+ * 递归，它会原样拷贝给定节点，但尽可能对其参数（如果有）做常量简化。如果节点
+ * 本身执行不可变处理，且其每个参数都归约为了 Const，我们就可以使用
+ * evaluate_expr 将其归约为 Const。（某些节点类型需要更复杂的逻辑；例如，
+ * 即使并非所有子树都是常量，CASE 表达式也可能归约为常量。）
  */
 #define ece_generic_processing(node) \
 	expression_tree_mutator((Node *) (node), eval_const_expressions_mutator, \
 							context)
 
 /*
- * Check whether all arguments of the given node were reduced to Consts.
- * By going directly to expression_tree_walker, contain_non_const_walker
- * is not applied to the node itself, only to its children.
+ * 检查给定节点的所有参数是否都已归约为 Const。通过直接进入
+ * expression_tree_walker，contain_non_const_walker 不会应用于节点本身，而只
+ * 应用于其子节点。
  */
 #define ece_all_arguments_const(node) \
 	(!expression_tree_walker((Node *) (node), contain_non_const_walker, NULL))
 
-/* Generic macro for applying evaluate_expr */
+/* 用于应用 evaluate_expr 的通用宏 */
 #define ece_evaluate_expr(node) \
 	((Node *) evaluate_expr((Expr *) (node), \
 							exprType((Node *) (node)), \
@@ -2780,14 +2637,14 @@ estimate_expression_value(PlannerInfo *root, Node *node)
 							exprCollation((Node *) (node))))
 
 /*
- * Recursive guts of eval_const_expressions/estimate_expression_value
+ * eval_const_expressions/estimate_expression_value 的递归核心实现
  */
 static Node *
 eval_const_expressions_mutator(Node *node,
 							   eval_const_expressions_context *context)
 {
 
-	/* since this function recurses, it could be driven to stack overflow */
+	/* 由于此函数会递归，可能会被驱动至栈溢出 */
 	check_stack_depth();
 
 	if (node == NULL)
@@ -2799,7 +2656,7 @@ eval_const_expressions_mutator(Node *node,
 				Param	   *param = (Param *) node;
 				ParamListInfo paramLI = context->boundParams;
 
-				/* Look to see if we've been given a value for this Param */
+				/* 检查是否已为我们提供了该 Param 的值 */
 				if (param->paramkind == PARAM_EXTERN &&
 					paramLI != NULL &&
 					param->paramid > 0 &&
@@ -2809,9 +2666,8 @@ eval_const_expressions_mutator(Node *node,
 					ParamExternData prmdata;
 
 					/*
-					 * Give hook a chance in case parameter is dynamic.  Tell
-					 * it that this fetch is speculative, so it should avoid
-					 * erroring out if parameter is unavailable.
+					 * 以防参数是动态的，给钩子一个机会。告诉它本次获取是投机性的，因此如果参数
+					 * 不可用应避免报错。
 					 */
 					if (paramLI->paramFetch != NULL)
 						prm = paramLI->paramFetch(paramLI, param->paramid,
@@ -2820,23 +2676,19 @@ eval_const_expressions_mutator(Node *node,
 						prm = &paramLI->params[param->paramid - 1];
 
 					/*
-					 * We don't just check OidIsValid, but insist that the
-					 * fetched type match the Param, just in case the hook did
-					 * something unexpected.  No need to throw an error here
-					 * though; leave that for runtime.
+					 * 我们不只检查 OidIsValid，还坚持要求获取到的类型与 Param 匹配，以防钩子
+					 * 做了什么意外的事情。不过此处无需抛出错误；留到运行时处理即可。
 					 */
 					if (OidIsValid(prm->ptype) &&
 						prm->ptype == param->paramtype)
 					{
-						/* OK to substitute parameter value? */
+						/* 允许替换参数值吗？ */
 						if (context->estimate ||
 							(prm->pflags & PARAM_FLAG_CONST))
 						{
 							/*
-							 * Return a Const representing the param value.
-							 * Must copy pass-by-ref datatypes, since the
-							 * Param might be in a memory context
-							 * shorter-lived than our output plan should be.
+							 * 返回表示参数值的 Const。对于按引用传递的数据类型必须进行拷贝，因为 Param
+							 * 可能位于生命周期比输出计划更短的内存上下文中。
 							 */
 							int16		typLen;
 							bool		typByVal;
@@ -2863,8 +2715,7 @@ eval_const_expressions_mutator(Node *node,
 				}
 
 				/*
-				 * Not replaceable, so just copy the Param (no need to
-				 * recurse)
+				 * 不可替换，因此直接拷贝该 Param（无需递归）
 				 */
 				return (Node *) copyObject(param);
 			}
@@ -2878,11 +2729,9 @@ eval_const_expressions_mutator(Node *node,
 				WindowFunc *newexpr;
 
 				/*
-				 * We can't really simplify a WindowFunc node, but we mustn't
-				 * just fall through to the default processing, because we
-				 * have to apply expand_function_arguments to its argument
-				 * list.  That takes care of inserting default arguments and
-				 * expanding named-argument notation.
+				 * 我们实际上无法简化 WindowFunc 节点，但绝不能直接落入默认处理，因为我们
+				 * 必须对其参数列表应用 expand_function_arguments。这会负责插入默认参数并
+				 * 展开命名参数表示法。
 				 */
 				func_tuple = SearchSysCache1(PROCOID, ObjectIdGetDatum(funcid));
 				if (!HeapTupleIsValid(func_tuple))
@@ -2894,17 +2743,17 @@ eval_const_expressions_mutator(Node *node,
 
 				ReleaseSysCache(func_tuple);
 
-				/* Now, recursively simplify the args (which are a List) */
+				/* 现在，递归简化 args（它是一个 List） */
 				args = (List *)
 					expression_tree_mutator((Node *) args,
 											eval_const_expressions_mutator,
 											context);
-				/* ... and the filter expression, which isn't */
+				/* ... 以及 filter 表达式（它不是 List） */
 				aggfilter = (Expr *)
 					eval_const_expressions_mutator((Node *) expr->aggfilter,
 												   context);
 
-				/* And build the replacement WindowFunc node */
+				/* 并构建替代的 WindowFunc 节点 */
 				newexpr = makeNode(WindowFunc);
 				newexpr->winfnoid = expr->winfnoid;
 				newexpr->wintype = expr->wintype;
@@ -2929,11 +2778,9 @@ eval_const_expressions_mutator(Node *node,
 				FuncExpr   *newexpr;
 
 				/*
-				 * Code for op/func reduction is pretty bulky, so split it out
-				 * as a separate function.  Note: exprTypmod normally returns
-				 * -1 for a FuncExpr, but not when the node is recognizably a
-				 * length coercion; we want to preserve the typmod in the
-				 * eventual Const if so.
+				 * 操作符/函数归约的代码相当庞大，因此将其拆分为独立函数。注意：exprTypmod
+				 * 通常对 FuncExpr 返回 -1，但当该节点可识别为长度强制转换时并非如此；如果是
+				 * 那样，我们希望在最终的 Const 中保留该 typmod。
 				 */
 				simple = simplify_function(expr->funcid,
 										   expr->funcresulttype,
@@ -2945,14 +2792,12 @@ eval_const_expressions_mutator(Node *node,
 										   true,
 										   true,
 										   context);
-				if (simple)		/* successfully simplified it */
+				if (simple)		/* 成功简化了它 */
 					return (Node *) simple;
 
 				/*
-				 * The expression cannot be simplified any further, so build
-				 * and return a replacement FuncExpr node using the
-				 * possibly-simplified arguments.  Note that we have also
-				 * converted the argument list to positional notation.
+				 * 该表达式无法进一步简化，因此使用可能已简化的参数构建并返回替代的 FuncExpr
+				 * 节点。注意我们也已将参数列表转换为位置表示法。
 				 */
 				newexpr = makeNode(FuncExpr);
 				newexpr->funcid = expr->funcid;
@@ -2979,14 +2824,12 @@ eval_const_expressions_mutator(Node *node,
 				OpExpr	   *newexpr;
 
 				/*
-				 * Need to get OID of underlying function.  Okay to scribble
-				 * on input to this extent.
+				 * 需要获取底层函数的 OID。可以在此程度上修改输入。
 				 */
 				set_opfuncid(expr);
 
 				/*
-				 * Code for op/func reduction is pretty bulky, so split it out
-				 * as a separate function.
+				 * 操作符/函数归约的代码相当庞大，因此将其拆分为独立函数。
 				 */
 				simple = simplify_function(expr->opfuncid,
 										   expr->opresulttype, -1,
@@ -2997,27 +2840,25 @@ eval_const_expressions_mutator(Node *node,
 										   true,
 										   true,
 										   context);
-				if (simple)		/* successfully simplified it */
+				if (simple)		/* 成功简化了它 */
 					return (Node *) simple;
 
 				/*
-				 * If the operator is boolean equality or inequality, we know
-				 * how to simplify cases involving one constant and one
-				 * non-constant argument.
+				 * 如果操作符是布尔相等或不等，我们知道如何简化包含一个常量参数和一个非常量
+				 * 参数的情况。
 				 */
 				if (expr->opno == BooleanEqualOperator ||
 					expr->opno == BooleanNotEqualOperator)
 				{
 					simple = (Expr *) simplify_boolean_equality(expr->opno,
 																args);
-					if (simple) /* successfully simplified it */
+					if (simple) /* 成功简化了它 */
 						return (Node *) simple;
 				}
 
 				/*
-				 * The expression cannot be simplified any further, so build
-				 * and return a replacement OpExpr node using the
-				 * possibly-simplified arguments.
+				 * 该表达式无法进一步简化，因此使用可能已简化的参数构建并返回替代的 OpExpr
+				 * 节点。
 				 */
 				newexpr = makeNode(OpExpr);
 				newexpr->opno = expr->opno;
@@ -3043,20 +2884,16 @@ eval_const_expressions_mutator(Node *node,
 				DistinctExpr *newexpr;
 
 				/*
-				 * Reduce constants in the DistinctExpr's arguments.  We know
-				 * args is either NIL or a List node, so we can call
-				 * expression_tree_mutator directly rather than recursing to
-				 * self.
+				 * 归约 DistinctExpr 参数中的常量。我们知道 args 要么是 NIL 要么是 List
+				 * 节点，因此可以直接调用 expression_tree_mutator 而无需递归调用自身。
 				 */
 				args = (List *) expression_tree_mutator((Node *) expr->args,
 														eval_const_expressions_mutator,
 														context);
 
 				/*
-				 * We must do our own check for NULLs because DistinctExpr has
-				 * different results for NULL input than the underlying
-				 * operator does.  We also check if any non-constant input is
-				 * potentially nullable.
+				 * 我们必须自行检查 NULL，因为 DistinctExpr 对 NULL 输入的结果与底层操作符
+				 * 不同。我们还会检查是否存在任何潜在可空的非常量输入。
 				 */
 				foreach(arg, args)
 				{
@@ -3081,31 +2918,27 @@ eval_const_expressions_mutator(Node *node,
 				if (!has_nonconst_input)
 				{
 					/*
-					 * All inputs are constants.  We can optimize this out
-					 * completely.
+					 * 所有输入都是常量。我们可以将其完全优化掉。
 					 */
 
-					/* all nulls? then not distinct */
+					/* 全是 NULL？那就不相异（not distinct） */
 					if (all_null_input)
 						return makeBoolConst(false, false);
 
-					/* one null? then distinct */
+					/* 一个是 NULL？那就相异（distinct） */
 					if (has_null_input)
 						return makeBoolConst(true, false);
 
-					/* otherwise try to evaluate the '=' operator */
-					/* (NOT okay to try to inline it, though!) */
+					/* 否则尝试对 "=" 操作符求值 */
+					/* （不过*不*允许尝试内联它！） */
 
 					/*
-					 * Need to get OID of underlying function.  Okay to
-					 * scribble on input to this extent.
+					 * 需要获取底层函数的 OID。可以在此程度上修改输入。
 					 */
-					set_opfuncid((OpExpr *) expr);	/* rely on struct
-													 * equivalence */
+					set_opfuncid((OpExpr *) expr);	/* 依赖结构体等价性 */
 
 					/*
-					 * Code for op/func reduction is pretty bulky, so split it
-					 * out as a separate function.
+					 * 操作符/函数归约的代码相当庞大，因此将其拆分为独立函数。
 					 */
 					simple = simplify_function(expr->opfuncid,
 											   expr->opresulttype, -1,
@@ -3116,11 +2949,10 @@ eval_const_expressions_mutator(Node *node,
 											   false,
 											   false,
 											   context);
-					if (simple) /* successfully simplified it */
+					if (simple) /* 成功简化了它 */
 					{
 						/*
-						 * Since the underlying operator is "=", must negate
-						 * its result
+						 * 由于底层操作符是 "="，必须对其结果取反
 						 */
 						Const	   *csimple = castNode(Const, simple);
 
@@ -3132,31 +2964,24 @@ eval_const_expressions_mutator(Node *node,
 				else if (!has_nullable_nonconst)
 				{
 					/*
-					 * There are non-constant inputs, but since all of them
-					 * are proven non-nullable, "IS DISTINCT FROM" semantics
-					 * are much simpler.
+					 * 存在非常量输入，但由于它们全都已证明不可空，"IS DISTINCT FROM" 的语义
+					 * 就简单得多。
 					 */
 
 					OpExpr	   *eqexpr;
 
 					/*
-					 * If one input is an explicit NULL constant, and the
-					 * other is a non-nullable expression, the result is
-					 * always TRUE.
+					 * 如果一个输入是显式 NULL 常量，另一个是不可空表达式，结果总是 TRUE。
 					 */
 					if (has_null_input)
 						return makeBoolConst(true, false);
 
 					/*
-					 * Otherwise, both inputs are known non-nullable.  In this
-					 * case, "IS DISTINCT FROM" is equivalent to the standard
-					 * inequality operator (usually "<>").  We convert this to
-					 * an OpExpr, which is a more efficient representation for
-					 * the planner.  It can enable the use of partial indexes
-					 * and constraint exclusion.  Furthermore, if the clause
-					 * is negated (ie, "IS NOT DISTINCT FROM"), the resulting
-					 * "=" operator can allow the planner to use index scans,
-					 * merge joins, hash joins, and EC-based qual deductions.
+					 * 否则，两个输入都已知不可空。在这种情况下，"IS DISTINCT FROM" 等价于标准
+					 * 不等操作符（通常是 "<>"）。我们将其转换为 OpExpr，这对规划器而言是更高效
+					 * 的表示形式。它可以启用部分索引和约束排除。此外，如果子句被取反（即
+					 * "IS NOT DISTINCT FROM"），得到的 "=" 操作符可以让规划器使用索引扫描、
+					 * 归并连接、哈希连接以及基于 EC 的过滤条件推导。
 					 */
 					eqexpr = makeNode(OpExpr);
 					eqexpr->opno = expr->opno;
@@ -3174,10 +2999,8 @@ eval_const_expressions_mutator(Node *node,
 				else if (has_null_input)
 				{
 					/*
-					 * One input is a nullable non-constant expression, and
-					 * the other is an explicit NULL constant.  We can
-					 * transform this to a NullTest with !argisrow, which is
-					 * much more amenable to optimization.
+					 * 一个输入是可空的非常量表达式，另一个是显式 NULL 常量。我们可以将其转换为
+					 * 带 !argisrow 的 NullTest，这更易于优化。
 					 */
 
 					NullTest   *nt = makeNode(NullTest);
@@ -3187,8 +3010,7 @@ eval_const_expressions_mutator(Node *node,
 					nt->nulltesttype = IS_NOT_NULL;
 
 					/*
-					 * argisrow = false is correct whether or not arg is
-					 * composite
+					 * 无论 arg 是否为复合类型，argisrow = false 都是正确的
 					 */
 					nt->argisrow = false;
 					nt->location = expr->location;
@@ -3197,9 +3019,8 @@ eval_const_expressions_mutator(Node *node,
 				}
 
 				/*
-				 * The expression cannot be simplified any further, so build
-				 * and return a replacement DistinctExpr node using the
-				 * possibly-simplified arguments.
+				 * 该表达式无法进一步简化，因此使用可能已简化的参数构建并返回替代的
+				 * DistinctExpr 节点。
 				 */
 				newexpr = makeNode(DistinctExpr);
 				newexpr->opno = expr->opno;
@@ -3218,10 +3039,10 @@ eval_const_expressions_mutator(Node *node,
 				ListCell   *arg;
 				bool		has_nonconst_input = false;
 
-				/* Copy the node and const-simplify its arguments */
+				/* 拷贝该节点并对其参数做常量简化 */
 				expr = (NullIfExpr *) ece_generic_processing(node);
 
-				/* If either argument is NULL they can't be equal */
+				/* 如果任一参数为 NULL，它们就不可能相等 */
 				foreach(arg, expr->args)
 				{
 					if (!IsA(lfirst(arg), Const))
@@ -3231,8 +3052,7 @@ eval_const_expressions_mutator(Node *node,
 				}
 
 				/*
-				 * Need to get OID of underlying function before checking if
-				 * the function is OK to evaluate.
+				 * 在检查该函数是否允许求值之前，需要获取底层函数的 OID。
 				 */
 				set_opfuncid((OpExpr *) expr);
 
@@ -3246,15 +3066,14 @@ eval_const_expressions_mutator(Node *node,
 			{
 				ScalarArrayOpExpr *saop;
 
-				/* Copy the node and const-simplify its arguments */
+				/* 拷贝该节点并对其参数做常量简化 */
 				saop = (ScalarArrayOpExpr *) ece_generic_processing(node);
 
-				/* Make sure we know underlying function */
+				/* 确保我们知道底层函数 */
 				set_sa_opfuncid(saop);
 
 				/*
-				 * If all arguments are Consts, and it's a safe function, we
-				 * can fold to a constant
+				 * 如果所有参数都是 Const，且它是安全函数，则可以折叠为常量
 				 */
 				if (ece_all_arguments_const(saop) &&
 					ece_function_is_safe(saop->opfuncid, context))
@@ -3282,17 +3101,16 @@ eval_const_expressions_mutator(Node *node,
 							if (haveNull)
 								newargs = lappend(newargs,
 												  makeBoolConst(false, true));
-							/* If all the inputs are FALSE, result is FALSE */
+							/* 如果所有输入都是 FALSE，结果为 FALSE */
 							if (newargs == NIL)
 								return makeBoolConst(false, false);
 
 							/*
-							 * If only one nonconst-or-NULL input, it's the
-							 * result
+							 * 如果只有一个非常量或 NULL 输入，它就是结果
 							 */
 							if (list_length(newargs) == 1)
 								return (Node *) linitial(newargs);
-							/* Else we still need an OR node */
+							/* 否则仍需要一个 OR 节点 */
 							return (Node *) make_orclause(newargs);
 						}
 					case AND_EXPR:
@@ -3310,17 +3128,16 @@ eval_const_expressions_mutator(Node *node,
 							if (haveNull)
 								newargs = lappend(newargs,
 												  makeBoolConst(false, true));
-							/* If all the inputs are TRUE, result is TRUE */
+							/* 如果所有输入都是 TRUE，结果为 TRUE */
 							if (newargs == NIL)
 								return makeBoolConst(true, false);
 
 							/*
-							 * If only one nonconst-or-NULL input, it's the
-							 * result
+							 * 如果只有一个非常量或 NULL 输入，它就是结果
 							 */
 							if (list_length(newargs) == 1)
 								return (Node *) linitial(newargs);
-							/* Else we still need an AND node */
+							/* 否则仍需要一个 AND 节点 */
 							return (Node *) make_andclause(newargs);
 						}
 					case NOT_EXPR:
@@ -3332,8 +3149,7 @@ eval_const_expressions_mutator(Node *node,
 																 context);
 
 							/*
-							 * Use negate_clause() to see if we can simplify
-							 * away the NOT.
+							 * 使用 negate_clause() 检查是否可以简化掉该 NOT。
 							 */
 							return negate_clause(arg);
 						}
@@ -3351,10 +3167,8 @@ eval_const_expressions_mutator(Node *node,
 				Node	   *formatted_expr = (Node *) jve->formatted_expr;
 
 				/*
-				 * If we can fold formatted_expr to a constant, we can elide
-				 * the JsonValueExpr altogether.  Otherwise we must process
-				 * raw_expr too.  But JsonFormat is a flat node and requires
-				 * no simplification, only copying.
+				 * 如果可以将 formatted_expr 折叠为常量，就能完全省略 JsonValueExpr。否则我们
+				 * 还必须处理 raw_expr。不过 JsonFormat 是一个扁平节点，无需简化，只需拷贝。
 				 */
 				formatted_expr = eval_const_expressions_mutator(formatted_expr,
 																context);
@@ -3374,19 +3188,17 @@ eval_const_expressions_mutator(Node *node,
 				Node	   *save_case_val;
 
 				/*
-				 * JSCTOR_JSON_ARRAY_QUERY carries a pre-built executable form
-				 * in its func field (a COALESCE-wrapped JSON_ARRAYAGG
-				 * subquery, constructed during parse analysis).  Replace the
-				 * node with that expression and continue simplifying.
+				 * JSCTOR_JSON_ARRAY_QUERY 在其 func 字段中携带一个预先构建的可执行形式
+				 * （一个用 COALESCE 包裹的 JSON_ARRAYAGG 子查询，在语义分析期间构建）。
+				 * 将该节点替换为该表达式并继续简化。
 				 */
 				if (jce->type == JSCTOR_JSON_ARRAY_QUERY)
 					return eval_const_expressions_mutator((Node *) jce->func,
 														  context);
 
 				/*
-				 * Copy the node and const-simplify its arguments.  We can't
-				 * use ece_generic_processing() here because we need to mess
-				 * with case_val only while processing the coercion.
+				 * 拷贝该节点并对其参数做常量简化。这里不能使用 ece_generic_processing()，
+				 * 因为我们只希望在处理 coercion 期间修改 case_val。
 				 */
 				newjce = makeNode(JsonConstructorExpr);
 				memcpy(newjce, jce, sizeof(JsonConstructorExpr));
@@ -3398,8 +3210,8 @@ eval_const_expressions_mutator(Node *node,
 												   context);
 
 				/*
-				 * Set up for the CaseTestExpr node contained in the coercion.
-				 * We must prevent it from absorbing any outer CASE value.
+				 * 为 coercion 中包含的 CaseTestExpr 节点做好设置。我们必须防止它吸收任何
+				 * 外层 CASE 值。
 				 */
 				save_case_val = context->case_val;
 				context->case_val = NULL;
@@ -3416,9 +3228,8 @@ eval_const_expressions_mutator(Node *node,
 		case T_AlternativeSubPlan:
 
 			/*
-			 * Return a SubPlan unchanged --- too late to do anything with it.
-			 * This can happen in estimation mode, which runs after SubPlans
-			 * have been created.
+			 * 原样返回 SubPlan --- 对它做任何处理都太晚了。这可能发生在估算模式中，
+			 * 该模式在 SubPlan 创建之后运行。
 			 */
 			return node;
 		case T_RelabelType:
@@ -3426,10 +3237,10 @@ eval_const_expressions_mutator(Node *node,
 				RelabelType *relabel = (RelabelType *) node;
 				Node	   *arg;
 
-				/* Simplify the input ... */
+				/* 简化输入 ... */
 				arg = eval_const_expressions_mutator((Node *) relabel->arg,
 													 context);
-				/* ... and attach a new RelabelType node, if needed */
+				/* ... 如果需要，再附加上一个新的 RelabelType 节点 */
 				return applyRelabelType(arg,
 										relabel->resulttype,
 										relabel->resulttypmod,
@@ -3449,17 +3260,14 @@ eval_const_expressions_mutator(Node *node,
 				Expr	   *simple;
 				CoerceViaIO *newexpr;
 
-				/* Make a List so we can use simplify_function */
+				/* 构造 List 以便使用 simplify_function */
 				args = list_make1(expr->arg);
 
 				/*
-				 * CoerceViaIO represents calling the source type's output
-				 * function then the result type's input function.  So, try to
-				 * simplify it as though it were a stack of two such function
-				 * calls.  First we need to know what the functions are.
+				 * CoerceViaIO 表示先调用源类型的输出函数，再调用结果类型的输入函数。因此，
+				 * 尝试把它当作这两个函数调用的叠加来简化。首先我们需要知道这两个函数是什么。
 				 *
-				 * Note that the coercion functions are assumed not to care
-				 * about input collation, so we just pass InvalidOid for that.
+				 * 注意假定强制转换函数不关心输入排序规则，因此直接为其传入 InvalidOid。
 				 */
 				getTypeOutputInfo(exprType((Node *) expr->arg),
 								  &outfunc, &outtypisvarlena);
@@ -3475,12 +3283,11 @@ eval_const_expressions_mutator(Node *node,
 										   true,
 										   true,
 										   context);
-				if (simple)		/* successfully simplified output fn */
+				if (simple)		/* 成功简化输出函数 */
 				{
 					/*
-					 * Input functions may want 1 to 3 arguments.  We always
-					 * supply all three, trusting that nothing downstream will
-					 * complain.
+					 * 输入函数可能需要 1 到 3 个参数。我们始终提供全部三个，相信下游不会有
+					 * 任何抱怨。
 					 */
 					args = list_make3(simple,
 									  makeConst(OIDOID,
@@ -3507,14 +3314,13 @@ eval_const_expressions_mutator(Node *node,
 											   false,
 											   true,
 											   context);
-					if (simple) /* successfully simplified input fn */
+					if (simple) /* 成功简化输入函数 */
 						return (Node *) simple;
 				}
 
 				/*
-				 * The expression cannot be simplified any further, so build
-				 * and return a replacement CoerceViaIO node using the
-				 * possibly-simplified argument.
+				 * 该表达式无法进一步简化，因此使用可能已简化的参数构建并返回替代的
+				 * CoerceViaIO 节点。
 				 */
 				newexpr = makeNode(CoerceViaIO);
 				newexpr->arg = (Expr *) linitial(args);
@@ -3530,9 +3336,8 @@ eval_const_expressions_mutator(Node *node,
 				Node	   *save_case_val;
 
 				/*
-				 * Copy the node and const-simplify its arguments.  We can't
-				 * use ece_generic_processing() here because we need to mess
-				 * with case_val only while processing the elemexpr.
+				 * 拷贝该节点并对其参数做常量简化。这里不能使用 ece_generic_processing()，
+				 * 因为我们只希望在处理 elemexpr 期间修改 case_val。
 				 */
 				memcpy(ac, node, sizeof(ArrayCoerceExpr));
 				ac->arg = (Expr *)
@@ -3540,8 +3345,8 @@ eval_const_expressions_mutator(Node *node,
 												   context);
 
 				/*
-				 * Set up for the CaseTestExpr node contained in the elemexpr.
-				 * We must prevent it from absorbing any outer CASE value.
+				 * 为 elemexpr 中包含的 CaseTestExpr 节点做好设置。我们必须防止它吸收任何
+				 * 外层 CASE 值。
 				 */
 				save_case_val = context->case_val;
 				context->case_val = NULL;
@@ -3553,12 +3358,10 @@ eval_const_expressions_mutator(Node *node,
 				context->case_val = save_case_val;
 
 				/*
-				 * If constant argument and the per-element expression is
-				 * immutable, we can simplify the whole thing to a constant.
-				 * Exception: although contain_mutable_functions considers
-				 * CoerceToDomain immutable for historical reasons, let's not
-				 * do so here; this ensures coercion to an array-over-domain
-				 * does not apply the domain's constraints until runtime.
+				 * 如果参数是常量且逐元素表达式是不可变的，我们就可以将整个表达式简化为
+				 * 常量。例外：尽管出于历史原因 contain_mutable_functions 将
+				 * CoerceToDomain 视为不可变，此处我们不这样做；这确保转换为域数组时不会
+				 * 在运行时之前应用域约束。
 				 */
 				if (ac->arg && IsA(ac->arg, Const) &&
 					ac->elemexpr && !IsA(ac->elemexpr, CoerceToDomain) &&
@@ -3570,19 +3373,17 @@ eval_const_expressions_mutator(Node *node,
 		case T_CollateExpr:
 			{
 				/*
-				 * We replace CollateExpr with RelabelType, so as to improve
-				 * uniformity of expression representation and thus simplify
-				 * comparison of expressions.  Hence this looks very nearly
-				 * the same as the RelabelType case, and we can apply the same
-				 * optimizations to avoid unnecessary RelabelTypes.
+				 * 我们用 RelabelType 替换 CollateExpr，以提高表达式表示的一致性，从而简化
+				 * 表达式比较。因此这里看起来与 RelabelType 情况非常相似，我们可以应用相同
+				 * 的优化以避免不必要的 RelabelType。
 				 */
 				CollateExpr *collate = (CollateExpr *) node;
 				Node	   *arg;
 
-				/* Simplify the input ... */
+				/* 简化输入 ... */
 				arg = eval_const_expressions_mutator((Node *) collate->arg,
 													 context);
-				/* ... and attach a new RelabelType node, if needed */
+				/* ... 如果需要，再附加上一个新的 RelabelType 节点 */
 				return applyRelabelType(arg,
 										exprType(arg),
 										exprTypmod(arg),
@@ -3594,34 +3395,26 @@ eval_const_expressions_mutator(Node *node,
 		case T_CaseExpr:
 			{
 				/*----------
-				 * CASE expressions can be simplified if there are constant
-				 * condition clauses:
-				 *		FALSE (or NULL): drop the alternative
-				 *		TRUE: drop all remaining alternatives
-				 * If the first non-FALSE alternative is a constant TRUE,
-				 * we can simplify the entire CASE to that alternative's
-				 * expression.  If there are no non-FALSE alternatives,
-				 * we simplify the entire CASE to the default result (ELSE).
+				 * 如果存在常量条件子句，CASE 表达式就可以被简化：
+				 * 		FALSE（或 NULL）：丢弃该分支
+				 * 		TRUE：丢弃所有剩余分支
+				 * 如果第一个非 FALSE 分支是常量 TRUE，我们可以将整个 CASE 简化为该分支的
+				 * 表达式。如果没有非 FALSE 分支，我们将整个 CASE 简化为默认结果（ELSE）。
 				 *
-				 * If we have a simple-form CASE with constant test
-				 * expression, we substitute the constant value for contained
-				 * CaseTestExpr placeholder nodes, so that we have the
-				 * opportunity to reduce constant test conditions.  For
-				 * example this allows
-				 *		CASE 0 WHEN 0 THEN 1 ELSE 1/0 END
-				 * to reduce to 1 rather than drawing a divide-by-0 error.
-				 * Note that when the test expression is constant, we don't
-				 * have to include it in the resulting CASE; for example
-				 *		CASE 0 WHEN x THEN y ELSE z END
-				 * is transformed by the parser to
-				 *		CASE 0 WHEN CaseTestExpr = x THEN y ELSE z END
-				 * which we can simplify to
-				 *		CASE WHEN 0 = x THEN y ELSE z END
-				 * It is not necessary for the executor to evaluate the "arg"
-				 * expression when executing the CASE, since any contained
-				 * CaseTestExprs that might have referred to it will have been
-				 * replaced by the constant.
-				 *----------
+				 * 如果面对的是带有常量测试表达式的简单形式 CASE，我们会将所包含的
+				 * CaseTestExpr 占位符节点替换为该常量值，从而有机会归约常量测试条件。
+				 * 例如，这使得
+				 * 		CASE 0 WHEN 0 THEN 1 ELSE 1/0 END
+				 * 可以归约为 1，而不会引发除零错误。注意当测试表达式是常量时，我们不必将其
+				 * 包含在结果 CASE 中；例如
+				 * 		CASE 0 WHEN x THEN y ELSE z END
+				 * 会被解析器转换为
+				 * 		CASE 0 WHEN CaseTestExpr = x THEN y ELSE z END
+				 * 我们可以将其简化为
+				 * 		CASE WHEN 0 = x THEN y ELSE z END
+				 * 执行器在执行 CASE 时无需对 "arg" 表达式求值，因为任何可能引用它的
+				 * CaseTestExpr 都已经被替换为常量了。
+				 * ----------
 				 */
 				CaseExpr   *caseexpr = (CaseExpr *) node;
 				CaseExpr   *newcase;
@@ -3632,21 +3425,21 @@ eval_const_expressions_mutator(Node *node,
 				Node	   *defresult = NULL;
 				ListCell   *arg;
 
-				/* Simplify the test expression, if any */
+				/* 简化测试表达式（如果有） */
 				newarg = eval_const_expressions_mutator((Node *) caseexpr->arg,
 														context);
 
-				/* Set up for contained CaseTestExpr nodes */
+				/* 为所包含的 CaseTestExpr 节点做好设置 */
 				save_case_val = context->case_val;
 				if (newarg && IsA(newarg, Const))
 				{
 					context->case_val = newarg;
-					newarg = NULL;	/* not needed anymore, see above */
+					newarg = NULL;	/* 不再需要，见上文 */
 				}
 				else
 					context->case_val = NULL;
 
-				/* Simplify the WHEN clauses */
+				/* 简化 WHEN 子句 */
 				newargs = NIL;
 				const_true_cond = false;
 				foreach(arg, caseexpr->args)
@@ -3655,14 +3448,13 @@ eval_const_expressions_mutator(Node *node,
 					Node	   *casecond;
 					Node	   *caseresult;
 
-					/* Simplify this alternative's test condition */
+					/* 简化此分支的测试条件 */
 					casecond = eval_const_expressions_mutator((Node *) oldcasewhen->expr,
 															  context);
 
 					/*
-					 * If the test condition is constant FALSE (or NULL), then
-					 * drop this WHEN clause completely, without processing
-					 * the result.
+					 * 如果测试条件是常量 FALSE（或 NULL），则直接丢弃此 WHEN 子句，不处理其
+					 * 结果。
 					 */
 					if (casecond && IsA(casecond, Const))
 					{
@@ -3670,16 +3462,16 @@ eval_const_expressions_mutator(Node *node,
 
 						if (const_input->constisnull ||
 							!DatumGetBool(const_input->constvalue))
-							continue;	/* drop alternative with FALSE cond */
-						/* Else it's constant TRUE */
+							continue;	/* 丢弃条件为 FALSE 的分支 */
+						/* 否则它是常量 TRUE */
 						const_true_cond = true;
 					}
 
-					/* Simplify this alternative's result value */
+					/* 简化此分支的结果值 */
 					caseresult = eval_const_expressions_mutator((Node *) oldcasewhen->result,
 																context);
 
-					/* If non-constant test condition, emit a new WHEN node */
+					/* 如果测试条件不是常量，则发出一个新的 WHEN 节点 */
 					if (!const_true_cond)
 					{
 						CaseWhen   *newcasewhen = makeNode(CaseWhen);
@@ -3692,15 +3484,13 @@ eval_const_expressions_mutator(Node *node,
 					}
 
 					/*
-					 * Found a TRUE condition, so none of the remaining
-					 * alternatives can be reached.  We treat the result as
-					 * the default result.
+					 * 找到了 TRUE 条件，因此剩余所有分支都不可达。我们将该结果视为默认结果。
 					 */
 					defresult = caseresult;
 					break;
 				}
 
-				/* Simplify the default result, unless we replaced it above */
+				/* 简化默认结果，除非我们在上面替换了它 */
 				if (!const_true_cond)
 					defresult = eval_const_expressions_mutator((Node *) caseexpr->defresult,
 															   context);
@@ -3708,12 +3498,11 @@ eval_const_expressions_mutator(Node *node,
 				context->case_val = save_case_val;
 
 				/*
-				 * If no non-FALSE alternatives, CASE reduces to the default
-				 * result
+				 * 如果没有非 FALSE 分支，CASE 简化为默认结果
 				 */
 				if (newargs == NIL)
 					return defresult;
-				/* Otherwise we need a new CASE node */
+				/* 否则我们需要一个新的 CASE 节点 */
 				newcase = makeNode(CaseExpr);
 				newcase->casetype = caseexpr->casetype;
 				newcase->casecollid = caseexpr->casecollid;
@@ -3726,9 +3515,8 @@ eval_const_expressions_mutator(Node *node,
 		case T_CaseTestExpr:
 			{
 				/*
-				 * If we know a constant test value for the current CASE
-				 * construct, substitute it for the placeholder.  Else just
-				 * return the placeholder as-is.
+				 * 如果我们知道当前 CASE 构造的常量测试值，就用它替换占位符。否则原样返回
+				 * 占位符。
 				 */
 				if (context->case_val)
 					return copyObject(context->case_val);
@@ -3741,23 +3529,19 @@ eval_const_expressions_mutator(Node *node,
 		case T_MinMaxExpr:
 			{
 				/*
-				 * Generic handling for node types whose own processing is
-				 * known to be immutable, and for which we need no smarts
-				 * beyond "simplify if all inputs are constants".
+				 * 对于自身处理已知为不可变、且除 "若所有输入都是常量则简化" 之外无需更多
+				 * 技巧的节点类型的通用处理。
 				 *
-				 * Treating SubscriptingRef this way assumes that subscripting
-				 * fetch and assignment are both immutable.  This constrains
-				 * type-specific subscripting implementations; maybe we should
-				 * relax it someday.
+				 * 以这种方式处理 SubscriptingRef 假定下标读取和赋值都是不可变的。这限制
+				 * 了特定类型的下标实现；也许将来我们应该放宽这一点。
 				 *
-				 * Treating MinMaxExpr this way amounts to assuming that the
-				 * btree comparison function it calls is immutable; see the
-				 * reasoning in contain_mutable_functions_walker.
+				 * 以这种方式处理 MinMaxExpr 相当于假定它调用的 btree 比较函数是不可变的；
+				 * 见 contain_mutable_functions_walker 中的推理。
 				 */
 
-				/* Copy the node and const-simplify its arguments */
+				/* 拷贝该节点并对其参数做常量简化 */
 				node = ece_generic_processing(node);
-				/* If all arguments are Consts, we can fold to a constant */
+				/* 如果所有参数都是 Const，则可以折叠为常量 */
 				if (ece_all_arguments_const(node))
 					return ece_evaluate_expr(node);
 				return node;
@@ -3778,19 +3562,16 @@ eval_const_expressions_mutator(Node *node,
 													   context);
 
 					/*
-					 * We can remove null constants from the list.  For a
-					 * nonnullable expression, if it has not been preceded by
-					 * any non-null-constant expressions then it is the
-					 * result.  Otherwise, it's the next argument, but we can
-					 * drop following arguments since they will never be
-					 * reached.
+					 * 我们可以从列表中移除 NULL 常量。对于不可空表达式，如果它前面没有任何
+					 * 非 NULL 常量表达式，那么它就是结果。否则它是下一个参数，但我们可以丢弃
+					 * 后续参数，因为它们永远不会被到达。
 					 */
 					if (IsA(e, Const))
 					{
 						if (((Const *) e)->constisnull)
-							continue;	/* drop null constant */
+							continue;	/* 丢弃 NULL 常量 */
 						if (newargs == NIL)
-							return e;	/* first expr */
+							return e;	/* 首个表达式 */
 						newargs = lappend(newargs, e);
 						break;
 					}
@@ -3798,7 +3579,7 @@ eval_const_expressions_mutator(Node *node,
 											NOTNULL_SOURCE_HASHTABLE))
 					{
 						if (newargs == NIL)
-							return e;	/* first expr */
+							return e;	/* 首个表达式 */
 						newargs = lappend(newargs, e);
 						break;
 					}
@@ -3807,8 +3588,7 @@ eval_const_expressions_mutator(Node *node,
 				}
 
 				/*
-				 * If all the arguments were constant null, the result is just
-				 * null
+				 * 如果所有参数都是常量 NULL，结果就是 NULL
 				 */
 				if (newargs == NIL)
 					return (Node *) makeNullConst(coalesceexpr->coalescetype,
@@ -3816,8 +3596,7 @@ eval_const_expressions_mutator(Node *node,
 												  coalesceexpr->coalescecollid);
 
 				/*
-				 * If there's exactly one surviving argument, we no longer
-				 * need COALESCE at all: the result is that argument
+				 * 如果恰好只剩一个存活参数，我们就不再需要 COALESCE 了：结果就是该参数
 				 */
 				if (list_length(newargs) == 1)
 					return (Node *) linitial(newargs);
@@ -3832,9 +3611,8 @@ eval_const_expressions_mutator(Node *node,
 		case T_SQLValueFunction:
 			{
 				/*
-				 * All variants of SQLValueFunction are stable, so if we are
-				 * estimating the expression's value, we should evaluate the
-				 * current function value.  Otherwise just copy.
+				 * SQLValueFunction 的所有变体都是稳定（stable）的，因此如果我们正在估算
+				 * 表达式的值，就应该计算当前函数值。否则直接拷贝。
 				 */
 				SQLValueFunction *svf = (SQLValueFunction *) node;
 
@@ -3849,9 +3627,8 @@ eval_const_expressions_mutator(Node *node,
 		case T_XmlExpr:
 			{
 				/*
-				 * Some variants of XmlExpr are immutable.  Others are only
-				 * stable, but in estimation mode those are still fair game to
-				 * simplify.
+				 * XmlExpr 的某些变体是不可变的。其他变体仅是稳定的，但在估算模式下仍然
+				 * 可以简化它们。
 				 */
 				node = ece_generic_processing(node);
 				if ((context->estimate ||
@@ -3863,28 +3640,20 @@ eval_const_expressions_mutator(Node *node,
 		case T_FieldSelect:
 			{
 				/*
-				 * We can optimize field selection from a whole-row Var into a
-				 * simple Var.  (This case won't be generated directly by the
-				 * parser, because ParseComplexProjection short-circuits it.
-				 * But it can arise while simplifying functions.)  Also, we
-				 * can optimize field selection from a RowExpr construct, or
-				 * of course from a constant.
+				 * 我们可以将从整行 Var 中选择字段的操作优化为简单的 Var。（此情况不会由
+				 * 解析器直接生成，因为 ParseComplexProjection 会将其短路。但在简化函数
+				 * 时可能会出现。）此外，我们也可以优化从 RowExpr 构造（当然还有从常量）
+				 * 中选择字段的操作。
 				 *
-				 * However, replacing a whole-row Var in this way has a
-				 * pitfall: if we've already built the rel targetlist for the
-				 * source relation, then the whole-row Var is scheduled to be
-				 * produced by the relation scan, but the simple Var probably
-				 * isn't, which will lead to a failure in setrefs.c.  This is
-				 * not a problem when handling simple single-level queries, in
-				 * which expression simplification always happens first.  It
-				 * is a risk for lateral references from subqueries, though.
-				 * To avoid such failures, don't optimize uplevel references.
+				 * 然而，这样替换整行 Var 存在一个陷阱：如果我们已经为源关系构建了关系
+				 * 目标列表，那么整行 Var 已被安排由关系扫描生成，而简单 Var 大概没有，
+				 * 这将导致 setrefs.c 中出现失败。在处理简单的单层查询时这不是问题，因为
+				 * 表达式简化总是先发生。但对于来自子查询的 lateral 引用，这是一个风险。
+				 * 为避免此类失败，不要优化上层引用。
 				 *
-				 * We must also check that the declared type of the field is
-				 * still the same as when the FieldSelect was created --- this
-				 * can change if someone did ALTER COLUMN TYPE on the rowtype.
-				 * If it isn't, we skip the optimization; the case will
-				 * probably fail at runtime, but that's not our problem here.
+				 * 我们还必须检查该字段的声明类型是否仍与创建 FieldSelect 时一致 --- 如果
+				 * 有人对行类型执行了 ALTER COLUMN TYPE，这可能会发生变化。如果不一致，
+				 * 我们跳过该优化；该情况可能会在运行时失败，但那不是我们这里的问题。
 				 */
 				FieldSelect *fselect = (FieldSelect *) node;
 				FieldSelect *newfselect;
@@ -3910,9 +3679,9 @@ eval_const_expressions_mutator(Node *node,
 										 fselect->resulttypmod,
 										 fselect->resultcollid,
 										 ((Var *) arg)->varlevelsup);
-						/* New Var has same OLD/NEW returning as old one */
+						/* 新 Var 与旧 Var 具有相同的 OLD/NEW 返回类型 */
 						newvar->varreturningtype = ((Var *) arg)->varreturningtype;
-						/* New Var is nullable by same rels as the old one */
+						/* 新 Var 可被与旧 Var 相同的关系置空 */
 						newvar->varnullingrels = ((Var *) arg)->varnullingrels;
 						return (Node *) newvar;
 					}
@@ -3968,10 +3737,8 @@ eval_const_expressions_mutator(Node *node,
 				if (ntest->argisrow && arg && IsA(arg, RowExpr))
 				{
 					/*
-					 * We break ROW(...) IS [NOT] NULL into separate tests on
-					 * its component fields.  This form is usually more
-					 * efficient to evaluate, as well as being more amenable
-					 * to optimization.
+					 * 我们将 ROW(...) IS [NOT] NULL 拆分为对其各个组成字段的独立测试。这种
+					 * 形式通常求值效率更高，也更易于优化。
 					 */
 					RowExpr    *rarg = (RowExpr *) arg;
 					List	   *newargs = NIL;
@@ -3982,8 +3749,7 @@ eval_const_expressions_mutator(Node *node,
 						Node	   *relem = (Node *) lfirst(l);
 
 						/*
-						 * A constant field refutes the whole NullTest if it's
-						 * of the wrong nullness; else we can discard it.
+						 * 如果常量字段的可空性与测试相反，它会否定整个 NullTest；否则可以丢弃它。
 						 */
 						if (relem && IsA(relem, Const))
 						{
@@ -3997,9 +3763,7 @@ eval_const_expressions_mutator(Node *node,
 						}
 
 						/*
-						 * A proven non-nullable field refutes the whole
-						 * NullTest if the test is IS NULL; else we can
-						 * discard it.
+						 * 如果测试是 IS NULL，已证明非空的字段会否定整个 NullTest；否则可以丢弃它。
 						 */
 						if (relem &&
 							expr_is_nonnullable(context->root, (Expr *) relem,
@@ -4011,10 +3775,8 @@ eval_const_expressions_mutator(Node *node,
 						}
 
 						/*
-						 * Else, make a scalar (argisrow == false) NullTest
-						 * for this field.  Scalar semantics are required
-						 * because IS [NOT] NULL doesn't recurse; see comments
-						 * in ExecEvalRowNullInt().
+						 * 否则，为此字段创建一个标量（argisrow == false）NullTest。需要标量语义
+						 * 是因为 IS [NOT] NULL 不会递归；参见 ExecEvalRowNullInt() 中的注释。
 						 */
 						newntest = makeNode(NullTest);
 						newntest->arg = (Expr *) relem;
@@ -4023,13 +3785,13 @@ eval_const_expressions_mutator(Node *node,
 						newntest->location = ntest->location;
 						newargs = lappend(newargs, newntest);
 					}
-					/* If all the inputs were constants, result is TRUE */
+					/* 如果所有输入都是常量，结果为 TRUE */
 					if (newargs == NIL)
 						return makeBoolConst(true, false);
-					/* If only one nonconst input, it's the result */
+					/* 如果只有一个非常量输入，它就是结果 */
 					if (list_length(newargs) == 1)
 						return (Node *) linitial(newargs);
-					/* Else we need an AND node */
+					/* 否则需要一个 AND 节点 */
 					return (Node *) make_andclause(newargs);
 				}
 				if (!ntest->argisrow && arg && IsA(arg, Const))
@@ -4048,7 +3810,7 @@ eval_const_expressions_mutator(Node *node,
 						default:
 							elog(ERROR, "unrecognized nulltesttype: %d",
 								 (int) ntest->nulltesttype);
-							result = false; /* keep compiler quiet */
+							result = false; /* 避免编译器警告 */
 							break;
 					}
 
@@ -4071,7 +3833,7 @@ eval_const_expressions_mutator(Node *node,
 						default:
 							elog(ERROR, "unrecognized nulltesttype: %d",
 								 (int) ntest->nulltesttype);
-							result = false; /* keep compiler quiet */
+							result = false; /* 避免编译器警告 */
 							break;
 					}
 
@@ -4088,11 +3850,9 @@ eval_const_expressions_mutator(Node *node,
 		case T_BooleanTest:
 			{
 				/*
-				 * This case could be folded into the generic handling used
-				 * for ArrayExpr etc.  But because the simplification logic is
-				 * so trivial, applying evaluate_expr() to perform it would be
-				 * a heavy overhead.  BooleanTest is probably common enough to
-				 * justify keeping this bespoke implementation.
+				 * 此分支本可以并入 ArrayExpr 等使用的通用处理中。但因为简化逻辑如此简单，
+				 * 调用 evaluate_expr() 来执行它会带来沉重的开销。BooleanTest 大概足够常见，
+				 * 值得保留这一专门实现。
 				 */
 				BooleanTest *btest = (BooleanTest *) node;
 				BooleanTest *newbtest;
@@ -4103,7 +3863,7 @@ eval_const_expressions_mutator(Node *node,
 				if (arg && IsA(arg, Const))
 				{
 					/*
-					 * If arg is Const, simplify to constant.
+					 * 如果 arg 是 Const，简化为常量。
 					 */
 					Const	   *carg = (Const *) arg;
 					bool		result;
@@ -4135,7 +3895,7 @@ eval_const_expressions_mutator(Node *node,
 						default:
 							elog(ERROR, "unrecognized booltesttype: %d",
 								 (int) btest->booltesttype);
-							result = false; /* keep compiler quiet */
+							result = false; /* 避免编译器警告 */
 							break;
 					}
 
@@ -4146,8 +3906,7 @@ eval_const_expressions_mutator(Node *node,
 										NOTNULL_SOURCE_HASHTABLE))
 				{
 					/*
-					 * If arg is proven non-nullable, simplify to boolean
-					 * expression or constant.
+					 * 如果 arg 已证明非空，简化为布尔表达式或常量。
 					 */
 					switch (btest->booltesttype)
 					{
@@ -4181,14 +3940,12 @@ eval_const_expressions_mutator(Node *node,
 		case T_CoerceToDomain:
 			{
 				/*
-				 * If the domain currently has no constraints, we replace the
-				 * CoerceToDomain node with a simple RelabelType, which is
-				 * both far faster to execute and more amenable to later
-				 * optimization.  We must then mark the plan as needing to be
-				 * rebuilt if the domain's constraints change.
+				 * 如果该域当前没有约束，我们就用一个简单的 RelabelType 替换 CoerceToDomain
+				 * 节点，这样既执行得快得多，也更易于后续优化。然后我们必须将计划标记为在域
+				 * 约束发生变化时需要重建。
 				 *
-				 * Also, in estimation mode, always replace CoerceToDomain
-				 * nodes, effectively assuming that the coercion will succeed.
+				 * 此外，在估算模式下，总是替换 CoerceToDomain 节点，相当于假设强制转换会
+				 * 成功。
 				 */
 				CoerceToDomain *cdomain = (CoerceToDomain *) node;
 				CoerceToDomain *newcdomain;
@@ -4199,12 +3956,12 @@ eval_const_expressions_mutator(Node *node,
 				if (context->estimate ||
 					!DomainHasConstraints(cdomain->resulttype, NULL))
 				{
-					/* Record dependency, if this isn't estimation mode */
+					/* 如果不是估算模式，则记录依赖 */
 					if (context->root && !context->estimate)
 						record_plan_type_dependency(context->root,
 													cdomain->resulttype);
 
-					/* Generate RelabelType to substitute for CoerceToDomain */
+					/* 生成 RelabelType 以替代 CoerceToDomain */
 					return applyRelabelType(arg,
 											cdomain->resulttype,
 											cdomain->resulttypmod,
@@ -4228,20 +3985,16 @@ eval_const_expressions_mutator(Node *node,
 				PlaceHolderVar *phv = (PlaceHolderVar *) node;
 
 				/*
-				 * Leave a PHV of an upper query level alone: its expression
-				 * belongs to that level, which has already preprocessed it.
-				 * But we do copy the subtree, just to conform to this
-				 * function's API spec.
+				 * 不要改动上层查询层级的 PHV：它的表达式属于那一层级，且已经由该层级预处理
+				 * 过了。但我们确实会拷贝子树，只是为了符合此函数的 API 规范。
 				 */
 				if (phv->phlevelsup > 0)
 					return copyObject(node);
 
 				/*
-				 * In estimation mode, just strip the PlaceHolderVar node
-				 * altogether; this amounts to estimating that the contained
-				 * value won't be forced to null by an outer join.  In regular
-				 * mode we just use the default behavior (ie, simplify the
-				 * expression but leave the PlaceHolderVar node intact).
+				 * 在估算模式下，直接剥离整个 PlaceHolderVar 节点；这相当于估计其包含的值
+				 * 不会被外连接置空。在常规模式下，我们只使用默认行为（即简化表达式但保留
+				 * PlaceHolderVar 节点完好无损）。
 				 */
 				if (context->estimate)
 					return eval_const_expressions_mutator((Node *) phv->phexpr,
@@ -4263,16 +4016,12 @@ eval_const_expressions_mutator(Node *node,
 				newcre->location = cre->location;
 
 				/*
-				 * In case of a nested ConvertRowtypeExpr, we can convert the
-				 * leaf row directly to the topmost row format without any
-				 * intermediate conversions. (This works because
-				 * ConvertRowtypeExpr is used only for child->parent
-				 * conversion in inheritance trees, which works by exact match
-				 * of column name, and a column absent in an intermediate
-				 * result can't be present in the final result.)
+				 * 对于嵌套的 ConvertRowtypeExpr，我们可以将叶子行直接转换为最顶层的行格式，
+				 * 而无需任何中间转换。（这之所以可行，是因为 ConvertRowtypeExpr 仅用于
+				 * 继承树中的子到父转换，该转换按列名精确匹配，而中间结果中不存在的列不可能
+				 * 出现在最终结果中。）
 				 *
-				 * No need to check more than one level deep, because the
-				 * above recursion will have flattened anything else.
+				 * 无需检查超过一层深度，因为上面的递归已经展平了其他所有嵌套。
 				 */
 				if (arg != NULL && IsA(arg, ConvertRowtypeExpr))
 				{
@@ -4281,8 +4030,7 @@ eval_const_expressions_mutator(Node *node,
 					arg = (Node *) argcre->arg;
 
 					/*
-					 * Make sure an outer implicit conversion can't hide an
-					 * inner explicit one.
+					 * 确保外层隐式转换不会掩盖内层显式转换。
 					 */
 					if (newcre->convertformat == COERCE_IMPLICIT_CAST)
 						newcre->convertformat = argcre->convertformat;
@@ -4299,23 +4047,20 @@ eval_const_expressions_mutator(Node *node,
 	}
 
 	/*
-	 * For any node type not handled above, copy the node unchanged but
-	 * const-simplify its subexpressions.  This is the correct thing for node
-	 * types whose behavior might change between planning and execution, such
-	 * as CurrentOfExpr.  It's also a safe default for new node types not
-	 * known to this routine.
+	 * 对于上面未处理的任何节点类型，原样拷贝节点但对其子表达式做常量简化。
+	 * 对于行为在规划和执行之间可能变化的节点类型（例如 CurrentOfExpr），这是
+	 * 正确的做法。对于本例程不认识的新节点类型，这也是安全的默认做法。
 	 */
 	return ece_generic_processing(node);
 }
 
 /*
- * Subroutine for eval_const_expressions: check for non-Const nodes.
+ * eval_const_expressions 的子例程：检查非 Const 节点。
  *
- * We can abort recursion immediately on finding a non-Const node.  This is
- * critical for performance, else eval_const_expressions_mutator would take
- * O(N^2) time on non-simplifiable trees.  However, we do need to descend
- * into List nodes since expression_tree_walker sometimes invokes the walker
- * function directly on List subtrees.
+ * 一旦发现非 Const 节点就可以立即中止递归。这对性能至关重要，否则
+ * eval_const_expressions_mutator 在不可简化的树上会消耗 O(N^2) 时间。不过
+ * 我们确实需要下降进入 List 节点，因为 expression_tree_walker 有时会直接在
+ * List 子树上调用遍历函数。
  */
 static bool
 contain_non_const_walker(Node *node, void *context)
@@ -4326,12 +4071,12 @@ contain_non_const_walker(Node *node, void *context)
 		return false;
 	if (IsA(node, List))
 		return expression_tree_walker(node, contain_non_const_walker, context);
-	/* Otherwise, abort the tree traversal and return true */
+	/* 否则，中止树遍历并返回 true */
 	return true;
 }
 
 /*
- * Subroutine for eval_const_expressions: check if a function is OK to evaluate
+ * eval_const_expressions 的子例程：检查函数是否允许求值
  */
 static bool
 ece_function_is_safe(Oid funcid, eval_const_expressions_context *context)
@@ -4339,11 +4084,9 @@ ece_function_is_safe(Oid funcid, eval_const_expressions_context *context)
 	char		provolatile = func_volatile(funcid);
 
 	/*
-	 * Ordinarily we are only allowed to simplify immutable functions. But for
-	 * purposes of estimation, we consider it okay to simplify functions that
-	 * are merely stable; the risk that the result might change from planning
-	 * time to execution time is worth taking in preference to not being able
-	 * to estimate the value at all.
+	 * 通常我们只允许简化 immutable 函数。但为了估算，我们认为简化仅是 stable
+	 * 的函数也是可以接受的；结果在规划期与执行期之间可能发生变化的风险，比起
+	 * 完全无法估算该值来说是值得冒的。
 	 */
 	if (provolatile == PROVOLATILE_IMMUTABLE)
 		return true;
@@ -4353,23 +4096,21 @@ ece_function_is_safe(Oid funcid, eval_const_expressions_context *context)
 }
 
 /*
- * Subroutine for eval_const_expressions: process arguments of an OR clause
+ * eval_const_expressions 的子例程：处理 OR 子句的参数
  *
- * This includes flattening of nested ORs as well as recursion to
- * eval_const_expressions to simplify the OR arguments.
+ * 这包括展平嵌套的 OR，以及递归调用 eval_const_expressions 来简化 OR 参数。
  *
- * After simplification, OR arguments are handled as follows:
- *		non constant: keep
- *		FALSE: drop (does not affect result)
- *		TRUE: force result to TRUE
- *		NULL: keep only one
- * We must keep one NULL input because OR expressions evaluate to NULL when no
- * input is TRUE and at least one is NULL.  We don't actually include the NULL
- * here, that's supposed to be done by the caller.
+ * 简化之后，OR 参数按如下方式处理：
+ * 		非常量：保留
+ * 		FALSE：丢弃（不影响结果）
+ * 		TRUE：强制结果为 TRUE
+ * 		NULL：仅保留一个
+ * 我们必须保留一个 NULL 输入，因为当没有输入为 TRUE 且至少有一个为 NULL
+ * 时，OR 表达式求值结果为 NULL。这里我们实际上并不把 NULL 加入结果，这应
+ * 由调用方完成。
  *
- * The output arguments *haveNull and *forceTrue must be initialized false
- * by the caller.  They will be set true if a NULL constant or TRUE constant,
- * respectively, is detected anywhere in the argument list.
+ * 输出参数 *haveNull 和 *forceTrue 必须由调用方初始化为 false。如果在参数
+ * 列表的任意位置检测到 NULL 常量或 TRUE 常量，它们将分别被设为 true。
  */
 static List *
 simplify_or_arguments(List *args,
@@ -4380,15 +4121,13 @@ simplify_or_arguments(List *args,
 	List	   *unprocessed_args;
 
 	/*
-	 * We want to ensure that any OR immediately beneath another OR gets
-	 * flattened into a single OR-list, so as to simplify later reasoning.
+	 * 我们希望确保紧跟在另一个 OR 下方的任何 OR 都被展平为单个 OR 列表，以便
+	 * 简化后续推理。
 	 *
-	 * To avoid stack overflow from recursion of eval_const_expressions, we
-	 * resort to some tenseness here: we keep a list of not-yet-processed
-	 * inputs, and handle flattening of nested ORs by prepending to the to-do
-	 * list instead of recursing.  Now that the parser generates N-argument
-	 * ORs from simple lists, this complexity is probably less necessary than
-	 * it once was, but we might as well keep the logic.
+	 * 为避免 eval_const_expressions 递归导致栈溢出，我们在这里采取了一些比较
+	 * 紧张的写法：维护一个尚未处理的输入列表，通过将子项前置到待办列表而非递归
+	 * 来处理嵌套 OR 的展平。现在解析器会从简单列表生成 N 参数 OR，因此这种
+	 * 复杂度可能不像过去那么必要了，但我们不妨保留该逻辑。
 	 */
 	unprocessed_args = list_copy(args);
 	while (unprocessed_args)
@@ -4397,26 +4136,25 @@ simplify_or_arguments(List *args,
 
 		unprocessed_args = list_delete_first(unprocessed_args);
 
-		/* flatten nested ORs as per above comment */
+		/* 按上述注释展平嵌套的 OR */
 		if (is_orclause(arg))
 		{
 			List	   *subargs = ((BoolExpr *) arg)->args;
 			List	   *oldlist = unprocessed_args;
 
 			unprocessed_args = list_concat_copy(subargs, unprocessed_args);
-			/* perhaps-overly-tense code to avoid leaking old lists */
+			/* 也许过于紧张的代码，用于避免泄漏旧列表 */
 			list_free(oldlist);
 			continue;
 		}
 
-		/* If it's not an OR, simplify it */
+		/* 如果不是 OR，则简化它 */
 		arg = eval_const_expressions_mutator(arg, context);
 
 		/*
-		 * It is unlikely but not impossible for simplification of a non-OR
-		 * clause to produce an OR.  Recheck, but don't be too tense about it
-		 * since it's not a mainstream case.  In particular we don't worry
-		 * about const-simplifying the input twice, nor about list leakage.
+		 * 简化非 OR 子句产生一个 OR 虽然不太可能，但并非不可能。重新检查一下，
+		 * 不过不必太紧张，因为这不是主流情况。特别是我们不担心把输入常量简化两次，
+		 * 也不担心列表泄漏。
 		 */
 		if (is_orclause(arg))
 		{
@@ -4427,8 +4165,7 @@ simplify_or_arguments(List *args,
 		}
 
 		/*
-		 * OK, we have a const-simplified non-OR argument.  Process it per
-		 * comments above.
+		 * 好的，我们得到了一个已常量简化的非 OR 参数。按上述注释处理它。
 		 */
 		if (IsA(arg, Const))
 		{
@@ -4441,17 +4178,16 @@ simplify_or_arguments(List *args,
 				*forceTrue = true;
 
 				/*
-				 * Once we detect a TRUE result we can just exit the loop
-				 * immediately.  However, if we ever add a notion of
-				 * non-removable functions, we'd need to keep scanning.
+				 * 一旦检测到 TRUE 结果，我们就可以立即退出循环。然而，如果将来我们增加了
+				 * 不可移除函数的概念，就需要继续扫描。
 				 */
 				return NIL;
 			}
-			/* otherwise, we can drop the constant-false input */
+			/* 否则可以丢弃常量 FALSE 输入 */
 			continue;
 		}
 
-		/* else emit the simplified arg into the result list */
+		/* 否则将简化后的参数发出到结果列表 */
 		newargs = lappend(newargs, arg);
 	}
 
@@ -4459,23 +4195,22 @@ simplify_or_arguments(List *args,
 }
 
 /*
- * Subroutine for eval_const_expressions: process arguments of an AND clause
+ * eval_const_expressions 的子例程：处理 AND 子句的参数
  *
- * This includes flattening of nested ANDs as well as recursion to
- * eval_const_expressions to simplify the AND arguments.
+ * 这包括展平嵌套的 AND，以及递归调用 eval_const_expressions 来简化 AND
+ * 参数。
  *
- * After simplification, AND arguments are handled as follows:
- *		non constant: keep
- *		TRUE: drop (does not affect result)
- *		FALSE: force result to FALSE
- *		NULL: keep only one
- * We must keep one NULL input because AND expressions evaluate to NULL when
- * no input is FALSE and at least one is NULL.  We don't actually include the
- * NULL here, that's supposed to be done by the caller.
+ * 简化之后，AND 参数按如下方式处理：
+ * 		非常量：保留
+ * 		TRUE：丢弃（不影响结果）
+ * 		FALSE：强制结果为 FALSE
+ * 		NULL：仅保留一个
+ * 我们必须保留一个 NULL 输入，因为当没有输入为 FALSE 且至少有一个为 NULL
+ * 时，AND 表达式求值结果为 NULL。这里我们实际上并不把 NULL 加入结果，这应
+ * 由调用方完成。
  *
- * The output arguments *haveNull and *forceFalse must be initialized false
- * by the caller.  They will be set true if a null constant or false constant,
- * respectively, is detected anywhere in the argument list.
+ * 输出参数 *haveNull 和 *forceFalse 必须由调用方初始化为 false。如果在参数
+ * 列表的任意位置检测到 NULL 常量或 FALSE 常量，它们将分别被设为 true。
  */
 static List *
 simplify_and_arguments(List *args,
@@ -4485,7 +4220,7 @@ simplify_and_arguments(List *args,
 	List	   *newargs = NIL;
 	List	   *unprocessed_args;
 
-	/* See comments in simplify_or_arguments */
+	/* 参见 simplify_or_arguments 中的注释 */
 	unprocessed_args = list_copy(args);
 	while (unprocessed_args)
 	{
@@ -4493,26 +4228,25 @@ simplify_and_arguments(List *args,
 
 		unprocessed_args = list_delete_first(unprocessed_args);
 
-		/* flatten nested ANDs as per above comment */
+		/* 按上述注释展平嵌套的 AND */
 		if (is_andclause(arg))
 		{
 			List	   *subargs = ((BoolExpr *) arg)->args;
 			List	   *oldlist = unprocessed_args;
 
 			unprocessed_args = list_concat_copy(subargs, unprocessed_args);
-			/* perhaps-overly-tense code to avoid leaking old lists */
+			/* 也许过于紧张的代码，用于避免泄漏旧列表 */
 			list_free(oldlist);
 			continue;
 		}
 
-		/* If it's not an AND, simplify it */
+		/* 如果不是 AND，则简化它 */
 		arg = eval_const_expressions_mutator(arg, context);
 
 		/*
-		 * It is unlikely but not impossible for simplification of a non-AND
-		 * clause to produce an AND.  Recheck, but don't be too tense about it
-		 * since it's not a mainstream case.  In particular we don't worry
-		 * about const-simplifying the input twice, nor about list leakage.
+		 * 简化非 AND 子句产生一个 AND 虽然不太可能，但并非不可能。重新检查一下，
+		 * 不过不必太紧张，因为这不是主流情况。特别是我们不担心把输入常量简化两次，
+		 * 也不担心列表泄漏。
 		 */
 		if (is_andclause(arg))
 		{
@@ -4523,8 +4257,7 @@ simplify_and_arguments(List *args,
 		}
 
 		/*
-		 * OK, we have a const-simplified non-AND argument.  Process it per
-		 * comments above.
+		 * 好的，我们得到了一个已常量简化的非 AND 参数。按上述注释处理它。
 		 */
 		if (IsA(arg, Const))
 		{
@@ -4537,17 +4270,16 @@ simplify_and_arguments(List *args,
 				*forceFalse = true;
 
 				/*
-				 * Once we detect a FALSE result we can just exit the loop
-				 * immediately.  However, if we ever add a notion of
-				 * non-removable functions, we'd need to keep scanning.
+				 * 一旦检测到 FALSE 结果，我们就可以立即退出循环。然而，如果将来我们增加了
+				 * 不可移除函数的概念，就需要继续扫描。
 				 */
 				return NIL;
 			}
-			/* otherwise, we can drop the constant-true input */
+			/* 否则可以丢弃常量 TRUE 输入 */
 			continue;
 		}
 
-		/* else emit the simplified arg into the result list */
+		/* 否则将简化后的参数发出到结果列表 */
 		newargs = lappend(newargs, arg);
 	}
 
@@ -4555,21 +4287,18 @@ simplify_and_arguments(List *args,
 }
 
 /*
- * Subroutine for eval_const_expressions: try to simplify boolean equality
- * or inequality condition
+ * eval_const_expressions 的子例程：尝试简化布尔相等或不等条件
  *
- * Inputs are the operator OID and the simplified arguments to the operator.
- * Returns a simplified expression if successful, or NULL if cannot
- * simplify the expression.
+ * 输入为操作符 OID 以及该操作符已简化的参数。如果成功则返回简化后的表达式，
+ * 如果无法简化则返回 NULL。
  *
- * The idea here is to reduce "x = true" to "x" and "x = false" to "NOT x",
- * or similarly "x <> true" to "NOT x" and "x <> false" to "x".
- * This is only marginally useful in itself, but doing it in constant folding
- * ensures that we will recognize these forms as being equivalent in, for
- * example, partial index matching.
+ * 这里的思路是将 "x = true" 归约为 "x"、将 "x = false" 归约为 "NOT x"，
+ * 或类似地将 "x <> true" 归约为 "NOT x"、将 "x <> false" 归约为 "x"。
+ * 这本身只有微小的用处，但在常量折叠阶段完成它可确保我们在例如部分索引匹配
+ * 时能够将这些形式识别为等价。
  *
- * We come here only if simplify_function has failed; therefore we cannot
- * see two constant inputs, nor a constant-NULL input.
+ * 只有在 simplify_function 失败时我们才会来到这里；因此不可能看到两个常量
+ * 输入，也不可能看到常量 NULL 输入。
  */
 static Node *
 simplify_boolean_equality(Oid opno, List *args)
@@ -4620,25 +4349,20 @@ simplify_boolean_equality(Oid opno, List *args)
 }
 
 /*
- * Subroutine for eval_const_expressions: try to simplify a function call
- * (which might originally have been an operator; we don't care)
+ * eval_const_expressions 的子例程：尝试简化函数调用（原本可能是一个操作符；
+ * 我们不关心）
  *
- * Inputs are the function OID, actual result type OID (which is needed for
- * polymorphic functions), result typmod, result collation, the input
- * collation to use for the function, the original argument list (not
- * const-simplified yet, unless process_args is false), and some flags;
- * also the context data for eval_const_expressions.
+ * 输入为函数 OID、实际结果类型 OID（多态函数需要）、结果 typmod、结果排序
+ * 规则、要用于该函数的输入排序规则、原始参数列表（除非 process_args 为
+ * false，否则尚未常量简化）、以及一些标志；另外还有 eval_const_expressions
+ * 的上下文数据。
  *
- * Returns a simplified expression if successful, or NULL if cannot
- * simplify the function call.
+ * 如果成功则返回简化后的表达式，如果无法简化该函数调用则返回 NULL。
  *
- * This function is also responsible for converting named-notation argument
- * lists into positional notation and/or adding any needed default argument
- * expressions; which is a bit grotty, but it avoids extra fetches of the
- * function's pg_proc tuple.  For this reason, the args list is
- * pass-by-reference.  Conversion and const-simplification of the args list
- * will be done even if simplification of the function call itself is not
- * possible.
+ * 此函数还负责将命名表示法的参数列表转换为位置表示法，和/或添加所需的任何
+ * 默认参数表达式；这有点粗糙，但它避免了额外获取该函数的 pg_proc 元组。
+ * 出于这个原因，args 列表是按引用传递的。即使函数调用本身无法简化，也会完成
+ * args 列表的转换和常量简化。
  */
 static Expr *
 simplify_function(Oid funcid, Oid result_type, int32 result_typmod,
@@ -4652,16 +4376,13 @@ simplify_function(Oid funcid, Oid result_type, int32 result_typmod,
 	Expr	   *newexpr;
 
 	/*
-	 * We have three strategies for simplification: execute the function to
-	 * deliver a constant result, use a transform function to generate a
-	 * substitute node tree, or expand in-line the body of the function
-	 * definition (which only works for simple SQL-language functions, but
-	 * that is a common case).  Each case needs access to the function's
-	 * pg_proc tuple, so fetch it just once.
+	 * 我们有三种简化策略：执行该函数以得到常量结果、使用变换函数生成替代节点树，
+	 * 或内联展开函数定义体（仅适用于简单的 SQL 语言函数，但那是常见情况）。
+	 * 每种情况都需要访问该函数的 pg_proc 元组，因此只获取一次。
 	 *
-	 * Note: the allow_non_const flag suppresses both the second and third
-	 * strategies; so if !allow_non_const, simplify_function can only return a
-	 * Const or NULL.  Argument-list rewriting happens anyway, though.
+	 * 注意：allow_non_const 标志会同时抑制第二种和第三种策略；因此如果
+	 * !allow_non_const，simplify_function 只能返回 Const 或 NULL。不过参数列表
+	 * 的重写无论如何都会发生。
 	 */
 	func_tuple = SearchSysCache1(PROCOID, ObjectIdGetDatum(funcid));
 	if (!HeapTupleIsValid(func_tuple))
@@ -4669,10 +4390,10 @@ simplify_function(Oid funcid, Oid result_type, int32 result_typmod,
 	func_form = (Form_pg_proc) GETSTRUCT(func_tuple);
 
 	/*
-	 * Process the function arguments, unless the caller did it already.
+	 * 处理函数参数，除非调用方已经处理过了。
 	 *
-	 * Here we must deal with named or defaulted arguments, and then
-	 * recursively apply eval_const_expressions to the whole argument list.
+	 * 这里我们必须处理命名参数或默认参数，然后对整个参数列表递归应用
+	 * eval_const_expressions。
 	 */
 	if (process_args)
 	{
@@ -4680,11 +4401,11 @@ simplify_function(Oid funcid, Oid result_type, int32 result_typmod,
 		args = (List *) expression_tree_mutator((Node *) args,
 												eval_const_expressions_mutator,
 												context);
-		/* Argument processing done, give it back to the caller */
+		/* 参数处理完毕，返回给调用方 */
 		*args_p = args;
 	}
 
-	/* Now attempt simplification of the function call proper. */
+	/* 现在尝试简化函数调用本身。 */
 
 	newexpr = evaluate_function(funcid, result_type, result_typmod,
 								result_collid, input_collid,
@@ -4694,11 +4415,9 @@ simplify_function(Oid funcid, Oid result_type, int32 result_typmod,
 	if (!newexpr && allow_non_const && OidIsValid(func_form->prosupport))
 	{
 		/*
-		 * Build a SupportRequestSimplify node to pass to the support
-		 * function, pointing to a dummy FuncExpr node containing the
-		 * simplified arg list.  We use this approach to present a uniform
-		 * interface to the support function regardless of how the target
-		 * function is actually being invoked.
+		 * 构建一个 SupportRequestSimplify 节点传递给支持函数，指向一个包含已简化
+		 * 参数列表的哑 FuncExpr 节点。我们采用这种方式，是为了无论目标函数实际如何
+		 * 调用，都向支持函数呈现统一的接口。
 		 */
 		SupportRequestSimplify req;
 		FuncExpr	fexpr;
@@ -4722,7 +4441,7 @@ simplify_function(Oid funcid, Oid result_type, int32 result_typmod,
 			DatumGetPointer(OidFunctionCall1(func_form->prosupport,
 											 PointerGetDatum(&req)));
 
-		/* catch a possible API misunderstanding */
+		/* 捕获可能出现的 API 误解 */
 		Assert(newexpr != (Expr *) &fexpr);
 	}
 
@@ -4738,13 +4457,10 @@ simplify_function(Oid funcid, Oid result_type, int32 result_typmod,
 
 /*
  * simplify_aggref
- *		Call the Aggref.aggfnoid's prosupport function to allow it to
- *		determine if simplification of the Aggref is possible.  Returns the
- *		newly simplified node if conversion took place; otherwise, returns the
- *		original Aggref.
+ * 		调用 Aggref.aggfnoid 的 prosupport 函数，允许其判断能否简化该
+ * 		Aggref。如果发生了转换，则返回新简化的节点；否则返回原始 Aggref。
  *
- * See SupportRequestSimplifyAggref comments in supportnodes.h for further
- * details.
+ * 更多细节见 supportnodes.h 中 SupportRequestSimplifyAggref 的注释。
  */
 static Node *
 simplify_aggref(Aggref *aggref, eval_const_expressions_context *context)
@@ -4757,8 +4473,7 @@ simplify_aggref(Aggref *aggref, eval_const_expressions_context *context)
 		Node	   *newnode;
 
 		/*
-		 * Build a SupportRequestSimplifyAggref node to pass to the support
-		 * function.
+		 * 构建一个 SupportRequestSimplifyAggref 节点传递给支持函数。
 		 */
 		req.type = T_SupportRequestSimplifyAggref;
 		req.root = context->root;
@@ -4768,8 +4483,7 @@ simplify_aggref(Aggref *aggref, eval_const_expressions_context *context)
 															PointerGetDatum(&req)));
 
 		/*
-		 * We expect the support function to return either a new Node or NULL
-		 * (when simplification isn't possible).
+		 * 我们预期支持函数要么返回一个新 Node，要么返回 NULL（当无法简化时）。
 		 */
 		Assert(newnode != (Node *) aggref || newnode == NULL);
 
@@ -4781,50 +4495,49 @@ simplify_aggref(Aggref *aggref, eval_const_expressions_context *context)
 }
 
 /*
- * var_is_nonnullable: check to see if the Var cannot be NULL
+ * var_is_nonnullable: 检查 Var 是否不可能为 NULL
  *
- * If the Var is defined NOT NULL and meanwhile is not nulled by any outer
- * joins or grouping sets, then we can know that it cannot be NULL.
+ * 如果该 Var 定义为 NOT NULL，且未被任何外连接或分组集置空，那么我们就能
+ * 知道它不可能为 NULL。
  *
- * "source" specifies where we should look for NOT NULL proofs.
+ * "source" 指定我们应从何处查找 NOT NULL 证明。
  */
 bool
 var_is_nonnullable(PlannerInfo *root, Var *var, NotNullSource source)
 {
 	Assert(IsA(var, Var));
 
-	/* skip upper-level Vars */
+	/* 跳过上层 Var */
 	if (var->varlevelsup != 0)
 		return false;
 
-	/* could the Var be nulled by any outer joins or grouping sets? */
+	/* 该 Var 是否可能被任何外连接或分组集置空？ */
 	if (!bms_is_empty(var->varnullingrels))
 		return false;
 
 	/*
-	 * If the Var has a non-default returning type, it could be NULL
-	 * regardless of any NOT NULL constraint.  For example, OLD.col is NULL
-	 * for INSERT, and NEW.col is NULL for DELETE.
+	 * 如果该 Var 具有非默认返回类型，那么无论是否存在任何 NOT NULL 约束，
+	 * 它都可能为 NULL。例如，对于 INSERT，OLD.col 为 NULL；对于 DELETE，
+	 * NEW.col 为 NULL。
 	 */
 	if (var->varreturningtype != VAR_RETURNING_DEFAULT)
 		return false;
 
-	/* system columns cannot be NULL */
+	/* 系统列不可能为 NULL */
 	if (var->varattno < 0)
 		return true;
 
-	/* we don't trust whole-row Vars */
+	/* 我们不信任整行 Var */
 	if (var->varattno == 0)
 		return false;
 
-	/* Check if the Var is defined as NOT NULL. */
+	/* 检查该 Var 是否定义为 NOT NULL。 */
 	switch (source)
 	{
 		case NOTNULL_SOURCE_RELOPT:
 			{
 				/*
-				 * We retrieve the column NOT NULL constraint information from
-				 * the corresponding RelOptInfo.
+				 * 我们从对应的 RelOptInfo 获取列的 NOT NULL 约束信息。
 				 */
 				RelOptInfo *rel;
 				Bitmapset  *notnullattnums;
@@ -4837,23 +4550,20 @@ var_is_nonnullable(PlannerInfo *root, Var *var, NotNullSource source)
 		case NOTNULL_SOURCE_HASHTABLE:
 			{
 				/*
-				 * We retrieve the column NOT NULL constraint information from
-				 * the hash table.
+				 * 我们从哈希表获取列的 NOT NULL 约束信息。
 				 */
 				RangeTblEntry *rte;
 				Bitmapset  *notnullattnums;
 
 				rte = planner_rt_fetch(var->varno, root);
 
-				/* We can only reason about ordinary relations */
+				/* 我们只能对普通关系进行推理 */
 				if (rte->rtekind != RTE_RELATION)
 					return false;
 
 				/*
-				 * We must skip inheritance parent tables, as some child
-				 * tables may have a NOT NULL constraint for a column while
-				 * others may not.  This cannot happen with partitioned
-				 * tables, though.
+				 * 我们必须跳过继承父表，因为部分子表可能对某列有 NOT NULL 约束，而其他子表
+				 * 可能没有。不过分区表不会出现这种情况。
 				 */
 				if (rte->inh && rte->relkind != RELKIND_PARTITIONED_TABLE)
 					return false;
@@ -4865,11 +4575,9 @@ var_is_nonnullable(PlannerInfo *root, Var *var, NotNullSource source)
 		case NOTNULL_SOURCE_CATALOG:
 			{
 				/*
-				 * We check the attnullability field in the tuple descriptor.
-				 * This is necessary rather than checking the attnotnull field
-				 * from the attribute relation, because attnotnull is also set
-				 * for invalid (NOT VALID) NOT NULL constraints, which do not
-				 * guarantee the absence of NULLs.
+				 * 我们检查元组描述符中的 attnullability 字段。必须这样做而不是检查属性关系
+				 * 中的 attnotnull 字段，因为对于无效（NOT VALID）的 NOT NULL 约束，
+				 * attnotnull 也会被设置，而它不能保证不存在 NULL。
 				 */
 				RangeTblEntry *rte;
 				Relation	rel;
@@ -4878,24 +4586,21 @@ var_is_nonnullable(PlannerInfo *root, Var *var, NotNullSource source)
 
 				rte = planner_rt_fetch(var->varno, root);
 
-				/* We can only reason about ordinary relations */
+				/* 我们只能对普通关系进行推理 */
 				if (rte->rtekind != RTE_RELATION)
 					return false;
 
 				/*
-				 * We must skip inheritance parent tables, as some child
-				 * tables may have a NOT NULL constraint for a column while
-				 * others may not.  This cannot happen with partitioned
-				 * tables, though.
+				 * 我们必须跳过继承父表，因为部分子表可能对某列有 NOT NULL 约束，而其他子表
+				 * 可能没有。不过分区表不会出现这种情况。
 				 *
-				 * Note that we need to check if the relation actually has any
-				 * children, as we might not have done that yet.
+				 * 注意我们需要检查该关系是否确实有子表，因为我们可能尚未做过该检查。
 				 */
 				if (rte->inh && has_subclass(rte->relid) &&
 					rte->relkind != RELKIND_PARTITIONED_TABLE)
 					return false;
 
-				/* We need not lock the relation since it was already locked */
+				/* 无需对关系加锁，因为它已经被锁住了 */
 				rel = table_open(rte->relid, NoLock);
 				attr = TupleDescCompactAttr(RelationGetDescr(rel),
 											var->varattno - 1);
@@ -4914,28 +4619,24 @@ var_is_nonnullable(PlannerInfo *root, Var *var, NotNullSource source)
 }
 
 /*
- * expr_is_nonnullable: check to see if the Expr cannot be NULL
+ * expr_is_nonnullable: 检查 Expr 是否不可能为 NULL
  *
- * Returns true iff the given 'expr' cannot produce SQL NULLs.
+ * 当且仅当给定的 "expr" 不可能产生 SQL NULL 时返回 true。
  *
- * source: specifies where we should look for NOT NULL proofs for Vars.
- *	- NOTNULL_SOURCE_RELOPT: Used when RelOptInfos have been generated.  We
- *	retrieve nullability information directly from the RelOptInfo corresponding
- *	to the Var.
- *	- NOTNULL_SOURCE_HASHTABLE: Used when RelOptInfos are not yet available,
- *	but we have already collected relation-level not-null constraints into the
- *	global hash table.
- *	- NOTNULL_SOURCE_CATALOG: Used for raw parse trees where neither
- *	RelOptInfos nor the hash table are available.  In this case, we check the
- *	column's attnullability in the tuple descriptor.
+ * source：指定我们应从何处查找 Var 的 NOT NULL 证明。
+ * 	- NOTNULL_SOURCE_RELOPT：在已生成 RelOptInfo 时使用。我们直接从
+ * 	该 Var 对应的 RelOptInfo 中获取可空性信息。
+ * 	- NOTNULL_SOURCE_HASHTABLE：在尚无 RelOptInfo、但已将关系级非空约束
+ * 	收集到全局哈希表时使用。
+ * 	- NOTNULL_SOURCE_CATALOG：用于既无 RelOptInfo 也无哈希表的原始语法
+ * 	解析树。在这种情况下，我们检查元组描述符中该列的 attnullability。
  *
- * For now, we support only a limited set of expression types.  Support for
- * additional node types can be added in the future.
+ * 目前我们只支持有限的表达式类型集合。未来可以添加对更多节点类型的支持。
  */
 bool
 expr_is_nonnullable(PlannerInfo *root, Expr *expr, NotNullSource source)
 {
-	/* since this function recurses, it could be driven to stack overflow */
+	/* 由于此函数会递归，可能会被驱动至栈溢出 */
 	check_stack_depth();
 
 	switch (nodeTag(expr))
@@ -4951,10 +4652,8 @@ expr_is_nonnullable(PlannerInfo *root, Expr *expr, NotNullSource source)
 		case T_CoalesceExpr:
 			{
 				/*
-				 * A CoalesceExpr returns NULL if and only if all its
-				 * arguments are NULL.  Therefore, we can determine that a
-				 * CoalesceExpr cannot be NULL if at least one of its
-				 * arguments can be proven non-nullable.
+				 * 当且仅当所有参数均为 NULL 时，CoalesceExpr 才返回 NULL。因此，如果至少
+				 * 有一个参数可以证明非空，我们就能确定 CoalesceExpr 不可能为 NULL。
 				 */
 				CoalesceExpr *coalesceexpr = (CoalesceExpr *) expr;
 
@@ -4968,8 +4667,8 @@ expr_is_nonnullable(PlannerInfo *root, Expr *expr, NotNullSource source)
 		case T_MinMaxExpr:
 			{
 				/*
-				 * Like CoalesceExpr, a MinMaxExpr returns NULL only if all
-				 * its arguments evaluate to NULL.
+				 * 与 CoalesceExpr 一样，只有当所有参数求值结果均为 NULL 时，MinMaxExpr
+				 * 才返回 NULL。
 				 */
 				MinMaxExpr *minmaxexpr = (MinMaxExpr *) expr;
 
@@ -4983,18 +4682,17 @@ expr_is_nonnullable(PlannerInfo *root, Expr *expr, NotNullSource source)
 		case T_CaseExpr:
 			{
 				/*
-				 * A CASE expression is non-nullable if all branch results are
-				 * non-nullable.  We must also verify that the default result
-				 * (ELSE) exists and is non-nullable.
+				 * 如果所有分支结果都非空，CASE 表达式就是非空的。我们还必须验证默认结果
+				 * （ELSE）存在且非空。
 				 */
 				CaseExpr   *caseexpr = (CaseExpr *) expr;
 
-				/* The default result must be present and non-nullable */
+				/* 默认结果必须存在且非空 */
 				if (caseexpr->defresult == NULL ||
 					!expr_is_nonnullable(root, caseexpr->defresult, source))
 					return false;
 
-				/* All branch results must be non-nullable */
+				/* 所有分支结果都必须非空 */
 				foreach_ptr(CaseWhen, casewhen, caseexpr->args)
 				{
 					if (!expr_is_nonnullable(root, casewhen->result, source))
@@ -5007,42 +4705,37 @@ expr_is_nonnullable(PlannerInfo *root, Expr *expr, NotNullSource source)
 		case T_ArrayExpr:
 			{
 				/*
-				 * An ARRAY[] expression always returns a valid Array object,
-				 * even if it is empty (ARRAY[]) or contains NULLs
-				 * (ARRAY[NULL]).  It never evaluates to a SQL NULL.
+				 * ARRAY[] 表达式始终返回一个有效的 Array 对象，即使它为空（ARRAY[]）或包含
+				 * NULL（ARRAY[NULL]）。它永远不会求值为 SQL NULL。
 				 */
 				return true;
 			}
 		case T_NullTest:
 			{
 				/*
-				 * An IS NULL / IS NOT NULL expression always returns a
-				 * boolean value.  It never returns SQL NULL.
+				 * IS NULL / IS NOT NULL 表达式始终返回布尔值。它永远不会返回 SQL NULL。
 				 */
 				return true;
 			}
 		case T_BooleanTest:
 			{
 				/*
-				 * A BooleanTest expression always evaluates to a boolean
-				 * value.  It never returns SQL NULL.
+				 * BooleanTest 表达式始终求值为布尔值。它永远不会返回 SQL NULL。
 				 */
 				return true;
 			}
 		case T_DistinctExpr:
 			{
 				/*
-				 * IS DISTINCT FROM never returns NULL, effectively acting as
-				 * though NULL were a normal data value.
+				 * IS DISTINCT FROM 永远不会返回 NULL，实际表现得好像 NULL 是一个普通数据
+				 * 值一样。
 				 */
 				return true;
 			}
 		case T_RelabelType:
 			{
 				/*
-				 * RelabelType does not change the nullability of the data.
-				 * The result is non-nullable if and only if the argument is
-				 * non-nullable.
+				 * RelabelType 不会改变数据的可空性。当且仅当参数非空时，结果非空。
 				 */
 				return expr_is_nonnullable(root, ((RelabelType *) expr)->arg,
 										   source);
@@ -5055,24 +4748,20 @@ expr_is_nonnullable(PlannerInfo *root, Expr *expr, NotNullSource source)
 }
 
 /*
- * expand_function_arguments: convert named-notation args to positional args
- * and/or insert default args, as needed
+ * expand_function_arguments: 根据需要将命名表示法参数转换为位置参数，和/或
+ * 插入默认参数
  *
- * Returns a possibly-transformed version of the args list.
+ * 返回 args 列表可能经过变换的版本。
  *
- * If include_out_arguments is true, then the args list and the result
- * include OUT arguments.
+ * 如果 include_out_arguments 为 true，则 args 列表和结果包含 OUT 参数。
  *
- * The expected result type of the call must be given, for sanity-checking
- * purposes.  Also, we ask the caller to provide the function's actual
- * pg_proc tuple, not just its OID.
+ * 为了健全性检查，必须给定调用的预期结果类型。另外，我们要求调用方提供函数
+ * 实际的 pg_proc 元组，而不仅仅是其 OID。
  *
- * If we need to change anything, the input argument list is copied, not
- * modified.
+ * 如果需要修改任何内容，输入参数列表会被拷贝而不是被修改。
  *
- * Note: this gets applied to operator argument lists too, even though the
- * cases it handles should never occur there.  This should be OK since it
- * will fall through very quickly if there's nothing to do.
+ * 注意：此函数也会应用于操作符参数列表，尽管它处理的情况在那里绝不应该出现。
+ * 这应该没问题，因为如果无事可做，它会很快贯通返回。
  */
 List *
 expand_function_arguments(List *args, bool include_out_arguments,
@@ -5085,12 +4774,10 @@ expand_function_arguments(List *args, bool include_out_arguments,
 	ListCell   *lc;
 
 	/*
-	 * If we are asked to match to OUT arguments, then use the proallargtypes
-	 * array (which includes those); otherwise use proargtypes (which
-	 * doesn't).  Of course, if proallargtypes is null, we always use
-	 * proargtypes.  (Fetching proallargtypes is annoyingly expensive
-	 * considering that we may have nothing to do here, but fortunately the
-	 * common case is include_out_arguments == false.)
+	 * 如果要求我们匹配 OUT 参数，则使用 proallargtypes 数组（它包含 OUT 参数）；
+	 * 否则使用 proargtypes（它不包含）。当然，如果 proallargtypes 为空，我们
+	 * 总是使用 proargtypes。（考虑到我们在这里可能无事可做，获取 proallargtypes
+	 * 的开销高得令人讨厌，但幸好常见情况是 include_out_arguments == false。）
 	 */
 	if (include_out_arguments)
 	{
@@ -5115,7 +4802,7 @@ expand_function_arguments(List *args, bool include_out_arguments,
 		}
 	}
 
-	/* Do we have any named arguments? */
+	/* 是否存在任何命名参数？ */
 	foreach(lc, args)
 	{
 		Node	   *arg = (Node *) lfirst(lc);
@@ -5127,20 +4814,20 @@ expand_function_arguments(List *args, bool include_out_arguments,
 		}
 	}
 
-	/* If so, we must apply reorder_function_arguments */
+	/* 如果是，必须应用 reorder_function_arguments */
 	if (has_named_args)
 	{
 		args = reorder_function_arguments(args, pronargs, func_tuple);
-		/* Recheck argument types and add casts if needed */
+		/* 重新检查参数类型并在需要时添加强制类型转换 */
 		recheck_cast_function_args(args, result_type,
 								   proargtypes, pronargs,
 								   func_tuple);
 	}
 	else if (list_length(args) < pronargs)
 	{
-		/* No named args, but we seem to be short some defaults */
+		/* 没有命名参数，但我们似乎缺少一些默认参数 */
 		args = add_function_defaults(args, pronargs, func_tuple);
-		/* Recheck argument types and add casts if needed */
+		/* 重新检查参数类型并在需要时添加强制类型转换 */
 		recheck_cast_function_args(args, result_type,
 								   proargtypes, pronargs,
 								   func_tuple);
@@ -5150,10 +4837,10 @@ expand_function_arguments(List *args, bool include_out_arguments,
 }
 
 /*
- * reorder_function_arguments: convert named-notation args to positional args
+ * reorder_function_arguments: 将命名表示法参数转换为位置参数
  *
- * This function also inserts default argument values as needed, since it's
- * impossible to form a truly valid positional call without that.
+ * 此函数还会根据需要插入默认参数值，因为不这样做就无法构成真正有效的位置
+ * 调用。
  */
 static List *
 reorder_function_arguments(List *args, int pronargs, HeapTuple func_tuple)
@@ -5169,7 +4856,7 @@ reorder_function_arguments(List *args, int pronargs, HeapTuple func_tuple)
 		elog(ERROR, "too many function arguments");
 	memset(argarray, 0, pronargs * sizeof(Node *));
 
-	/* Deconstruct the argument list into an array indexed by argnumber */
+	/* 将参数列表解构为按 argnumber 索引的数组 */
 	i = 0;
 	foreach(lc, args)
 	{
@@ -5177,7 +4864,7 @@ reorder_function_arguments(List *args, int pronargs, HeapTuple func_tuple)
 
 		if (!IsA(arg, NamedArgExpr))
 		{
-			/* positional argument, assumed to precede all named args */
+			/* 位置参数，假定位于所有命名参数之前 */
 			Assert(argarray[i] == NULL);
 			argarray[i++] = arg;
 		}
@@ -5192,8 +4879,8 @@ reorder_function_arguments(List *args, int pronargs, HeapTuple func_tuple)
 	}
 
 	/*
-	 * Fetch default expressions, if needed, and insert into array at proper
-	 * locations (they aren't necessarily consecutive or all used)
+	 * 如果需要，获取默认表达式并插入到数组的正确位置（它们未必连续，也未必全部
+	 * 都会用到）
 	 */
 	if (nargsprovided < pronargs)
 	{
@@ -5208,7 +4895,7 @@ reorder_function_arguments(List *args, int pronargs, HeapTuple func_tuple)
 		}
 	}
 
-	/* Now reconstruct the args list in proper order */
+	/* 现在按正确顺序重建 args 列表 */
 	args = NIL;
 	for (i = 0; i < pronargs; i++)
 	{
@@ -5220,10 +4907,10 @@ reorder_function_arguments(List *args, int pronargs, HeapTuple func_tuple)
 }
 
 /*
- * add_function_defaults: add missing function arguments from its defaults
+ * add_function_defaults: 从函数的默认值补全缺少的函数参数
  *
- * This is used only when the argument list was positional to begin with,
- * and so we know we just need to add defaults at the end.
+ * 仅当参数列表最初就是位置表示法时才使用此函数，因此我们知道只需在末尾追加
+ * 默认参数。
  */
 static List *
 add_function_defaults(List *args, int pronargs, HeapTuple func_tuple)
@@ -5232,22 +4919,22 @@ add_function_defaults(List *args, int pronargs, HeapTuple func_tuple)
 	List	   *defaults;
 	int			ndelete;
 
-	/* Get all the default expressions from the pg_proc tuple */
+	/* 从 pg_proc 元组获取所有默认表达式 */
 	defaults = fetch_function_defaults(func_tuple);
 
-	/* Delete any unused defaults from the list */
+	/* 从列表中删除所有未使用的默认参数 */
 	ndelete = nargsprovided + list_length(defaults) - pronargs;
 	if (ndelete < 0)
 		elog(ERROR, "not enough default arguments");
 	if (ndelete > 0)
 		defaults = list_delete_first_n(defaults, ndelete);
 
-	/* And form the combined argument list, not modifying the input list */
+	/* 并形成合并后的参数列表，不修改输入列表 */
 	return list_concat_copy(args, defaults);
 }
 
 /*
- * fetch_function_defaults: get function's default arguments as expression list
+ * fetch_function_defaults: 获取函数的默认参数作为表达式列表
  */
 static List *
 fetch_function_defaults(HeapTuple func_tuple)
@@ -5265,19 +4952,15 @@ fetch_function_defaults(HeapTuple func_tuple)
 }
 
 /*
- * recheck_cast_function_args: recheck function args and typecast as needed
- * after adding defaults.
+ * recheck_cast_function_args: 在添加默认参数后重新检查函数参数并按需做类型转换
  *
- * It is possible for some of the defaulted arguments to be polymorphic;
- * therefore we can't assume that the default expressions have the correct
- * data types already.  We have to re-resolve polymorphics and do coercion
- * just like the parser did.
+ * 部分默认参数可能是多态的；因此我们不能假定默认表达式已经具有正确的数据
+ * 类型。我们必须像解析器那样重新解析多态类型并执行强制转换。
  *
- * This should be a no-op if there are no polymorphic arguments,
- * but we do it anyway to be sure.
+ * 如果没有多态参数，这应该是一个空操作，但无论如何我们都会执行以确保安全。
  *
- * Note: if any casts are needed, the args list is modified in-place;
- * caller should have already copied the list structure.
+ * 注意：如果需要任何类型转换，args 列表会被原地修改；调用方应当已经拷贝了
+ * 列表结构。
  */
 static void
 recheck_cast_function_args(List *args, Oid result_type,
@@ -5305,24 +4988,22 @@ recheck_cast_function_args(List *args, Oid result_type,
 											   nargs,
 											   funcform->prorettype,
 											   false);
-	/* let's just check we got the same answer as the parser did ... */
+	/* 检查一下我们得到的结果是否与解析器一致 ... */
 	if (rettype != result_type)
 		elog(ERROR, "function's resolved result type changed during planning");
 
-	/* perform any necessary typecasting of arguments */
+	/* 对参数执行必要的类型转换 */
 	make_fn_arguments(NULL, args, actual_arg_types, declared_arg_types);
 }
 
 /*
- * evaluate_function: try to pre-evaluate a function call
+ * evaluate_function: 尝试预先求值函数调用
  *
- * We can do this if the function is strict and has any constant-null inputs
- * (just return a null constant), or if the function is immutable and has all
- * constant inputs (call it and return the result as a Const node).  In
- * estimation mode we are willing to pre-evaluate stable functions too.
+ * 如果函数是严格的且有任何常量 NULL 输入（直接返回 NULL 常量），或者如果
+ * 函数是不可变的且所有输入都是常量（调用它并将结果作为 Const 节点返回），
+ * 我们就可以这样做。在估算模式下，我们也愿意预先求值稳定（stable）函数。
  *
- * Returns a simplified expression if successful, or NULL if cannot
- * simplify the function.
+ * 如果成功则返回简化后的表达式，如果无法简化该函数则返回 NULL。
  */
 static Expr *
 evaluate_function(Oid funcid, Oid result_type, int32 result_typmod,
@@ -5338,26 +5019,25 @@ evaluate_function(Oid funcid, Oid result_type, int32 result_typmod,
 	FuncExpr   *newexpr;
 
 	/*
-	 * Can't simplify if it returns a set.
+	 * 如果它返回集合，则无法简化。
 	 */
 	if (funcform->proretset)
 		return NULL;
 
 	/*
-	 * Can't simplify if it returns RECORD.  The immediate problem is that it
-	 * will be needing an expected tupdesc which we can't supply here.
+	 * 如果它返回 RECORD，则无法简化。最直接的问题是它需要一个我们在这里无法
+	 * 提供的预期 tupdesc。
 	 *
-	 * In the case where it has OUT parameters, we could build an expected
-	 * tupdesc from those, but there may be other gotchas lurking.  In
-	 * particular, if the function were to return NULL, we would produce a
-	 * null constant with no remaining indication of which concrete record
-	 * type it is.  For now, seems best to leave the function call unreduced.
+	 * 在它有 OUT 参数的情况下，我们可以从那些参数构建预期 tupdesc，但可能还有
+	 * 其他潜在陷阱。特别是，如果函数返回 NULL，我们会生成一个 NULL 常量，而
+	 * 没有任何残留信息表明它属于哪个具体记录类型。目前，似乎最好让该函数调用
+	 * 保持未归约状态。
 	 */
 	if (funcform->prorettype == RECORDOID)
 		return NULL;
 
 	/*
-	 * Check for constant inputs and especially constant-NULL inputs.
+	 * 检查常量输入，尤其是常量 NULL 输入。
 	 */
 	foreach(arg, args)
 	{
@@ -5368,29 +5048,25 @@ evaluate_function(Oid funcid, Oid result_type, int32 result_typmod,
 	}
 
 	/*
-	 * If the function is strict and has a constant-NULL input, it will never
-	 * be called at all, so we can replace the call by a NULL constant, even
-	 * if there are other inputs that aren't constant, and even if the
-	 * function is not otherwise immutable.
+	 * 如果函数是严格的且有常量 NULL 输入，它根本不会被调用，因此我们可以将该
+	 * 调用替换为 NULL 常量，即使还有其他非常量输入，即使该函数本身不是不可变
+	 * 的。
 	 */
 	if (funcform->proisstrict && has_null_input)
 		return (Expr *) makeNullConst(result_type, result_typmod,
 									  result_collid);
 
 	/*
-	 * Otherwise, can simplify only if all inputs are constants. (For a
-	 * non-strict function, constant NULL inputs are treated the same as
-	 * constant non-NULL inputs.)
+	 * 否则，仅当所有输入都是常量时才能简化。（对于非严格函数，常量 NULL 输入
+	 * 与常量非 NULL 输入一视同仁。）
 	 */
 	if (has_nonconst_input)
 		return NULL;
 
 	/*
-	 * Ordinarily we are only allowed to simplify immutable functions. But for
-	 * purposes of estimation, we consider it okay to simplify functions that
-	 * are merely stable; the risk that the result might change from planning
-	 * time to execution time is worth taking in preference to not being able
-	 * to estimate the value at all.
+	 * 通常我们只允许简化 immutable 函数。但为了估算，我们认为简化仅是 stable
+	 * 的函数也是可以接受的；结果在规划期与执行期之间可能发生变化的风险，比起
+	 * 完全无法估算该值来说是值得冒的。
 	 */
 	if (funcform->provolatile == PROVOLATILE_IMMUTABLE)
 		 /* okay */ ;
@@ -5400,17 +5076,17 @@ evaluate_function(Oid funcid, Oid result_type, int32 result_typmod,
 		return NULL;
 
 	/*
-	 * OK, looks like we can simplify this operator/function.
+	 * 好的，看起来我们可以简化该操作符/函数。
 	 *
-	 * Build a new FuncExpr node containing the already-simplified arguments.
+	 * 构建一个新的 FuncExpr 节点，包含已经简化的参数。
 	 */
 	newexpr = makeNode(FuncExpr);
 	newexpr->funcid = funcid;
 	newexpr->funcresulttype = result_type;
 	newexpr->funcretset = false;
 	newexpr->funcvariadic = funcvariadic;
-	newexpr->funcformat = COERCE_EXPLICIT_CALL; /* doesn't matter */
-	newexpr->funccollid = result_collid;	/* doesn't matter */
+	newexpr->funcformat = COERCE_EXPLICIT_CALL; /* 无关紧要 */
+	newexpr->funccollid = result_collid;	/* 无关紧要 */
 	newexpr->inputcollid = input_collid;
 	newexpr->args = args;
 	newexpr->location = -1;
@@ -5420,35 +5096,26 @@ evaluate_function(Oid funcid, Oid result_type, int32 result_typmod,
 }
 
 /*
- * inline_function: try to expand a function call inline
+ * inline_function: 尝试内联展开函数调用
  *
- * If the function is a sufficiently simple SQL-language function
- * (just "SELECT expression"), then we can inline it and avoid the rather
- * high per-call overhead of SQL functions.  Furthermore, this can expose
- * opportunities for constant-folding within the function expression.
+ * 如果函数是一个足够简单的 SQL 语言函数（只是 "SELECT expression"），那么
+ * 我们可以内联它，避免 SQL 函数相当高的逐次调用开销。此外，这还可以在函数
+ * 表达式内部暴露出常量折叠的机会。
  *
- * We have to beware of some special cases however.  A directly or
- * indirectly recursive function would cause us to recurse forever,
- * so we keep track of which functions we are already expanding and
- * do not re-expand them.  Also, if a parameter is used more than once
- * in the SQL-function body, we require it not to contain any volatile
- * functions (volatiles might deliver inconsistent answers) nor to be
- * unreasonably expensive to evaluate.  The expensiveness check not only
- * prevents us from doing multiple evaluations of an expensive parameter
- * at runtime, but is a safety value to limit growth of an expression due
- * to repeated inlining.
+ * 不过我们必须小心一些特殊情况。直接或间接递归的函数会导致我们永远递归，
+ * 因此我们记录已经在展开的函数，不再重复展开它们。此外，如果某个参数在 SQL
+ * 函数体中使用了不止一次，我们要求它不包含任何易变函数（易变函数可能返回
+ * 不一致的答案），也不要求值代价过高。代价检查不仅防止在运行时对高代价参数
+ * 进行多次求值，也是一个安全阀，用于限制因重复内联导致的表达式膨胀。
  *
- * We must also beware of changing the volatility or strictness status of
- * functions by inlining them.
+ * 我们还必须小心不要因内联而改变函数的易变性或严格性状态。
  *
- * Also, at the moment we can't inline functions returning RECORD.  This
- * doesn't work in the general case because it discards information such
- * as OUT-parameter declarations.
+ * 此外，目前我们无法内联返回 RECORD 的函数。这在一般情况下行不通，因为它
+ * 会丢弃诸如 OUT 参数声明之类的信息。
  *
- * Also, context-dependent expression nodes in the argument list are trouble.
+ * 此外，参数列表中的上下文相关表达式节点也是麻烦。
  *
- * Returns a simplified expression if successful, or NULL if cannot
- * simplify the function.
+ * 如果成功则返回简化后的表达式，如果无法简化该函数则返回 NULL。
  */
 static Expr *
 inline_function(Oid funcid, Oid result_type, Oid result_collid,
@@ -5478,8 +5145,8 @@ inline_function(Oid funcid, Oid result_type, Oid result_collid,
 	int			i;
 
 	/*
-	 * Forget it if the function is not SQL-language or has other showstopper
-	 * properties.  (The prokind and nargs checks are just paranoia.)
+	 * 如果函数不是 SQL 语言或具有其他致命阻碍属性，则放弃。（prokind 和 nargs
+	 * 检查只是出于偏执。）
 	 */
 	if (funcform->prolang != SQLlanguageId ||
 		funcform->prokind != PROKIND_FUNCTION ||
@@ -5490,21 +5157,20 @@ inline_function(Oid funcid, Oid result_type, Oid result_collid,
 		funcform->pronargs != list_length(args))
 		return NULL;
 
-	/* Check for recursive function, and give up trying to expand if so */
+	/* 检查是否为递归函数，如果是则放弃尝试展开 */
 	if (list_member_oid(context->active_fns, funcid))
 		return NULL;
 
-	/* Check permission to call function (fail later, if not) */
+	/* 检查调用该函数的权限（若无权限，留到之后失败） */
 	if (object_aclcheck(ProcedureRelationId, funcid, GetUserId(), ACL_EXECUTE) != ACLCHECK_OK)
 		return NULL;
 
-	/* Check whether a plugin wants to hook function entry/exit */
+	/* 检查插件是否希望挂钩函数进入/退出 */
 	if (FmgrHookIsNeeded(funcid))
 		return NULL;
 
 	/*
-	 * Make a temporary memory context, so that we don't leak all the stuff
-	 * that parsing might create.
+	 * 创建一个临时内存上下文，避免泄漏解析过程中可能创建的全部内容。
 	 */
 	mycxt = AllocSetContextCreate(CurrentMemoryContext,
 								  "inline_function",
@@ -5512,28 +5178,26 @@ inline_function(Oid funcid, Oid result_type, Oid result_collid,
 	oldcxt = MemoryContextSwitchTo(mycxt);
 
 	/*
-	 * We need a dummy FuncExpr node containing the already-simplified
-	 * arguments.  (In some cases we don't really need it, but building it is
-	 * cheap enough that it's not worth contortions to avoid.)
+	 * 我们需要一个包含已简化参数的哑 FuncExpr 节点。（某些情况下我们并不真正
+	 * 需要它，但构建它的开销足够低，不值得费力绕开。）
 	 */
 	fexpr = makeNode(FuncExpr);
 	fexpr->funcid = funcid;
 	fexpr->funcresulttype = result_type;
 	fexpr->funcretset = false;
 	fexpr->funcvariadic = funcvariadic;
-	fexpr->funcformat = COERCE_EXPLICIT_CALL;	/* doesn't matter */
-	fexpr->funccollid = result_collid;	/* doesn't matter */
+	fexpr->funcformat = COERCE_EXPLICIT_CALL;	/* 无关紧要 */
+	fexpr->funccollid = result_collid;	/* 无关紧要 */
 	fexpr->inputcollid = input_collid;
 	fexpr->args = args;
 	fexpr->location = -1;
 
-	/* Fetch the function body */
+	/* 获取函数体 */
 	tmp = SysCacheGetAttrNotNull(PROCOID, func_tuple, Anum_pg_proc_prosrc);
 	src = TextDatumGetCString(tmp);
 
 	/*
-	 * Setup error traceback support for ereport().  This is so that we can
-	 * finger the function that bad information came from.
+	 * 为 ereport() 设置错误回溯支持，以便我们能够指出错误信息来自哪个函数。
 	 */
 	callback_arg.proname = NameStr(funcform->proname);
 	callback_arg.prosrc = src;
@@ -5543,7 +5207,7 @@ inline_function(Oid funcid, Oid result_type, Oid result_collid,
 	sqlerrcontext.previous = error_context_stack;
 	error_context_stack = &sqlerrcontext;
 
-	/* If we have prosqlbody, pay attention to that not prosrc */
+	/* 如果存在 prosqlbody，则使用它而非 prosrc */
 	tmp = SysCacheGetAttr(PROCOID,
 						  func_tuple,
 						  Anum_pg_proc_prosqlbody,
@@ -5563,23 +5227,20 @@ inline_function(Oid funcid, Oid result_type, Oid result_collid,
 		querytree = linitial(query_list);
 
 		/*
-		 * Because we'll insist below that the querytree have an empty rtable
-		 * and no sublinks, it cannot have any relation references that need
-		 * to be locked or rewritten.  So we can omit those steps.
+		 * 因为下面我们会坚持要求查询树具有空的 rtable 且没有 sublink，所以它不可能
+		 * 包含任何需要加锁或重写的关系引用。因此我们可以省略这些步骤。
 		 */
 	}
 	else
 	{
-		/* Set up to handle parameters while parsing the function body. */
+		/* 设置以在解析函数体期间处理参数。 */
 		pinfo = prepare_sql_fn_parse_info(func_tuple,
 										  (Node *) fexpr,
 										  input_collid);
 
 		/*
-		 * We just do parsing and parse analysis, not rewriting, because
-		 * rewriting will not affect table-free-SELECT-only queries, which is
-		 * all that we care about.  Also, we can punt as soon as we detect
-		 * more than one command in the function body.
+		 * 我们只做解析和语义分析，不做重写，因为重写不会影响我们唯一关心的无表纯
+		 * SELECT 查询。此外，一旦检测到函数体中有多于一条命令，就可以直接放弃。
 		 */
 		raw_parsetree_list = pg_parse_query(src);
 		if (list_length(raw_parsetree_list) != 1)
@@ -5595,12 +5256,11 @@ inline_function(Oid funcid, Oid result_type, Oid result_collid,
 	}
 
 	/*
-	 * The single command must be a simple "SELECT expression".
+	 * 那条单一命令必须是简单的 "SELECT expression"。
 	 *
-	 * Note: if you change the tests involved in this, see also plpgsql's
-	 * exec_simple_check_plan().  That generally needs to have the same idea
-	 * of what's a "simple expression", so that inlining a function that
-	 * previously wasn't inlined won't change plpgsql's conclusion.
+	 * 注意：如果你修改了此处涉及的测试条件，也请参见 plpgsql 的
+	 * exec_simple_check_plan()。它通常需要对什么是 "简单表达式" 保持相同的
+	 * 认识，以免内联一个以前未内联的函数时改变 plpgsql 的结论。
 	 */
 	if (!IsA(querytree, Query) ||
 		querytree->commandType != CMD_SELECT ||
@@ -5624,56 +5284,50 @@ inline_function(Oid funcid, Oid result_type, Oid result_collid,
 		list_length(querytree->targetList) != 1)
 		goto fail;
 
-	/* If the function result is composite, resolve it */
+	/* 如果函数结果是复合类型，则解析它 */
 	(void) get_expr_result_type((Node *) fexpr,
 								NULL,
 								&rettupdesc);
 
 	/*
-	 * Make sure the function (still) returns what it's declared to.  This
-	 * will raise an error if wrong, but that's okay since the function would
-	 * fail at runtime anyway.  Note that check_sql_fn_retval will also insert
-	 * a coercion if needed to make the tlist expression match the declared
-	 * type of the function.
+	 * 确保该函数（仍然）返回其声明的类型。如果不正确则会报错，但这没关系，因为
+	 * 该函数在运行时无论如何都会失败。注意如果需要，check_sql_fn_retval 还会
+	 * 插入强制类型转换，使目标列表表达式匹配函数的声明类型。
 	 *
-	 * Note: we do not try this until we have verified that no rewriting was
-	 * needed; that's probably not important, but let's be careful.
+	 * 注意：在确认不需要重写之前我们不会尝试此操作；这大概不重要，但还是谨慎
+	 * 一些。
 	 */
 	querytree_list = list_make1(querytree);
 	if (check_sql_fn_retval(list_make1(querytree_list),
 							result_type, rettupdesc,
 							funcform->prokind,
 							false))
-		goto fail;				/* reject whole-tuple-result cases */
+		goto fail;				/* 拒绝整元组结果的情况 */
 
 	/*
-	 * Given the tests above, check_sql_fn_retval shouldn't have decided to
-	 * inject a projection step, but let's just make sure.
+	 * 鉴于上面的测试，check_sql_fn_retval 不应当决定注入投影步骤，但还是确认
+	 * 一下为好。
 	 */
 	if (querytree != linitial(querytree_list))
 		goto fail;
 
-	/* Now we can grab the tlist expression */
+	/* 现在我们可以获取目标列表表达式了 */
 	newexpr = (Node *) ((TargetEntry *) linitial(querytree->targetList))->expr;
 
 	/*
-	 * If the SQL function returns VOID, we can only inline it if it is a
-	 * SELECT of an expression returning VOID (ie, it's just a redirection to
-	 * another VOID-returning function).  In all non-VOID-returning cases,
-	 * check_sql_fn_retval should ensure that newexpr returns the function's
-	 * declared result type, so this test shouldn't fail otherwise; but we may
-	 * as well cope gracefully if it does.
+	 * 如果 SQL 函数返回 VOID，我们仅当它是返回 VOID 的表达式的 SELECT（即只是
+	 * 重定向到另一个返回 VOID 的函数）时才能内联它。在所有非 VOID 返回情况下，
+	 * check_sql_fn_retval 都应确保 newexpr 返回函数声明的结果类型，因此否则
+	 * 该测试不应失败；但万一失败了我们不妨优雅地处理。
 	 */
 	if (exprType(newexpr) != result_type)
 		goto fail;
 
 	/*
-	 * Additional validity checks on the expression.  It mustn't be more
-	 * volatile than the surrounding function (this is to avoid breaking hacks
-	 * that involve pretending a function is immutable when it really ain't).
-	 * If the surrounding function is declared strict, then the expression
-	 * must contain only strict constructs and must use all of the function
-	 * parameters (this is overkill, but an exact analysis is hard).
+	 * 对表达式的额外有效性检查。它的易变性不得高于外围函数（这是为了避免破坏
+	 * 那些假装函数是不可变、而实际上并非如此的变通做法）。如果外围函数声明为
+	 * strict，那么表达式必须只包含严格构造，且必须使用该函数的所有参数（这有些
+	 * 过度严格，但精确分析很困难）。
 	 */
 	if (funcform->provolatile == PROVOLATILE_IMMUTABLE &&
 		contain_mutable_functions(newexpr))
@@ -5687,23 +5341,21 @@ inline_function(Oid funcid, Oid result_type, Oid result_collid,
 		goto fail;
 
 	/*
-	 * If any parameter expression contains a context-dependent node, we can't
-	 * inline, for fear of putting such a node into the wrong context.
+	 * 如果任何参数表达式包含上下文相关节点，我们不能内联，以免将此类节点放入
+	 * 错误的上下文中。
 	 */
 	if (contain_context_dependent_node((Node *) args))
 		goto fail;
 
 	/*
-	 * We may be able to do it; there are still checks on parameter usage to
-	 * make, but those are most easily done in combination with the actual
-	 * substitution of the inputs.  So start building expression with inputs
-	 * substituted.
+	 * 我们也许能够内联；对参数使用情况还有些检查要做，但结合实际输入替换一起
+	 * 完成它们最为方便。因此开始构建已替换输入后的表达式。
 	 */
 	usecounts = (int *) palloc0(funcform->pronargs * sizeof(int));
 	newexpr = substitute_actual_parameters(newexpr, funcform->pronargs,
 										   args, usecounts);
 
-	/* Now check for parameter usage */
+	/* 现在检查参数使用情况 */
 	i = 0;
 	foreach(arg, args)
 	{
@@ -5711,20 +5363,18 @@ inline_function(Oid funcid, Oid result_type, Oid result_collid,
 
 		if (usecounts[i] == 0)
 		{
-			/* Param not used at all: uncool if func is strict */
+			/* 参数完全未使用：如果函数是 strict 的则不妥 */
 			if (funcform->proisstrict)
 				goto fail;
 		}
 		else if (usecounts[i] != 1)
 		{
-			/* Param used multiple times: uncool if expensive or volatile */
+			/* 参数被使用了多次：如果代价高或易变则不妥 */
 			QualCost	eval_cost;
 
 			/*
-			 * We define "expensive" as "contains any subplan or more than 10
-			 * operators".  Note that the subplan search has to be done
-			 * explicitly, since cost_qual_eval() will barf on unplanned
-			 * subselects.
+			 * 我们将 "代价高" 定义为 "包含任何子计划或多于 10 个操作符"。注意子计划
+			 * 搜索必须显式进行，因为 cost_qual_eval() 遇到未规划的子查询会出错。
 			 */
 			if (contain_subplans(param))
 				goto fail;
@@ -5734,8 +5384,7 @@ inline_function(Oid funcid, Oid result_type, Oid result_collid,
 				goto fail;
 
 			/*
-			 * Check volatility last since this is more expensive than the
-			 * above tests
+			 * 最后检查易变性，因为这比上述测试开销更高
 			 */
 			if (contain_volatile_functions(param))
 				goto fail;
@@ -5744,8 +5393,7 @@ inline_function(Oid funcid, Oid result_type, Oid result_collid,
 	}
 
 	/*
-	 * Whew --- we can make the substitution.  Copy the modified expression
-	 * out of the temporary memory context, and clean up.
+	 * 呼 --- 我们可以执行替换了。将修改后的表达式拷贝出临时内存上下文并清理。
 	 */
 	MemoryContextSwitchTo(oldcxt);
 
@@ -5754,10 +5402,9 @@ inline_function(Oid funcid, Oid result_type, Oid result_collid,
 	MemoryContextDelete(mycxt);
 
 	/*
-	 * If the result is of a collatable type, force the result to expose the
-	 * correct collation.  In most cases this does not matter, but it's
-	 * possible that the function result is used directly as a sort key or in
-	 * other places where we expect exprCollation() to tell the truth.
+	 * 如果结果是可应用排序规则的类型，则强制结果暴露正确的排序规则。大多数
+	 * 情况下这无关紧要，但函数结果可能被直接用作排序键，或用于其他我们预期
+	 * exprCollation() 会如实报告的地方。
 	 */
 	if (OidIsValid(result_collid))
 	{
@@ -5776,15 +5423,14 @@ inline_function(Oid funcid, Oid result_type, Oid result_collid,
 	}
 
 	/*
-	 * Since there is now no trace of the function in the plan tree, we must
-	 * explicitly record the plan's dependency on the function.
+	 * 由于计划树中现在已无该函数的痕迹，我们必须显式记录计划对该函数的依赖。
 	 */
 	if (context->root)
 		record_plan_function_dependency(context->root, funcid);
 
 	/*
-	 * Recursively try to simplify the modified expression.  Here we must add
-	 * the current function to the context list of active functions.
+	 * 递归尝试简化修改后的表达式。这里必须将当前函数添加到上下文的活动函数
+	 * 列表中。
 	 */
 	context->active_fns = lappend_oid(context->active_fns, funcid);
 	newexpr = eval_const_expressions_mutator(newexpr, context);
@@ -5794,7 +5440,7 @@ inline_function(Oid funcid, Oid result_type, Oid result_collid,
 
 	return (Expr *) newexpr;
 
-	/* Here if func is not inlinable: release temp memory and return NULL */
+	/* 如果函数不可内联则跳到这里：释放临时内存并返回 NULL */
 fail:
 	MemoryContextSwitchTo(oldcxt);
 	MemoryContextDelete(mycxt);
@@ -5804,7 +5450,7 @@ fail:
 }
 
 /*
- * Replace Param nodes by appropriate actual parameters
+ * 将 Param 节点替换为相应的实际参数
  */
 static Node *
 substitute_actual_parameters(Node *expr, int nargs, List *args,
@@ -5834,18 +5480,18 @@ substitute_actual_parameters_mutator(Node *node,
 		if (param->paramid <= 0 || param->paramid > context->nargs)
 			elog(ERROR, "invalid paramid: %d", param->paramid);
 
-		/* Count usage of parameter */
+		/* 统计参数使用次数 */
 		context->usecounts[param->paramid - 1]++;
 
-		/* Select the appropriate actual arg and replace the Param with it */
-		/* We don't need to copy at this time (it'll get done later) */
+		/* 选择相应的实际参数并用它替换 Param */
+		/* 此时无需拷贝（稍后会做） */
 		return list_nth(context->args, param->paramid - 1);
 	}
 	return expression_tree_mutator(node, substitute_actual_parameters_mutator, context);
 }
 
 /*
- * error context callback to let us supply a call-stack traceback
+ * 错误上下文回调，用于提供调用栈回溯
  */
 static void
 sql_inline_error_callback(void *arg)
@@ -5853,7 +5499,7 @@ sql_inline_error_callback(void *arg)
 	inline_error_callback_arg *callback_arg = (inline_error_callback_arg *) arg;
 	int			syntaxerrposition;
 
-	/* If it's a syntax error, convert to internal syntax error report */
+	/* 如果是语法错误，则转换为内部语法错误报告 */
 	syntaxerrposition = geterrposition();
 	if (syntaxerrposition > 0)
 	{
@@ -5866,10 +5512,10 @@ sql_inline_error_callback(void *arg)
 }
 
 /*
- * evaluate_expr: pre-evaluate a constant expression
+ * evaluate_expr: 预先求值常量表达式
  *
- * We use the executor's routine ExecEvalExpr() to avoid duplication of
- * code and ensure we get the same result as the executor would get.
+ * 我们使用执行器的例程 ExecEvalExpr() 来避免代码重复，并确保得到与执行器
+ * 相同的结果。
  */
 Expr *
 evaluate_expr(Expr *expr, Oid result_type, int32 result_typmod,
@@ -5884,47 +5530,45 @@ evaluate_expr(Expr *expr, Oid result_type, int32 result_typmod,
 	bool		resultTypByVal;
 
 	/*
-	 * To use the executor, we need an EState.
+	 * 要使用执行器，需要一个 EState。
 	 */
 	estate = CreateExecutorState();
 
-	/* We can use the estate's working context to avoid memory leaks. */
+	/* 我们可以使用 estate 的工作上下文来避免内存泄漏。 */
 	oldcontext = MemoryContextSwitchTo(estate->es_query_cxt);
 
-	/* Make sure any opfuncids are filled in. */
+	/* 确保所有 opfuncid 都已填充。 */
 	fix_opfuncids((Node *) expr);
 
 	/*
-	 * Prepare expr for execution.  (Note: we can't use ExecPrepareExpr
-	 * because it'd result in recursively invoking eval_const_expressions.)
+	 * 为执行准备 expr。（注意：不能使用 ExecPrepareExpr，因为那会导致递归调用
+	 * eval_const_expressions。）
 	 */
 	exprstate = ExecInitExpr(expr, NULL);
 
 	/*
-	 * And evaluate it.
+	 * 然后对其进行求值。
 	 *
-	 * It is OK to use a default econtext because none of the ExecEvalExpr()
-	 * code used in this situation will use econtext.  That might seem
-	 * fortuitous, but it's not so unreasonable --- a constant expression does
-	 * not depend on context, by definition, n'est ce pas?
+	 * 使用默认 econtext 是可以的，因为此场景下用到的 ExecEvalExpr() 代码都
+	 * 不会使用 econtext。这看起来似乎很凑巧，但其实也不算不合理 --- 按定义，
+	 * 常量表达式本来就不依赖上下文，不是吗？
 	 */
 	const_val = ExecEvalExprSwitchContext(exprstate,
 										  GetPerTupleExprContext(estate),
 										  &const_is_null);
 
-	/* Get info needed about result datatype */
+	/* 获取有关结果数据类型的必要信息 */
 	get_typlenbyval(result_type, &resultTypLen, &resultTypByVal);
 
-	/* Get back to outer memory context */
+	/* 切回外层内存上下文 */
 	MemoryContextSwitchTo(oldcontext);
 
 	/*
-	 * Must copy result out of sub-context used by expression eval.
+	 * 必须将结果拷贝出表达式求值所使用的子上下文。
 	 *
-	 * Also, if it's varlena, forcibly detoast it.  This protects us against
-	 * storing TOAST pointers into plans that might outlive the referenced
-	 * data.  (makeConst would handle detoasting anyway, but it's worth a few
-	 * extra lines here so that we can do the copy and detoast in one step.)
+	 * 此外，如果它是 varlena，强制对其进行 detoast。这可防止我们在生命周期
+	 * 可能超过所引用数据的计划中存储 TOAST 指针。（makeConst 无论如何都会处理
+	 * detoast，但这里多写几行就能一步完成拷贝和 detoast，还是值得的。）
 	 */
 	if (!const_is_null)
 	{
@@ -5934,11 +5578,11 @@ evaluate_expr(Expr *expr, Oid result_type, int32 result_typmod,
 			const_val = datumCopy(const_val, resultTypByVal, resultTypLen);
 	}
 
-	/* Release all the junk we just created */
+	/* 释放刚才创建的全部临时对象 */
 	FreeExecutorState(estate);
 
 	/*
-	 * Make the constant result node.
+	 * 构建常量结果节点。
 	 */
 	return (Expr *) makeConst(result_type, result_typmod, result_collation,
 							  resultTypLen,
@@ -5949,19 +5593,16 @@ evaluate_expr(Expr *expr, Oid result_type, int32 result_typmod,
 
 /*
  * inline_function_in_from
- *		Attempt to "inline" a function in the FROM clause.
+ * 		尝试 "内联" FROM 子句中的函数。
  *
- * "rte" is an RTE_FUNCTION rangetable entry.  If it represents a call of a
- * function that can be inlined, expand the function and return the
- * substitute Query structure.  Otherwise, return NULL.
+ * "rte" 是一个 RTE_FUNCTION 范围表项。如果它表示一个可内联函数的调用，
+ * 则展开该函数并返回替代的 Query 结构体。否则返回 NULL。
  *
- * We assume that the RTE's expression has already been put through
- * eval_const_expressions(), which among other things will take care of
- * default arguments and named-argument notation.
+ * 我们假定该 RTE 的表达式已经经过 eval_const_expressions()，其中除了其他
+ * 事情外，还会处理默认参数和命名参数表示法。
  *
- * This has a good deal of similarity to inline_function(), but that's
- * for the general-expression case, and there are enough differences to
- * justify separate functions.
+ * 此函数与 inline_function() 有很大相似之处，但后者面向通用表达式情况，
+ * 且两者的差异足以分别实现为独立函数。
  */
 Query *
 inline_function_in_from(PlannerInfo *root, RangeTblEntry *rte)
@@ -5982,16 +5623,15 @@ inline_function_in_from(PlannerInfo *root, RangeTblEntry *rte)
 	Assert(rte->rtekind == RTE_FUNCTION);
 
 	/*
-	 * Guard against infinite recursion during expansion by checking for stack
-	 * overflow.  (There's no need to do more.)
+	 * 通过检查栈溢出来防止展开期间发生无限递归。（无需做更多处理。）
 	 */
 	check_stack_depth();
 
-	/* Fail if the RTE has ORDINALITY - we don't implement that here. */
+	/* 如果 RTE 带有 ORDINALITY 则失败 - 我们在此不实现该功能。 */
 	if (rte->funcordinality)
 		return NULL;
 
-	/* Fail if RTE isn't a single, simple FuncExpr */
+	/* 如果 RTE 不是单个简单的 FuncExpr 则失败 */
 	if (list_length(rte->functions) != 1)
 		return NULL;
 	rtfunc = (RangeTblFunction *) linitial(rte->functions);
@@ -6003,28 +5643,25 @@ inline_function_in_from(PlannerInfo *root, RangeTblEntry *rte)
 	func_oid = fexpr->funcid;
 
 	/*
-	 * Refuse to inline if the arguments contain any volatile functions or
-	 * sub-selects.  Volatile functions are rejected because inlining may
-	 * result in the arguments being evaluated multiple times, risking a
-	 * change in behavior.  Sub-selects are rejected partly for implementation
-	 * reasons (pushing them down another level might change their behavior)
-	 * and partly because they're likely to be expensive and so multiple
-	 * evaluation would be bad.
+	 * 如果参数包含任何易变函数或子查询，则拒绝内联。拒绝易变函数是因为内联可能
+	 * 导致参数被多次求值，从而冒着改变行为的风险。拒绝子查询一部分是出于实现
+	 * 原因（将其再下推一层可能会改变其行为），一部分是因为它们可能代价很高，
+	 * 多次求值会很糟糕。
 	 */
 	if (contain_volatile_functions((Node *) fexpr->args) ||
 		contain_subplans((Node *) fexpr->args))
 		return NULL;
 
-	/* Check permission to call function (fail later, if not) */
+	/* 检查调用该函数的权限（若无权限，留到之后失败） */
 	if (object_aclcheck(ProcedureRelationId, func_oid, GetUserId(), ACL_EXECUTE) != ACLCHECK_OK)
 		return NULL;
 
-	/* Check whether a plugin wants to hook function entry/exit */
+	/* 检查插件是否希望挂钩函数进入/退出 */
 	if (FmgrHookIsNeeded(func_oid))
 		return NULL;
 
 	/*
-	 * OK, let's take a look at the function's pg_proc entry.
+	 * 好的，来看看该函数的 pg_proc 条目。
 	 */
 	func_tuple = SearchSysCache1(PROCOID, ObjectIdGetDatum(func_oid));
 	if (!HeapTupleIsValid(func_tuple))
@@ -6032,8 +5669,7 @@ inline_function_in_from(PlannerInfo *root, RangeTblEntry *rte)
 	funcform = (Form_pg_proc) GETSTRUCT(func_tuple);
 
 	/*
-	 * If the function SETs any configuration parameters, inlining would cause
-	 * us to miss making those changes.
+	 * 如果该函数通过 SET 设置了任何配置参数，内联会导致我们漏掉这些更改。
 	 */
 	if (!heap_attisnull(func_tuple, Anum_pg_proc_proconfig, NULL))
 	{
@@ -6042,22 +5678,21 @@ inline_function_in_from(PlannerInfo *root, RangeTblEntry *rte)
 	}
 
 	/*
-	 * Make a temporary memory context, so that we don't leak all the stuff
-	 * that parsing and rewriting might create.  If we succeed, we'll copy
-	 * just the finished query tree back up to the caller's context.
+	 * 创建一个临时内存上下文，避免泄漏解析和重写可能创建的全部内容。如果成功，
+	 * 我们会仅将完成的查询树拷贝回调用方的上下文。
 	 */
 	mycxt = AllocSetContextCreate(CurrentMemoryContext,
 								  "inline_function_in_from",
 								  ALLOCSET_DEFAULT_SIZES);
 	oldcxt = MemoryContextSwitchTo(mycxt);
 
-	/* Fetch the function body */
+	/* 获取函数体 */
 	tmp = SysCacheGetAttrNotNull(PROCOID, func_tuple, Anum_pg_proc_prosrc);
 	src = TextDatumGetCString(tmp);
 
 	/*
-	 * If the function has an attached support function that can handle
-	 * SupportRequestInlineInFrom, then attempt to inline with that.
+	 * 如果该函数附带了能够处理 SupportRequestInlineInFrom 的支持函数，则尝试
+	 * 用它进行内联。
 	 */
 	if (funcform->prosupport)
 	{
@@ -6074,11 +5709,9 @@ inline_function_in_from(PlannerInfo *root, RangeTblEntry *rte)
 	}
 
 	/*
-	 * Setup error traceback support for ereport().  This is so that we can
-	 * finger the function that bad information came from.  We don't install
-	 * this while running the support function, since it'd be likely to do the
-	 * wrong thing: any parse errors reported during that are very likely not
-	 * against the raw function source text.
+	 * 为 ereport() 设置错误回溯支持，以便我们能够指出错误信息来自哪个函数。
+	 * 运行支持函数期间我们不安装它，因为它很可能做错事：在此期间报告的任何
+	 * 语法错误很可能不是针对原始函数源文本的。
 	 */
 	callback_arg.proname = NameStr(funcform->proname);
 	callback_arg.prosrc = src;
@@ -6089,32 +5722,30 @@ inline_function_in_from(PlannerInfo *root, RangeTblEntry *rte)
 	error_context_stack = &sqlerrcontext;
 
 	/*
-	 * If SupportRequestInlineInFrom didn't work, try our built-in inlining
-	 * mechanism.
+	 * 如果 SupportRequestInlineInFrom 不起作用，则尝试我们内置的内联机制。
 	 */
 	if (!querytree)
 		querytree = inline_sql_function_in_from(root, rtfunc, fexpr,
 												func_tuple, funcform, src);
 
 	if (!querytree)
-		goto fail;				/* no luck there either, fail */
+		goto fail;				/* 那里也没成功，失败 */
 
 	/*
-	 * The result had better be a SELECT Query.
+	 * 结果最好是一个 SELECT Query。
 	 */
 	Assert(IsA(querytree, Query));
 	Assert(querytree->commandType == CMD_SELECT);
 
 	/*
-	 * Looks good --- substitute parameters into the query.
+	 * 看起来不错 --- 将参数替换到查询中。
 	 */
 	querytree = substitute_actual_parameters_in_from(querytree,
 													 funcform->pronargs,
 													 fexpr->args);
 
 	/*
-	 * Copy the modified query out of the temporary memory context, and clean
-	 * up.
+	 * 将修改后的查询拷贝出临时内存上下文并清理。
 	 */
 	MemoryContextSwitchTo(oldcxt);
 
@@ -6125,26 +5756,24 @@ inline_function_in_from(PlannerInfo *root, RangeTblEntry *rte)
 	ReleaseSysCache(func_tuple);
 
 	/*
-	 * We don't have to fix collations here because the upper query is already
-	 * parsed, ie, the collations in the RTE are what count.
+	 * 此处无需修复排序规则，因为上层查询已经被解析过了，也就是说，RTE 中的
+	 * 排序规则才是算数的。
 	 */
 
 	/*
-	 * Since there is now no trace of the function in the plan tree, we must
-	 * explicitly record the plan's dependency on the function.
+	 * 由于计划树中现在已无该函数的痕迹，我们必须显式记录计划对该函数的依赖。
 	 */
 	record_plan_function_dependency(root, func_oid);
 
 	/*
-	 * We must also notice if the inserted query adds a dependency on the
-	 * calling role due to RLS quals.
+	 * 我们还必须注意插入的查询是否因 RLS 过滤条件而增加了对调用角色的依赖。
 	 */
 	if (querytree->hasRowSecurity)
 		root->glob->dependsOnRole = true;
 
 	return querytree;
 
-	/* Here if func is not inlinable: release temp memory and return NULL */
+	/* 如果函数不可内联则跳到这里：释放临时内存并返回 NULL */
 fail:
 	MemoryContextSwitchTo(oldcxt);
 	MemoryContextDelete(mycxt);
@@ -6157,15 +5786,13 @@ fail:
 /*
  * inline_sql_function_in_from
  *
- * This implements inline_function_in_from for SQL-language functions.
- * Returns NULL if the function couldn't be inlined.
+ * 此函数为 SQL 语言函数实现 inline_function_in_from。如果函数无法内联，则
+ * 返回 NULL。
  *
- * The division of labor between here and inline_function_in_from is based
- * on the rule that inline_function_in_from should make all checks that are
- * certain to be required in both this case and the support-function case.
- * Support functions might also want to make checks analogous to the ones
- * made here, but then again they might not, or they might just assume that
- * the function they are attached to can validly be inlined.
+ * 本函数与 inline_function_in_from 之间的分工基于如下规则：
+ * inline_function_in_from 应执行所有在当前情况和支持函数情况下都肯定需要
+ * 的检查。支持函数可能也想执行与此处类似的检查，但也可能不想，或者可能
+ * 直接假定它所附着的函数可以合法地内联。
  */
 static Query *
 inline_sql_function_in_from(PlannerInfo *root,
@@ -6183,22 +5810,19 @@ inline_sql_function_in_from(PlannerInfo *root,
 	TupleDesc	rettupdesc;
 
 	/*
-	 * The function must be declared to return a set, else inlining would
-	 * change the results if the contained SELECT didn't return exactly one
-	 * row.
+	 * 该函数必须声明为返回集合，否则如果其中的 SELECT 未恰好返回一行，内联
+	 * 就会改变结果。
 	 */
 	if (!fexpr->funcretset)
 		return NULL;
 
 	/*
-	 * Forget it if the function is not SQL-language or has other showstopper
-	 * properties.  In particular it mustn't be declared STRICT, since we
-	 * couldn't enforce that.  It also mustn't be VOLATILE, because that is
-	 * supposed to cause it to be executed with its own snapshot, rather than
-	 * sharing the snapshot of the calling query.  We also disallow returning
-	 * SETOF VOID, because inlining would result in exposing the actual result
-	 * of the function's last SELECT, which should not happen in that case.
-	 * (Rechecking prokind, proretset, and pronargs is just paranoia.)
+	 * 如果函数不是 SQL 语言或具有其他致命阻碍属性，则放弃。特别是它不得声明
+	 * 为 STRICT，因为我们无法强制执行这一点。它也不得是 VOLATILE，因为那应当
+	 * 导致它使用自己的快照执行，而不是共享调用查询的快照。我们还禁止返回
+	 * SETOF VOID，因为内联会导致暴露该函数最后一条 SELECT 的实际结果，而在
+	 * 那种情况下不应发生此事。（重新检查 prokind、proretset 和 pronargs 只是
+	 * 出于偏执。）
 	 */
 	if (funcform->prolang != SQLlanguageId ||
 		funcform->prokind != PROKIND_FUNCTION ||
@@ -6210,7 +5834,7 @@ inline_sql_function_in_from(PlannerInfo *root,
 		list_length(fexpr->args) != funcform->pronargs)
 		return NULL;
 
-	/* If we have prosqlbody, pay attention to that not prosrc */
+	/* 如果存在 prosqlbody，则使用它而非 prosrc */
 	sqlbody = SysCacheGetAttr(PROCOID,
 							  func_tuple,
 							  Anum_pg_proc_prosqlbody,
@@ -6228,7 +5852,7 @@ inline_sql_function_in_from(PlannerInfo *root,
 			return NULL;
 		querytree = linitial(querytree_list);
 
-		/* Acquire necessary locks, then apply rewriter. */
+		/* 获取必要的锁，然后应用重写器。 */
 		AcquireRewriteLocks(querytree, true, false);
 		querytree_list = pg_rewrite_query(querytree);
 		if (list_length(querytree_list) != 1)
@@ -6241,18 +5865,16 @@ inline_sql_function_in_from(PlannerInfo *root,
 		List	   *raw_parsetree_list;
 
 		/*
-		 * Set up to handle parameters while parsing the function body.  We
-		 * can use the FuncExpr just created as the input for
-		 * prepare_sql_fn_parse_info.
+		 * 设置以在解析函数体期间处理参数。我们可以将刚创建的 FuncExpr 用作
+		 * prepare_sql_fn_parse_info 的输入。
 		 */
 		pinfo = prepare_sql_fn_parse_info(func_tuple,
 										  (Node *) fexpr,
 										  fexpr->inputcollid);
 
 		/*
-		 * Parse, analyze, and rewrite (unlike inline_function(), we can't
-		 * skip rewriting here).  We can fail as soon as we find more than one
-		 * query, though.
+		 * 解析、分析并重写（与 inline_function() 不同，此处不能跳过重写）。不过
+		 * 一旦发现有多于一个查询，就可以失败返回。
 		 */
 		raw_parsetree_list = pg_parse_query(src);
 		if (list_length(raw_parsetree_list) != 1)
@@ -6268,9 +5890,9 @@ inline_sql_function_in_from(PlannerInfo *root,
 	}
 
 	/*
-	 * Also resolve the actual function result tupdesc, if composite.  If we
-	 * have a coldeflist, believe that; otherwise use get_expr_result_type.
-	 * (This logic should match ExecInitFunctionScan.)
+	 * 如果是复合类型，还要解析实际的函数结果 tupdesc。如果有 coldeflist，就
+	 * 信任它；否则使用 get_expr_result_type。（此逻辑应与
+	 * ExecInitFunctionScan 保持一致。）
 	 */
 	if (rtfunc->funccolnames != NIL)
 	{
@@ -6284,24 +5906,21 @@ inline_sql_function_in_from(PlannerInfo *root,
 		functypclass = get_expr_result_type((Node *) fexpr, NULL, &rettupdesc);
 
 	/*
-	 * The single command must be a plain SELECT.
+	 * 那条单一命令必须是普通 SELECT。
 	 */
 	if (!IsA(querytree, Query) ||
 		querytree->commandType != CMD_SELECT)
 		return NULL;
 
 	/*
-	 * Make sure the function (still) returns what it's declared to.  This
-	 * will raise an error if wrong, but that's okay since the function would
-	 * fail at runtime anyway.  Note that check_sql_fn_retval will also insert
-	 * coercions if needed to make the tlist expression(s) match the declared
-	 * type of the function.  We also ask it to insert dummy NULL columns for
-	 * any dropped columns in rettupdesc, so that the elements of the modified
-	 * tlist match up to the attribute numbers.
+	 * 确保该函数（仍然）返回其声明的类型。如果不正确则会报错，但这没关系，因为
+	 * 该函数在运行时无论如何都会失败。注意如果需要，check_sql_fn_retval 还会
+	 * 插入强制类型转换，使目标列表表达式匹配函数的声明类型。我们还会要求它为
+	 * rettupdesc 中所有已删除的列插入哑 NULL 列，以便修改后的目标列表元素与
+	 * 属性号对齐。
 	 *
-	 * If the function returns a composite type, don't inline unless the check
-	 * shows it's returning a whole tuple result; otherwise what it's
-	 * returning is a single composite column which is not what we need.
+	 * 如果函数返回复合类型，除非检查显示它返回的是整元组结果，否则不要内联；
+	 * 否则它返回的是单个复合列，那不是我们所需要的。
 	 */
 	if (!check_sql_fn_retval(list_make1(querytree_list),
 							 fexpr->funcresulttype, rettupdesc,
@@ -6310,11 +5929,11 @@ inline_sql_function_in_from(PlannerInfo *root,
 		(functypclass == TYPEFUNC_COMPOSITE ||
 		 functypclass == TYPEFUNC_COMPOSITE_DOMAIN ||
 		 functypclass == TYPEFUNC_RECORD))
-		return NULL;			/* reject not-whole-tuple-result cases */
+		return NULL;			/* 拒绝非整元组结果的情况 */
 
 	/*
-	 * check_sql_fn_retval might've inserted a projection step, but that's
-	 * fine; just make sure we use the upper Query.
+	 * check_sql_fn_retval 可能已经插入了一个投影步骤，但这没关系；只需确保
+	 * 我们使用上层的 Query。
 	 */
 	querytree = linitial_node(Query, querytree_list);
 
@@ -6322,10 +5941,10 @@ inline_sql_function_in_from(PlannerInfo *root,
 }
 
 /*
- * Replace Param nodes by appropriate actual parameters
+ * 将 Param 节点替换为相应的实际参数
  *
- * This is just enough different from substitute_actual_parameters()
- * that it needs its own code.
+ * 这与 substitute_actual_parameters() 存在恰好足够多的差异，因此需要独立
+ * 的代码。
  */
 static Query *
 substitute_actual_parameters_in_from(Query *expr, int nargs, List *args)
@@ -6370,8 +5989,7 @@ substitute_actual_parameters_in_from_mutator(Node *node,
 				elog(ERROR, "invalid paramid: %d", param->paramid);
 
 			/*
-			 * Since the parameter is being inserted into a subquery, we must
-			 * adjust levels.
+			 * 由于该参数正在被插入到子查询中，我们必须调整层级。
 			 */
 			result = copyObject(list_nth(context->args, param->paramid - 1));
 			IncrementVarSublevelsUp(result, context->sublevels_up, 0);
@@ -6385,7 +6003,7 @@ substitute_actual_parameters_in_from_mutator(Node *node,
 
 /*
  * pull_paramids
- *		Returns a Bitmapset containing the paramids of all Params in 'expr'.
+ * 		返回一个 Bitmapset，包含 "expr" 中所有 Param 的 paramid。
  */
 Bitmapset *
 pull_paramids(Expr *expr)
@@ -6414,37 +6032,29 @@ pull_paramids_walker(Node *node, Bitmapset **context)
 
 /*
  * expression_has_grouping_conflict
- *	  Detect whether 'expr' would distinguish rows that a grouping mechanism
- *	  (GROUP BY, DISTINCT, DISTINCT ON, window PARTITION BY, or set operation)
- *	  considers equal.
+ * 	  检测 "expr" 是否会区分某个分组机制（GROUP BY、DISTINCT、
+ * 	  DISTINCT ON、窗口 PARTITION BY 或集合操作）视为相等的行。
  *
- * The caller supplies a get_eqop callback (see clauses.h) so the same walker
- * serves every grouping context.  The callback identifies a grouping column by
- * returning a valid eqop for its Var.  A grouping column is safe to reference
- * only if the reference yields the same result for every value the grouping
- * treats as equal.  Otherwise, pushing the clause past the grouping could
- * discard rows that the grouping would have combined into a single group.
+ * 调用方提供一个 get_eqop 回调（见 clauses.h），以便同一个遍历器服务于
+ * 所有分组上下文。该回调通过为其 Var 返回有效的 eqop 来标识分组列。仅当
+ * 某引用对于分组视为相等的每个值都产生相同结果时，引用该分组列才是安全的。
+ * 否则，将该子句下推/越过分组可能会丢弃原本会被分组合并进同一组的行。
  *
- * The reference is provably safe only when the grouping column is a direct
- * operand of a comparison that tests the grouping's own equality.  Such an
- * operand is rejected when the comparison's operator does not have equality
- * semantics compatible with the grouping eqop, or, for a nondeterministic
- * collation, when the comparison applies a collation other than the column's.
+ * 仅当分组列是测试分组自身相等性之比较的直接操作数时，该引用才可证明是安全
+ * 的。当比较操作符的相等语义与分组 eqop 不兼容时，或者对于非确定性排序规则
+ * 而言当比较应用的排序规则不同于该列的排序规则时，这样的操作数会被拒绝。
  *
- * For a nondeterministic collation, every other reference is rejected: a
- * comparison under a different collation, and any function or operator over
- * the column, because we cannot tell whether the function yields the same
- * result for values the grouping treats as equal, and many do not.  A column
- * with a deterministic collation is not restricted this way.
+ * 对于非确定性排序规则，其他所有引用都会被拒绝：使用不同排序规则的比较，
+ * 以及作用于该列上的任何函数或操作符，因为我们无法判断该函数对于分组视为
+ * 相等的值是否产生相同结果，而实际上很多函数并非如此。具有确定性排序规则
+ * 的列不受此限制。
  *
- * This leaves one case uncaught: with a deterministic collation, a function
- * over the column can still feed a finer comparison than the direct-operand
- * check sees, for example record_image_ops over a rebuilt record, or scale()
- * over numeric where two equal values differ in scale.  Catching it would
- * require knowing that a type's equality is bitwise, which we do not test
- * here.
+ * 这会漏掉一种情况：对于确定性排序规则，作用于该列上的函数仍可能馈入一个比
+ * 直接操作数检查所能看到的更精细的比较，例如在重建记录上的 record_image_ops，
+ * 或在 numeric 上的 scale()（两个相等的值可能有不同的标度）。要捕获它就
+ * 需要知道某类型的相等性是否为按位相等，而我们这里并不测试这一点。
  *
- * Returns true if any such conflict exists.
+ * 如果存在任何此类冲突，则返回 true。
  */
 bool
 expression_has_grouping_conflict(Node *expr,
@@ -6464,26 +6074,22 @@ expression_has_grouping_conflict(Node *expr,
 }
 
 /*
- * Walker function for expression_has_grouping_conflict.
+ * expression_has_grouping_conflict 的遍历器函数。
  *
- * A comparison node checks its direct operands with grouping_check_operand,
- * which does not recurse into a grouping-column operand.  A grouping column
- * therefore reaches the Var branch only when it is referenced in some other
- * way: wrapped in a function or other expression, used as the whole qual (a
- * bare boolean column), or used as an operand of an operator that is not a
- * btree/hash member and so is not treated as a comparison here.
+ * 比较节点会使用 grouping_check_operand 检查其直接操作数，且不会递归进入
+ * 分组列操作数。因此，分组列仅在以其他方式被引用时才会到达 Var 分支：被
+ * 包裹在函数或其他表达式中、用作整个过滤条件（裸布尔列），或用作非 btree/
+ * hash 成员（因此在此不被视为比较）之操作符的操作数。
  *
- * Comparison nodes are OpExpr/ScalarArrayOpExpr whose operator is a btree/hash
- * member, and RowCompareExpr (one operator and collation per column).  A
- * simple CASE (CaseExpr with a non-NULL arg) is a comparison in disguise:
- * parse analysis builds each WHEN as "OpExpr(CaseTestExpr op val)", with the
- * CaseTestExpr standing in for the arg.  If the arg is a Var (after looking
- * through RelabelType), it is bound in ctx->case_var while the WHEN
- * conditions are walked and each CaseTestExpr is resolved to it, so the Var
- * is checked exactly as each WHEN uses it.  Any other arg is walked once as
- * a non-operand and its CaseTestExprs are ignored, as are those in an
- * ArrayCoerceExpr's elemexpr and a JsonConstructorExpr's coercion, which
- * stand for something else.
+ * 比较节点是指其操作符为 btree/hash 成员的 OpExpr/ScalarArrayOpExpr，以及
+ * RowCompareExpr（每列一个操作符和排序规则）。简单 CASE（带有非 NULL arg
+ * 的 CaseExpr）是伪装起来的比较：语义分析将每个 WHEN 构建为
+ * "OpExpr(CaseTestExpr op val)"，其中 CaseTestExpr 代替 arg。如果 arg 是
+ * Var（穿透 RelabelType 之后），在遍历 WHEN 条件期间它会被绑定到
+ * ctx->case_var，每个 CaseTestExpr 都会解析为它，因此该 Var 会完全按照每个
+ * WHEN 使用它的方式接受检查。其他任何 arg 都会作为非操作数遍历一次，其
+ * CaseTestExpr 会被忽略；ArrayCoerceExpr 的 elemexpr 和 JsonConstructorExpr
+ * 的 coercion 中的 CaseTestExpr 同样如此，因为它们代表其他东西。
  */
 static bool
 grouping_conflict_walker(Node *node, grouping_walker_ctx *ctx)
@@ -6496,12 +6102,10 @@ grouping_conflict_walker(Node *node, grouping_walker_ctx *ctx)
 		Var		   *var = (Var *) node;
 
 		/*
-		 * A grouping column reaches here when it was not handled as a direct
-		 * operand by a comparison node above (see the function header).  That
-		 * is safe for a deterministic collation, but not for a
-		 * nondeterministic one, where the reference may distinguish values
-		 * the grouping considers equal.  A bare boolean qual is safe too:
-		 * boolean is not collatable, so it takes the deterministic path here.
+		 * 当分组列未被上述比较节点作为直接操作数处理时（见函数头），就会到达这里。
+		 * 这对确定性排序规则是安全的，但对非确定性排序规则不安全，因为该引用可能会
+		 * 区分分组视为相等的值。裸布尔过滤条件也是安全的：boolean 不可应用排序规则，
+		 * 因此在这里会走确定性路径。
 		 */
 		if (OidIsValid(ctx->get_eqop(var, ctx->cb_context)) &&
 			OidIsValid(var->varcollid) &&
@@ -6535,7 +6139,7 @@ grouping_conflict_walker(Node *node, grouping_walker_ctx *ctx)
 		ListCell   *lc_o;
 		ListCell   *lc_c;
 
-		/* Each column is compared under its own operator and inputcollid. */
+		/* 每列都使用其自己的操作符和 inputcollid 进行比较。 */
 		forfour(lc_l, rcexpr->largs,
 				lc_r, rcexpr->rargs,
 				lc_o, rcexpr->opnos,
@@ -6553,9 +6157,8 @@ grouping_conflict_walker(Node *node, grouping_walker_ctx *ctx)
 	else if (IsA(node, CaseTestExpr))
 	{
 		/*
-		 * A direct operand of a comparison is handled by
-		 * grouping_check_operand; any other use is a non-operand reference to
-		 * the Var it stands for, if any.
+		 * 比较的直接操作数由 grouping_check_operand 处理；其他任何用法都是对其所
+		 * 代表之 Var（如果有）的非操作数引用。
 		 */
 		return grouping_conflict_walker((Node *) ctx->case_var, ctx);
 	}
@@ -6568,7 +6171,7 @@ grouping_conflict_walker(Node *node, grouping_walker_ctx *ctx)
 		if (grouping_conflict_walker((Node *) acexpr->arg, ctx))
 			return true;
 
-		/* The CaseTestExpr in elemexpr is an array element, not case_var. */
+		/* elemexpr 中的 CaseTestExpr 是数组元素，而不是 case_var。 */
 		ctx->case_var = NULL;
 		result = grouping_conflict_walker((Node *) acexpr->elemexpr, ctx);
 		ctx->case_var = save_case_var;
@@ -6585,7 +6188,7 @@ grouping_conflict_walker(Node *node, grouping_walker_ctx *ctx)
 		if (grouping_conflict_walker((Node *) ctor->func, ctx))
 			return true;
 
-		/* The CaseTestExpr in coercion is the JSON result, not case_var. */
+		/* coercion 中的 CaseTestExpr 是 JSON 结果，而不是 case_var。 */
 		ctx->case_var = NULL;
 		result = grouping_conflict_walker((Node *) ctor->coercion, ctx);
 		ctx->case_var = save_case_var;
@@ -6598,15 +6201,14 @@ grouping_conflict_walker(Node *node, grouping_walker_ctx *ctx)
 		Var		   *save_case_var = ctx->case_var;
 		bool		result = false;
 
-		/* Look through RelabelType to find a direct Var arg. */
+		/* 穿透 RelabelType 查找直接的 Var arg。 */
 		while (arg && IsA(arg, RelabelType))
 			arg = (Node *) ((RelabelType *) arg)->arg;
 
 		/*
-		 * A Var arg needs no walk of its own: each WHEN condition refers to
-		 * it through a CaseTestExpr, which is resolved to the Var and checked
-		 * as the WHEN uses it.  Any other arg is a non-operand reference in
-		 * its own right: walk it once here and ignore its CaseTestExprs.
+		 * Var arg 本身无需遍历：每个 WHEN 条件都通过 CaseTestExpr 引用它，而
+		 * CaseTestExpr 会被解析为该 Var 并按 WHEN 使用它的方式接受检查。其他任何
+		 * arg 本身都是非操作数引用：在这里遍历它一次并忽略其 CaseTestExpr。
 		 */
 		if (arg && IsA(arg, Var))
 			ctx->case_var = (Var *) arg;
@@ -6628,7 +6230,7 @@ grouping_conflict_walker(Node *node, grouping_walker_ctx *ctx)
 		if (result)
 			return true;
 
-		/* The results and the default result contain no CaseTestExpr. */
+		/* 结果和默认结果不包含 CaseTestExpr。 */
 		foreach_node(CaseWhen, cw, cexpr->args)
 		{
 			if (grouping_conflict_walker((Node *) cw->result, ctx))
@@ -6642,8 +6244,8 @@ grouping_conflict_walker(Node *node, grouping_walker_ctx *ctx)
 
 /*
  * grouping_check_operands
- *		Check every argument of a comparison node as a direct operand of the
- *		comparison's operator 'opno' and collation 'inputcollid'.
+ * 		将比较节点的每个参数作为该比较的操作符 "opno" 和排序规则
+ * 		"inputcollid" 的直接操作数进行检查。
  */
 static bool
 grouping_check_operands(Oid opno, Oid inputcollid, List *args,
@@ -6661,16 +6263,14 @@ grouping_check_operands(Oid opno, Oid inputcollid, List *args,
 
 /*
  * grouping_check_operand
- *		Handle one operand 'arg' of a comparison with operator 'opno' and
- *		collation 'inputcollid'.
+ * 		处理使用操作符 "opno" 和排序规则 "inputcollid" 的比较中的一个操作数
+ * 		"arg"。
  *
- * If 'arg' is a grouping column (after looking through RelabelType, or through
- * a CaseTestExpr to the Var it stands for), verify that comparison's operator
- * has equality semantics compatible with the grouping eqop and, for a
- * nondeterministic collation, that it uses the same collation; such a direct
- * operand is then fully handled and is not recursed into.  Any other operand
- * is walked normally, so a grouping column buried inside it is seen as a
- * non-operand reference.
+ * 如果 "arg" 是分组列（在穿透 RelabelType 之后，或通过 CaseTestExpr 穿透到
+ * 它所代表的 Var），则验证比较操作符的相等语义是否与分组 eqop 兼容，并且对于
+ * 非确定性排序规则验证是否使用了相同的排序规则；这样的直接操作数随后就已完全
+ * 处理完毕，不再递归进入。其他任何操作数都会正常遍历，因此埋在其中的分组列
+ * 会被视为非操作数引用。
  */
 static bool
 grouping_check_operand(Node *arg, Oid opno, Oid inputcollid,
@@ -6691,27 +6291,25 @@ grouping_check_operand(Node *arg, Oid opno, Oid inputcollid,
 
 		if (OidIsValid(grouping_eqop))
 		{
-			/* incompatible equality semantics */
+			/* 不兼容的相等语义 */
 			if (!equality_ops_are_compatible(opno, grouping_eqop))
 				return true;
-			/* nondeterministic collation compared under a different collation */
+			/* 非确定性排序规则在不同排序规则下进行比较 */
 			if (OidIsValid(var->varcollid) &&
 				!get_collation_isdeterministic(var->varcollid) &&
 				inputcollid != var->varcollid)
 				return true;
 		}
-		return false;			/* direct operand handled; do not recurse */
+		return false;			/* 直接操作数已处理；不要递归 */
 	}
 
 	return grouping_conflict_walker(arg, ctx);
 }
 
 /*
- * Build ScalarArrayOpExpr on top of 'exprs.' 'haveNonConst' indicates
- * whether at least one of the expressions is not Const.  When it's false,
- * the array constant is built directly; otherwise, we have to build a child
- * ArrayExpr. The 'exprs' list gets freed if not directly used in the output
- * expression tree.
+ * 在 "exprs" 之上构建 ScalarArrayOpExpr。"haveNonConst" 指示是否至少有一个
+ * 表达式不是 Const。为 false 时直接构建数组常量；否则必须构建子 ArrayExpr。
+ * 如果未直接用于输出表达式树，则释放 "exprs" 列表。
  */
 ScalarArrayOpExpr *
 make_SAOP_expr(Oid oper, Node *leftexpr, Oid coltype, Oid arraycollid,
@@ -6725,15 +6323,14 @@ make_SAOP_expr(Oid oper, Node *leftexpr, Oid coltype, Oid arraycollid,
 		return NULL;
 
 	/*
-	 * Assemble an array from the list of constants.  It seems more profitable
-	 * to build a const array.  But in the presence of other nodes, we don't
-	 * have a specific value here and must employ an ArrayExpr instead.
+	 * 从常量列表组装数组。构建常量数组似乎更划算。但在存在其他节点的情况下，
+	 * 我们在这里没有具体值，必须改用 ArrayExpr。
 	 */
 	if (haveNonConst)
 	{
 		ArrayExpr  *arrayExpr = makeNode(ArrayExpr);
 
-		/* array_collid will be set by parse_collate.c */
+		/* array_collid 将由 parse_collate.c 设置 */
 		arrayExpr->element_typeid = coltype;
 		arrayExpr->array_typeid = arraytype;
 		arrayExpr->multidims = false;
@@ -6775,7 +6372,7 @@ make_SAOP_expr(Oid oper, Node *leftexpr, Oid coltype, Oid arraycollid,
 		list_free(exprs);
 	}
 
-	/* Build the SAOP expression node */
+	/* 构建 SAOP 表达式节点 */
 	saopexpr = makeNode(ScalarArrayOpExpr);
 	saopexpr->opno = oper;
 	saopexpr->opfuncid = get_opcode(oper);

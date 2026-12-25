@@ -1,15 +1,13 @@
 /*-------------------------------------------------------------------------
  *
  * nodeUnique.c
- *	  Routines to handle unique'ing of queries where appropriate
+ * 	  在适当时处理查询去重的例程
  *
- * Unique is a very simple node type that just filters out duplicate
- * tuples from a stream of sorted tuples from its subplan.  It's essentially
- * a dumbed-down form of Group: the duplicate-removal functionality is
- * identical.  However, Unique doesn't do projection nor qual checking,
- * so it's marginally more efficient for cases where neither is needed.
- * (It's debatable whether the savings justifies carrying two plan node
- * types, though.)
+ * Unique 是一种非常简单的节点类型，仅从子计划产生的已排序元组流中
+ * 过滤掉重复元组。它本质上是简化版的 Group：去重功能完全相同。
+ * 但 Unique 不执行投影，也不进行过滤条件（qual）检查，因此在两者都
+ * 不需要的情况下效率略高。（不过，这点节省是否值得维护两种计划节点
+ * 类型，仍有待商榷。）
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -21,14 +19,13 @@
  *-------------------------------------------------------------------------
  */
 /*
- * INTERFACE ROUTINES
- *		ExecUnique		- generate a unique'd temporary relation
- *		ExecInitUnique	- initialize node and subnodes
- *		ExecEndUnique	- shutdown node and subnodes
+ * 接口例程
+ * 		ExecUnique		- 生成去重后的临时关系
+ * 		ExecInitUnique	- 初始化节点及子节点
+ * 		ExecEndUnique	- 关闭节点及子节点
  *
- * NOTES
- *		Assumes tuples returned from subplan arrive in
- *		sorted order.
+ * 说明
+ * 		假定从子计划返回的元组按排序顺序到达。
  */
 
 #include "postgres.h"
@@ -39,10 +36,10 @@
 
 
 /* ----------------------------------------------------------------
- *		ExecUnique
+ * 		ExecUnique
  * ----------------------------------------------------------------
  */
-static TupleTableSlot *			/* return: a tuple or NULL */
+static TupleTableSlot *			/* 返回：一个元组或 NULL */
 ExecUnique(PlanState *pstate)
 {
 	UniqueState *node = castNode(UniqueState, pstate);
@@ -54,39 +51,37 @@ ExecUnique(PlanState *pstate)
 	CHECK_FOR_INTERRUPTS();
 
 	/*
-	 * get information from the node
+	 * 从节点获取信息
 	 */
 	outerPlan = outerPlanState(node);
 	resultTupleSlot = node->ps.ps_ResultTupleSlot;
 
 	/*
-	 * now loop, returning only non-duplicate tuples. We assume that the
-	 * tuples arrive in sorted order so we can detect duplicates easily. The
-	 * first tuple of each group is returned.
+	 * 现在循环执行，仅返回不重复的元组。我们假定元组按排序顺序到达，
+	 * 因此可以轻松检测重复项。每组只返回第一个元组。
 	 */
 	for (;;)
 	{
 		/*
-		 * fetch a tuple from the outer subplan
+		 * 从外层子计划获取一个元组
 		 */
 		slot = ExecProcNode(outerPlan);
 		if (TupIsNull(slot))
 		{
-			/* end of subplan, so we're done */
+			/* 子计划已结束，因此我们完成处理 */
 			ExecClearTuple(resultTupleSlot);
 			return NULL;
 		}
 
 		/*
-		 * Always return the first tuple from the subplan.
+		 * 始终返回子计划的第一个元组。
 		 */
 		if (TupIsNull(resultTupleSlot))
 			break;
 
 		/*
-		 * Else test if the new tuple and the previously returned tuple match.
-		 * If so then we loop back and fetch another new tuple from the
-		 * subplan.
+		 * 否则测试新元组是否与上一个已返回的元组匹配。
+		 * 如果匹配，则循环回去并从子计划获取另一个新元组。
 		 */
 		econtext->ecxt_innertuple = slot;
 		econtext->ecxt_outertuple = resultTupleSlot;
@@ -95,19 +90,17 @@ ExecUnique(PlanState *pstate)
 	}
 
 	/*
-	 * We have a new tuple different from the previous saved tuple (if any).
-	 * Save it and return it.  We must copy it because the source subplan
-	 * won't guarantee that this source tuple is still accessible after
-	 * fetching the next source tuple.
+	 * 我们得到了一个与先前保存的元组（如果有）不同的新元组。
+	 * 将其保存并返回。我们必须复制它，因为源子计划不保证在获取
+	 * 下一个源元组之后该源元组仍然可访问。
 	 */
 	return ExecCopySlot(resultTupleSlot, slot);
 }
 
 /* ----------------------------------------------------------------
- *		ExecInitUnique
+ * 		ExecInitUnique
  *
- *		This initializes the unique node state structures and
- *		the node's subplan.
+ * 		初始化 Unique 节点状态结构及该节点的子计划。
  * ----------------------------------------------------------------
  */
 UniqueState *
@@ -115,11 +108,11 @@ ExecInitUnique(Unique *node, EState *estate, int eflags)
 {
 	UniqueState *uniquestate;
 
-	/* check for unsupported flags */
+	/* 检查不支持的标志 */
 	Assert(!(eflags & (EXEC_FLAG_BACKWARD | EXEC_FLAG_MARK)));
 
 	/*
-	 * create state structure
+	 * 创建状态结构
 	 */
 	uniquestate = makeNode(UniqueState);
 	uniquestate->ps.plan = (Plan *) node;
@@ -127,24 +120,24 @@ ExecInitUnique(Unique *node, EState *estate, int eflags)
 	uniquestate->ps.ExecProcNode = ExecUnique;
 
 	/*
-	 * create expression context
+	 * 创建表达式上下文
 	 */
 	ExecAssignExprContext(estate, &uniquestate->ps);
 
 	/*
-	 * then initialize outer plan
+	 * 然后初始化外层计划
 	 */
 	outerPlanState(uniquestate) = ExecInitNode(outerPlan(node), estate, eflags);
 
 	/*
-	 * Initialize result slot and type. Unique nodes do no projections, so
-	 * initialize projection info for this node appropriately.
+	 * 初始化结果槽和类型。Unique 节点不执行投影，因此按相应方式
+	 * 初始化该节点的投影信息。
 	 */
 	ExecInitResultTupleSlotTL(&uniquestate->ps, &TTSOpsMinimalTuple);
 	uniquestate->ps.ps_ProjInfo = NULL;
 
 	/*
-	 * Precompute fmgr lookup data for inner loop
+	 * 为内层循环预计算 fmgr 查找数据
 	 */
 	uniquestate->eqfunction =
 		execTuplesMatchPrepare(ExecGetResultType(outerPlanState(uniquestate)),
@@ -158,10 +151,9 @@ ExecInitUnique(Unique *node, EState *estate, int eflags)
 }
 
 /* ----------------------------------------------------------------
- *		ExecEndUnique
+ * 		ExecEndUnique
  *
- *		This shuts down the subplan and frees resources allocated
- *		to this node.
+ * 		关闭子计划并释放为该节点分配的资源。
  * ----------------------------------------------------------------
  */
 void
@@ -176,12 +168,12 @@ ExecReScanUnique(UniqueState *node)
 {
 	PlanState  *outerPlan = outerPlanState(node);
 
-	/* must clear result tuple so first input tuple is returned */
+	/* 必须清除结果元组，以便返回第一个输入元组 */
 	ExecClearTuple(node->ps.ps_ResultTupleSlot);
 
 	/*
-	 * if chgParam of subnode is not null then plan will be re-scanned by
-	 * first ExecProcNode.
+	 * 如果子节点的 chgParam 不为 NULL，则计划会在首次调用
+	 * ExecProcNode 时重新扫描。
 	 */
 	if (outerPlan->chgParam == NULL)
 		ExecReScan(outerPlan);

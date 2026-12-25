@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * nodeIndexscan.c
- *	  Routines to support indexed scans of relations
+ * 	  支持对关系进行索引扫描的例程
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -13,19 +13,19 @@
  *-------------------------------------------------------------------------
  */
 /*
- * INTERFACE ROUTINES
- *		ExecIndexScan			scans a relation using an index
- *		IndexNext				retrieve next tuple using index
- *		IndexNextWithReorder	same, but recheck ORDER BY expressions
- *		ExecInitIndexScan		creates and initializes state info.
- *		ExecReScanIndexScan		rescans the indexed relation.
- *		ExecEndIndexScan		releases all storage.
- *		ExecIndexMarkPos		marks scan position.
- *		ExecIndexRestrPos		restores scan position.
- *		ExecIndexScanEstimate	estimates DSM space needed for parallel index scan
- *		ExecIndexScanInitializeDSM initialize DSM for parallel indexscan
- *		ExecIndexScanReInitializeDSM reinitialize DSM for fresh scan
- *		ExecIndexScanInitializeWorker attach to DSM info in parallel worker
+ * 接口例程
+ * 		ExecIndexScan			使用索引扫描关系
+ * 		IndexNext				使用索引检索下一个元组
+ * 		IndexNextWithReorder	相同，但同时重新检查 ORDER BY 表达式
+ * 		ExecInitIndexScan		创建并初始化状态信息。
+ * 		ExecReScanIndexScan		重新扫描被索引的关系。
+ * 		ExecEndIndexScan		释放所有存储。
+ * 		ExecIndexMarkPos		标记扫描位置。
+ * 		ExecIndexRestrPos		恢复扫描位置。
+ * 		ExecIndexScanEstimate	估算并行索引扫描所需的 DSM 空间
+ * 		ExecIndexScanInitializeDSM 为并行索引扫描初始化 DSM
+ * 		ExecIndexScanReInitializeDSM 为新一轮扫描重新初始化 DSM
+ * 		ExecIndexScanInitializeWorker 在并行工作进程中附着到 DSM 信息
  */
 #include "postgres.h"
 
@@ -46,8 +46,7 @@
 #include "utils/sortsupport.h"
 
 /*
- * When an ordering operator is used, tuples fetched from the index that
- * need to be reordered are queued in a pairing heap, as ReorderTuples.
+ * 当使用排序操作符时，从索引获取且需要重新排序的元组会作为 ReorderTuples 入队到一个配对堆（pairing heap）中。
  */
 typedef struct
 {
@@ -72,10 +71,9 @@ static HeapTuple reorderqueue_pop(IndexScanState *node);
 
 
 /* ----------------------------------------------------------------
- *		IndexNext
+ * 		IndexNext
  *
- *		Retrieve a tuple from the IndexScan node's currentRelation
- *		using the index specified in the IndexScanState information.
+ * 		使用 IndexScanState 信息中指定的索引，从 IndexScan 节点的 currentRelation 检索一个元组。
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -88,13 +86,12 @@ IndexNext(IndexScanState *node)
 	TupleTableSlot *slot;
 
 	/*
-	 * extract necessary information from index scan node
+	 * 从索引扫描节点提取必要信息
 	 */
 	estate = node->ss.ps.state;
 
 	/*
-	 * Determine which direction to scan the index in based on the plan's scan
-	 * direction and the current direction of execution.
+	 * 根据计划的扫描方向和当前执行方向确定扫描索引的方向。
 	 */
 	direction = ScanDirectionCombine(estate->es_direction,
 									 ((IndexScan *) node->ss.ps.plan)->indexorderdir);
@@ -105,8 +102,7 @@ IndexNext(IndexScanState *node)
 	if (scandesc == NULL)
 	{
 		/*
-		 * We reach here if the index scan is not parallel, or if we're
-		 * serially executing an index scan that was planned to be parallel.
+		 * 如果索引扫描不是并行的，或者我们正在串行执行一个规划为并行的索引扫描，则会执行到这里。
 		 */
 		scandesc = index_beginscan(node->ss.ss_currentRelation,
 								   node->iss_RelationDesc,
@@ -120,8 +116,7 @@ IndexNext(IndexScanState *node)
 		node->iss_ScanDesc = scandesc;
 
 		/*
-		 * If no run-time keys to calculate or they are ready, go ahead and
-		 * pass the scankeys to the index AM.
+		 * 如果没有需要计算的运行期键或它们已准备就绪，就直接将扫描键传递给索引访问方法（AM）。
 		 */
 		if (node->iss_NumRuntimeKeys == 0 || node->iss_RuntimeKeysReady)
 			index_rescan(scandesc,
@@ -130,22 +125,21 @@ IndexNext(IndexScanState *node)
 	}
 
 	/*
-	 * ok, now that we have what we need, fetch the next tuple.
+	 * 好了，既然已有所需条件，获取下一个元组。
 	 */
 	while (index_getnext_slot(scandesc, direction, slot))
 	{
 		CHECK_FOR_INTERRUPTS();
 
 		/*
-		 * If the index was lossy, we have to recheck the index quals using
-		 * the fetched tuple.
+		 * 如果索引是有损的，我们必须使用获取到的元组重新检查索引过滤条件。
 		 */
 		if (scandesc->xs_recheck)
 		{
 			econtext->ecxt_scantuple = slot;
 			if (!ExecQualAndReset(node->indexqualorig, econtext))
 			{
-				/* Fails recheck, so drop it and loop back for another */
+				/* 重新检查失败，因此丢弃并循环获取下一个 */
 				InstrCountFiltered2(node, 1);
 				continue;
 			}
@@ -155,18 +149,16 @@ IndexNext(IndexScanState *node)
 	}
 
 	/*
-	 * if we get here it means the index scan failed so we are at the end of
-	 * the scan..
+	 * 如果执行到这里，说明索引扫描失败，即已到达扫描末尾。
 	 */
 	node->iss_ReachedEnd = true;
 	return ExecClearTuple(slot);
 }
 
 /* ----------------------------------------------------------------
- *		IndexNextWithReorder
+ * 		IndexNextWithReorder
  *
- *		Like IndexNext, but this version can also re-check ORDER BY
- *		expressions, and reorder the tuples as necessary.
+ * 		与 IndexNext 类似，但此版本还可以重新检查 ORDER BY 表达式，并在必要时对元组重新排序。
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -185,13 +177,7 @@ IndexNextWithReorder(IndexScanState *node)
 	estate = node->ss.ps.state;
 
 	/*
-	 * Only forward scan is supported with reordering.  Note: we can get away
-	 * with just Asserting here because the system will not try to run the
-	 * plan backwards if ExecSupportsBackwardScan() says it won't work.
-	 * Currently, that is guaranteed because no index AMs support both
-	 * amcanorderbyop and amcanbackward; if any ever do,
-	 * ExecSupportsBackwardScan() will need to consider indexorderbys
-	 * explicitly.
+	 * 重新排序时仅支持正向扫描。注意：这里可以直接使用 Assert，因为如果 ExecSupportsBackwardScan() 表明无法工作，系统就不会尝试反向运行该计划。目前这能得到保证，因为没有任何索引 AM 同时支持 amcanorderbyop 和 amcanbackward；如果以后有 AM 支持，ExecSupportsBackwardScan() 将需要显式考虑 indexorderbys。
 	 */
 	Assert(!ScanDirectionIsBackward(((IndexScan *) node->ss.ps.plan)->indexorderdir));
 	Assert(ScanDirectionIsForward(estate->es_direction));
@@ -203,8 +189,7 @@ IndexNextWithReorder(IndexScanState *node)
 	if (scandesc == NULL)
 	{
 		/*
-		 * We reach here if the index scan is not parallel, or if we're
-		 * serially executing an index scan that was planned to be parallel.
+		 * 如果索引扫描不是并行的，或者我们正在串行执行一个规划为并行的索引扫描，则会执行到这里。
 		 */
 		scandesc = index_beginscan(node->ss.ss_currentRelation,
 								   node->iss_RelationDesc,
@@ -218,8 +203,7 @@ IndexNextWithReorder(IndexScanState *node)
 		node->iss_ScanDesc = scandesc;
 
 		/*
-		 * If no run-time keys to calculate or they are ready, go ahead and
-		 * pass the scankeys to the index AM.
+		 * 如果没有需要计算的运行期键或它们已准备就绪，就直接将扫描键传递给索引访问方法（AM）。
 		 */
 		if (node->iss_NumRuntimeKeys == 0 || node->iss_RuntimeKeysReady)
 			index_rescan(scandesc,
@@ -232,9 +216,7 @@ IndexNextWithReorder(IndexScanState *node)
 		CHECK_FOR_INTERRUPTS();
 
 		/*
-		 * Check the reorder queue first.  If the topmost tuple in the queue
-		 * has an ORDER BY value smaller than (or equal to) the value last
-		 * returned by the index, we can return it now.
+		 * 先检查重排队列。如果队首元组的 ORDER BY 值小于（或等于）索引上次返回的值，现在就可以返回它。
 		 */
 		if (!pairingheap_is_empty(node->iss_ReorderQueue))
 		{
@@ -251,43 +233,41 @@ IndexNextWithReorder(IndexScanState *node)
 
 				tuple = reorderqueue_pop(node);
 
-				/* Pass 'true', as the tuple in the queue is a palloc'd copy */
+				/* 传入 'true'，因为队列中的元组是经 palloc 分配的副本 */
 				ExecForceStoreHeapTuple(tuple, slot, true);
 				return slot;
 			}
 		}
 		else if (node->iss_ReachedEnd)
 		{
-			/* Queue is empty, and no more tuples from index.  We're done. */
+			/* 队列为空，且索引已无更多元组。我们完成了。 */
 			return ExecClearTuple(slot);
 		}
 
 		/*
-		 * Fetch next tuple from the index.
+		 * 从索引获取下一个元组。
 		 */
 next_indextuple:
 		if (!index_getnext_slot(scandesc, ForwardScanDirection, slot))
 		{
 			/*
-			 * No more tuples from the index.  But we still need to drain any
-			 * remaining tuples from the queue before we're done.
+			 * 索引已无更多元组。但在结束前，我们仍需排空队列中剩余的所有元组。
 			 */
 			node->iss_ReachedEnd = true;
 			continue;
 		}
 
 		/*
-		 * If the index was lossy, we have to recheck the index quals and
-		 * ORDER BY expressions using the fetched tuple.
+		 * 如果索引是有损的，我们必须使用获取到的元组重新检查索引过滤条件和 ORDER BY 表达式。
 		 */
 		if (scandesc->xs_recheck)
 		{
 			econtext->ecxt_scantuple = slot;
 			if (!ExecQualAndReset(node->indexqualorig, econtext))
 			{
-				/* Fails recheck, so drop it and loop back for another */
+				/* 重新检查失败，因此丢弃并循环获取下一个 */
 				InstrCountFiltered2(node, 1);
-				/* allow this loop to be cancellable */
+				/* 允许此循环被取消 */
 				CHECK_FOR_INTERRUPTS();
 				goto next_indextuple;
 			}
@@ -300,13 +280,7 @@ next_indextuple:
 			EvalOrderByExpressions(node, econtext);
 
 			/*
-			 * Was the ORDER BY value returned by the index accurate?  The
-			 * recheck flag means that the index can return inaccurate values,
-			 * but then again, the value returned for any particular tuple
-			 * could also be exactly correct.  Compare the value returned by
-			 * the index with the recalculated value.  (If the value returned
-			 * by the index happened to be exact right, we can often avoid
-			 * pushing the tuple to the queue, just to pop it back out again.)
+			 * 索引返回的 ORDER BY 值是否准确？recheck 标志意味着索引可能返回不准确的值，但话说回来，对某个特定元组返回的值也可能完全准确。将索引返回的值与重新计算的值进行比较。（如果索引返回的值恰好完全正确，我们通常可以避免把元组压入队列再立刻弹出来。）
 			 */
 			cmp = cmp_orderbyvals(node->iss_OrderByValues,
 								  node->iss_OrderByNulls,
@@ -330,12 +304,7 @@ next_indextuple:
 		}
 
 		/*
-		 * Can we return this tuple immediately, or does it need to be pushed
-		 * to the reorder queue?  If the ORDER BY expression values returned
-		 * by the index were inaccurate, we can't return it yet, because the
-		 * next tuple from the index might need to come before this one. Also,
-		 * we can't return it yet if there are any smaller tuples in the queue
-		 * already.
+		 * 我们可以立即返回这个元组，还是需要将其压入重排队列？如果索引返回的 ORDER BY 表达式值不准确，我们还不能返回它，因为索引中的下一个元组可能需要排在它前面。此外，如果队列中已经存在更小的元组，我们也不能返回它。
 		 */
 		if (!was_exact || (topmost && cmp_orderbyvals(lastfetched_vals,
 													  lastfetched_nulls,
@@ -343,26 +312,25 @@ next_indextuple:
 													  topmost->orderbynulls,
 													  node) > 0))
 		{
-			/* Put this tuple to the queue */
+			/* 将此元组放入队列 */
 			reorderqueue_push(node, slot, lastfetched_vals, lastfetched_nulls);
 			continue;
 		}
 		else
 		{
-			/* Can return this tuple immediately. */
+			/* 可以立即返回此元组。 */
 			return slot;
 		}
 	}
 
 	/*
-	 * if we get here it means the index scan failed so we are at the end of
-	 * the scan..
+	 * 如果执行到这里，说明索引扫描失败，即已到达扫描末尾。
 	 */
 	return ExecClearTuple(slot);
 }
 
 /*
- * Calculate the expressions in the ORDER BY clause, based on the heap tuple.
+ * 基于堆元组计算 ORDER BY 子句中的表达式。
  */
 static void
 EvalOrderByExpressions(IndexScanState *node, ExprContext *econtext)
@@ -388,7 +356,7 @@ EvalOrderByExpressions(IndexScanState *node, ExprContext *econtext)
 }
 
 /*
- * IndexRecheck -- access method routine to recheck a tuple in EvalPlanQual
+ * IndexRecheck -- 在 EvalPlanQual 中重新检查元组的访问方法例程
  */
 static bool
 IndexRecheck(IndexScanState *node, TupleTableSlot *slot)
@@ -396,18 +364,18 @@ IndexRecheck(IndexScanState *node, TupleTableSlot *slot)
 	ExprContext *econtext;
 
 	/*
-	 * extract necessary information from index scan node
+	 * 从索引扫描节点提取必要信息
 	 */
 	econtext = node->ss.ps.ps_ExprContext;
 
-	/* Does the tuple meet the indexqual condition? */
+	/* 元组是否满足 indexqual 条件？ */
 	econtext->ecxt_scantuple = slot;
 	return ExecQualAndReset(node->indexqualorig, econtext);
 }
 
 
 /*
- * Compare ORDER BY expression values.
+ * 比较 ORDER BY 表达式的值。
  */
 static int
 cmp_orderbyvals(const Datum *adist, const bool *anulls,
@@ -422,9 +390,7 @@ cmp_orderbyvals(const Datum *adist, const bool *anulls,
 		SortSupport ssup = &node->iss_SortSupport[i];
 
 		/*
-		 * Handle nulls.  We only need to support NULLS LAST ordering, because
-		 * match_pathkeys_to_index() doesn't consider indexorderby
-		 * implementation otherwise.
+		 * 处理空值。我们只需支持 NULLS LAST 排序，因为否则 match_pathkeys_to_index() 不会考虑 indexorderby 实现。
 		 */
 		if (anulls[i] && !bnulls[i])
 			return 1;
@@ -442,8 +408,7 @@ cmp_orderbyvals(const Datum *adist, const bool *anulls,
 }
 
 /*
- * Pairing heap provides getting topmost (greatest) element while KNN provides
- * ascending sort.  That's why we invert the sort order.
+ * 配对堆提供的是获取堆顶（最大）元素，而 KNN 需要升序排序。这就是我们反转排序顺序的原因。
  */
 static int
 reorderqueue_cmp(const pairingheap_node *a, const pairingheap_node *b,
@@ -453,14 +418,14 @@ reorderqueue_cmp(const pairingheap_node *a, const pairingheap_node *b,
 	const ReorderTuple *rtb = (const ReorderTuple *) b;
 	IndexScanState *node = (IndexScanState *) arg;
 
-	/* exchange argument order to invert the sort order */
+	/* 交换参数顺序以反转排序顺序 */
 	return cmp_orderbyvals(rtb->orderbyvals, rtb->orderbynulls,
 						   rta->orderbyvals, rta->orderbynulls,
 						   node);
 }
 
 /*
- * Helper function to push a tuple to the reorder queue.
+ * 将元组压入重排队列的辅助函数。
  */
 static void
 reorderqueue_push(IndexScanState *node, TupleTableSlot *slot,
@@ -492,7 +457,7 @@ reorderqueue_push(IndexScanState *node, TupleTableSlot *slot,
 }
 
 /*
- * Helper function to pop the next tuple from the reorder queue.
+ * 从重排队列弹出下一个元组的辅助函数。
  */
 static HeapTuple
 reorderqueue_pop(IndexScanState *node)
@@ -518,7 +483,7 @@ reorderqueue_pop(IndexScanState *node)
 
 
 /* ----------------------------------------------------------------
- *		ExecIndexScan(node)
+ * 		ExecIndexScan(node)
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -527,7 +492,7 @@ ExecIndexScan(PlanState *pstate)
 	IndexScanState *node = castNode(IndexScanState, pstate);
 
 	/*
-	 * If we have runtime keys and they've not already been set up, do it now.
+	 * 如果有运行期键且尚未设置，则现在设置。
 	 */
 	if (node->iss_NumRuntimeKeys != 0 && !node->iss_RuntimeKeysReady)
 		ExecReScan((PlanState *) node);
@@ -543,25 +508,18 @@ ExecIndexScan(PlanState *pstate)
 }
 
 /* ----------------------------------------------------------------
- *		ExecReScanIndexScan(node)
+ * 		ExecReScanIndexScan(node)
  *
- *		Recalculates the values of any scan keys whose value depends on
- *		information known at runtime, then rescans the indexed relation.
+ * 		重新计算任何其值依赖于运行期信息的扫描键的值，然后重新扫描被索引的关系。
  *
- *		Updating the scan key was formerly done separately in
- *		ExecUpdateIndexScanKeys. Integrating it into ReScan makes
- *		rescans of indices and relations/general streams more uniform.
+ * 		更新扫描键过去在 ExecUpdateIndexScanKeys 中单独完成。将其集成到 ReScan 中使索引扫描与关系/通用流扫描更加统一。
  * ----------------------------------------------------------------
  */
 void
 ExecReScanIndexScan(IndexScanState *node)
 {
 	/*
-	 * If we are doing runtime key calculations (ie, any of the index key
-	 * values weren't simple Consts), compute the new key values.  But first,
-	 * reset the context so we don't leak memory as each outer tuple is
-	 * scanned.  Note this assumes that we will recalculate *all* runtime keys
-	 * on each call.
+	 * 如果正在执行运行期键计算（即任何索引键值不是简单的 Const），则计算新的键值。但首先重置上下文，以免在扫描每个外层元组时泄漏内存。注意：这假定我们在每次调用时都会重新计算*所有*运行期键。
 	 */
 	if (node->iss_NumRuntimeKeys != 0)
 	{
@@ -574,7 +532,7 @@ ExecReScanIndexScan(IndexScanState *node)
 	}
 	node->iss_RuntimeKeysReady = true;
 
-	/* flush the reorder queue */
+	/* 清空重排队列 */
 	if (node->iss_ReorderQueue)
 	{
 		HeapTuple	tuple;
@@ -586,7 +544,7 @@ ExecReScanIndexScan(IndexScanState *node)
 		}
 	}
 
-	/* reset index scan */
+	/* 重置索引扫描 */
 	if (node->iss_ScanDesc)
 		index_rescan(node->iss_ScanDesc,
 					 node->iss_ScanKeys, node->iss_NumScanKeys,
@@ -599,7 +557,7 @@ ExecReScanIndexScan(IndexScanState *node)
 
 /*
  * ExecIndexEvalRuntimeKeys
- *		Evaluate any runtime key values, and update the scankeys.
+ * 		求值所有运行期键值，并更新扫描键。
  */
 void
 ExecIndexEvalRuntimeKeys(ExprContext *econtext,
@@ -608,7 +566,7 @@ ExecIndexEvalRuntimeKeys(ExprContext *econtext,
 	int			j;
 	MemoryContext oldContext;
 
-	/* We want to keep the key values in per-tuple memory */
+	/* 我们希望将键值保存在每元组内存中 */
 	oldContext = MemoryContextSwitchTo(econtext->ecxt_per_tuple_memory);
 
 	for (j = 0; j < numRuntimeKeys; j++)
@@ -619,21 +577,11 @@ ExecIndexEvalRuntimeKeys(ExprContext *econtext,
 		bool		isNull;
 
 		/*
-		 * For each run-time key, extract the run-time expression and evaluate
-		 * it with respect to the current context.  We then stick the result
-		 * into the proper scan key.
+		 * 对于每个运行期键，提取运行期表达式并在当前上下文中对其求值，然后将结果放入相应的扫描键中。
 		 *
-		 * Note: the result of the eval could be a pass-by-ref value that's
-		 * stored in some outer scan's tuple, not in
-		 * econtext->ecxt_per_tuple_memory.  We assume that the outer tuple
-		 * will stay put throughout our scan.  If this is wrong, we could copy
-		 * the result into our context explicitly, but I think that's not
-		 * necessary.
+		 * 注意：求值结果可能是按引用传递的值，存储在某个外层扫描的元组中，而不是在 econtext->ecxt_per_tuple_memory 中。我们假定外层元组在我们的整个扫描期间保持不变。如果此假设不成立，我们可以显式将结果复制到我们的上下文中，但我认为没有必要。
 		 *
-		 * It's also entirely possible that the result of the eval is a
-		 * toasted value.  In this case we should forcibly detoast it, to
-		 * avoid repeat detoastings each time the value is examined by an
-		 * index support function.
+		 * 求值结果也完全可能是经 TOAST 处理的值。这种情况下我们应该强制对其解 TOAST，以避免索引支撑函数每次检查该值时重复解 TOAST。
 		 */
 		scanvalue = ExecEvalExpr(key_expr,
 								 econtext,
@@ -657,11 +605,9 @@ ExecIndexEvalRuntimeKeys(ExprContext *econtext,
 
 /*
  * ExecIndexEvalArrayKeys
- *		Evaluate any array key values, and set up to iterate through arrays.
+ * 		求值所有数组键值，并准备遍历数组。
  *
- * Returns true if there are array elements to consider; false means there
- * is at least one null or empty array, so no match is possible.  On true
- * result, the scankeys are initialized with the first elements of the arrays.
+ * 如果存在待考虑的数组元素，则返回 true；false 表示至少存在一个 NULL 或空数组，因此不可能匹配。返回 true 时，扫描键会使用各数组的第一个元素进行初始化。
  */
 bool
 ExecIndexEvalArrayKeys(ExprContext *econtext,
@@ -671,7 +617,7 @@ ExecIndexEvalArrayKeys(ExprContext *econtext,
 	int			j;
 	MemoryContext oldContext;
 
-	/* We want to keep the arrays in per-tuple memory */
+	/* 我们希望将数组保存在每元组内存中 */
 	oldContext = MemoryContextSwitchTo(econtext->ecxt_per_tuple_memory);
 
 	for (j = 0; j < numArrayKeys; j++)
@@ -689,8 +635,7 @@ ExecIndexEvalArrayKeys(ExprContext *econtext,
 		bool	   *elem_nulls;
 
 		/*
-		 * Compute and deconstruct the array expression. (Notes in
-		 * ExecIndexEvalRuntimeKeys() apply here too.)
+		 * 计算并解构数组表达式。（ExecIndexEvalRuntimeKeys() 中的说明同样适用于此处。）
 		 */
 		arraydatum = ExecEvalExpr(array_expr,
 								  econtext,
@@ -698,10 +643,10 @@ ExecIndexEvalArrayKeys(ExprContext *econtext,
 		if (isNull)
 		{
 			result = false;
-			break;				/* no point in evaluating more */
+			break;				/* 无需继续求值更多内容 */
 		}
 		arrayval = DatumGetArrayTypeP(arraydatum);
-		/* We could cache this data, but not clear it's worth it */
+		/* 我们可以缓存这些数据，但不确定是否值得 */
 		get_typlenbyvalalign(ARR_ELEMTYPE(arrayval),
 							 &elmlen, &elmbyval, &elmalign);
 		deconstruct_array(arrayval,
@@ -711,13 +656,11 @@ ExecIndexEvalArrayKeys(ExprContext *econtext,
 		if (num_elems <= 0)
 		{
 			result = false;
-			break;				/* no point in evaluating more */
+			break;				/* 无需继续求值更多内容 */
 		}
 
 		/*
-		 * Note: we expect the previous array data, if any, to be
-		 * automatically freed by resetting the per-tuple context; hence no
-		 * pfree's here.
+		 * 注意：我们期望之前的数组数据（如有）在重置每元组上下文时自动释放；因此这里不调用 pfree。
 		 */
 		arrayKeys[j].elem_values = elem_values;
 		arrayKeys[j].elem_nulls = elem_nulls;
@@ -737,10 +680,9 @@ ExecIndexEvalArrayKeys(ExprContext *econtext,
 
 /*
  * ExecIndexAdvanceArrayKeys
- *		Advance to the next set of array key values, if any.
+ * 		前进到下一组数组键值（如有）。
  *
- * Returns true if there is another set of values to consider, false if not.
- * On true result, the scankeys are initialized with the next set of values.
+ * 如果还有另一组值需要考虑，则返回 true；否则返回 false。返回 true 时，扫描键会使用下一组值进行初始化。
  */
 bool
 ExecIndexAdvanceArrayKeys(IndexArrayKeyInfo *arrayKeys, int numArrayKeys)
@@ -749,10 +691,7 @@ ExecIndexAdvanceArrayKeys(IndexArrayKeyInfo *arrayKeys, int numArrayKeys)
 	int			j;
 
 	/*
-	 * Note we advance the rightmost array key most quickly, since it will
-	 * correspond to the lowest-order index column among the available
-	 * qualifications.  This is hypothesized to result in better locality of
-	 * access in the index.
+	 * 注意：我们最快地推进最右侧的数组键，因为它在可用过滤条件中对应于最底层的索引列。据假设，这会在索引中带来更好的访问局部性。
 	 */
 	for (j = numArrayKeys - 1; j >= 0; j--)
 	{
@@ -765,7 +704,7 @@ ExecIndexAdvanceArrayKeys(IndexArrayKeyInfo *arrayKeys, int numArrayKeys)
 		if (next_elem >= num_elems)
 		{
 			next_elem = 0;
-			found = false;		/* need to advance next array key */
+			found = false;		/* 需要推进下一个数组键 */
 		}
 		else
 			found = true;
@@ -784,7 +723,7 @@ ExecIndexAdvanceArrayKeys(IndexArrayKeyInfo *arrayKeys, int numArrayKeys)
 
 
 /* ----------------------------------------------------------------
- *		ExecEndIndexScan
+ * 		ExecEndIndexScan
  * ----------------------------------------------------------------
  */
 void
@@ -794,15 +733,13 @@ ExecEndIndexScan(IndexScanState *node)
 	IndexScanDesc indexScanDesc;
 
 	/*
-	 * extract information from the node
+	 * 从节点提取信息
 	 */
 	indexRelationDesc = node->iss_RelationDesc;
 	indexScanDesc = node->iss_ScanDesc;
 
 	/*
-	 * When ending a parallel worker, copy the statistics gathered by the
-	 * worker back into shared memory so that it can be picked up by the main
-	 * process to report in EXPLAIN ANALYZE
+	 * 在结束并行工作进程时，将工作进程收集的统计信息复制回共享内存，以便主进程拾取并在 EXPLAIN ANALYZE 中报告
 	 */
 	if (node->iss_SharedInfo != NULL && IsParallelWorker())
 	{
@@ -812,16 +749,13 @@ ExecEndIndexScan(IndexScanState *node)
 		winstrument = &node->iss_SharedInfo->winstrument[ParallelWorkerNumber];
 
 		/*
-		 * We have to accumulate the stats rather than performing a memcpy.
-		 * When a Gather/GatherMerge node finishes it will perform planner
-		 * shutdown on the workers.  On rescan it will spin up new workers
-		 * which will have a new IndexOnlyScanState and zeroed stats.
+		 * 我们必须累加统计信息，而不是执行 memcpy。当 Gather/GatherMerge 节点完成时，它会关闭工作进程。在重新扫描时，它会启动新的工作进程，这些进程将拥有全新的 IndexOnlyScanState 和归零的统计信息。
 		 */
 		winstrument->nsearches += node->iss_Instrument->nsearches;
 	}
 
 	/*
-	 * close the index relation (no-op if we didn't open it)
+	 * 关闭索引关系（若未打开则为空操作）
 	 */
 	if (indexScanDesc)
 		index_endscan(indexScanDesc);
@@ -830,10 +764,9 @@ ExecEndIndexScan(IndexScanState *node)
 }
 
 /* ----------------------------------------------------------------
- *		ExecIndexMarkPos
+ * 		ExecIndexMarkPos
  *
- * Note: we assume that no caller attempts to set a mark before having read
- * at least one tuple.  Otherwise, iss_ScanDesc might still be NULL.
+ * 注意：我们假定没有调用方在尚未读取至少一个元组之前就试图设置标记。否则，iss_ScanDesc 可能仍为 NULL。
  * ----------------------------------------------------------------
  */
 void
@@ -845,13 +778,7 @@ ExecIndexMarkPos(IndexScanState *node)
 	if (epqstate != NULL)
 	{
 		/*
-		 * We are inside an EvalPlanQual recheck.  If a test tuple exists for
-		 * this relation, then we shouldn't access the index at all.  We would
-		 * instead need to save, and later restore, the state of the
-		 * relsubs_done flag, so that re-fetching the test tuple is possible.
-		 * However, given the assumption that no caller sets a mark at the
-		 * start of the scan, we can only get here with relsubs_done[i]
-		 * already set, and so no state need be saved.
+		 * 我们位于 EvalPlanQual 重新检查内部。如果该关系存在测试元组，那么我们根本不应访问索引。否则我们需要保存并在稍后恢复 relsubs_done 标志的状态，以便能够重新获取测试元组。然而，基于没有任何调用方会在扫描开始时设置标记这一假设，只有当 relsubs_done[i] 已经设置时才会执行到这里，因此无需保存任何状态。
 		 */
 		Index		scanrelid = ((Scan *) node->ss.ps.plan)->scanrelid;
 
@@ -859,7 +786,7 @@ ExecIndexMarkPos(IndexScanState *node)
 		if (epqstate->relsubs_slot[scanrelid - 1] != NULL ||
 			epqstate->relsubs_rowmark[scanrelid - 1] != NULL)
 		{
-			/* Verify the claim above */
+			/* 验证上述论断 */
 			if (!epqstate->relsubs_done[scanrelid - 1])
 				elog(ERROR, "unexpected ExecIndexMarkPos call in EPQ recheck");
 			return;
@@ -870,7 +797,7 @@ ExecIndexMarkPos(IndexScanState *node)
 }
 
 /* ----------------------------------------------------------------
- *		ExecIndexRestrPos
+ * 		ExecIndexRestrPos
  * ----------------------------------------------------------------
  */
 void
@@ -881,14 +808,14 @@ ExecIndexRestrPos(IndexScanState *node)
 
 	if (estate->es_epq_active != NULL)
 	{
-		/* See comments in ExecIndexMarkPos */
+		/* 参见 ExecIndexMarkPos 中的注释 */
 		Index		scanrelid = ((Scan *) node->ss.ps.plan)->scanrelid;
 
 		Assert(scanrelid > 0);
 		if (epqstate->relsubs_slot[scanrelid - 1] != NULL ||
 			epqstate->relsubs_rowmark[scanrelid - 1] != NULL)
 		{
-			/* Verify the claim above */
+			/* 验证上述论断 */
 			if (!epqstate->relsubs_done[scanrelid - 1])
 				elog(ERROR, "unexpected ExecIndexRestrPos call in EPQ recheck");
 			return;
@@ -899,14 +826,11 @@ ExecIndexRestrPos(IndexScanState *node)
 }
 
 /* ----------------------------------------------------------------
- *		ExecInitIndexScan
+ * 		ExecInitIndexScan
  *
- *		Initializes the index scan's state information, creates
- *		scan keys, and opens the base and index relations.
+ * 		初始化索引扫描的状态信息，创建扫描键，并打开基关系和索引关系。
  *
- *		Note: index scans have 2 sets of state information because
- *			  we have to keep track of the base relation and the
- *			  index relation.
+ * 		注意：索引扫描有 2 套状态信息，因为我们必须同时跟踪基关系和索引关系。
  * ----------------------------------------------------------------
  */
 IndexScanState *
@@ -917,7 +841,7 @@ ExecInitIndexScan(IndexScan *node, EState *estate, int eflags)
 	LOCKMODE	lockmode;
 
 	/*
-	 * create state structure
+	 * 创建状态结构体
 	 */
 	indexstate = makeNode(IndexScanState);
 	indexstate->ss.ps.plan = (Plan *) node;
@@ -925,22 +849,22 @@ ExecInitIndexScan(IndexScan *node, EState *estate, int eflags)
 	indexstate->ss.ps.ExecProcNode = ExecIndexScan;
 
 	/*
-	 * Miscellaneous initialization
+	 * 杂项初始化
 	 *
-	 * create expression context for node
+	 * 为节点创建表达式上下文
 	 */
 	ExecAssignExprContext(estate, &indexstate->ss.ps);
 
 	/*
-	 * open the scan relation
+	 * 打开扫描关系
 	 */
 	currentRelation = ExecOpenScanRelation(estate, node->scan.scanrelid, eflags);
 
 	indexstate->ss.ss_currentRelation = currentRelation;
-	indexstate->ss.ss_currentScanDesc = NULL;	/* no heap scan here */
+	indexstate->ss.ss_currentScanDesc = NULL;	/* 此处没有堆扫描 */
 
 	/*
-	 * get the scan type from the relation descriptor.
+	 * 从关系描述符获取扫描类型。
 	 */
 	ExecInitScanTupleSlot(estate, &indexstate->ss,
 						  RelationGetDescr(currentRelation),
@@ -948,20 +872,15 @@ ExecInitIndexScan(IndexScan *node, EState *estate, int eflags)
 						  TTS_FLAG_OBEYS_NOT_NULL_CONSTRAINTS);
 
 	/*
-	 * Initialize result type and projection.
+	 * 初始化结果类型和投影。
 	 */
 	ExecInitResultTypeTL(&indexstate->ss.ps);
 	ExecAssignScanProjectionInfo(&indexstate->ss);
 
 	/*
-	 * initialize child expressions
+	 * 初始化子表达式
 	 *
-	 * Note: we don't initialize all of the indexqual expression, only the
-	 * sub-parts corresponding to runtime keys (see below).  Likewise for
-	 * indexorderby, if any.  But the indexqualorig expression is always
-	 * initialized even though it will only be used in some uncommon cases ---
-	 * would be nice to improve that.  (Problem is that any SubPlans present
-	 * in the expression must be found now...)
+	 * 注意：我们不会初始化全部 indexqual 表达式，仅初始化对应于运行期键的子部分（见下文）。indexorderby（如有）也是如此。但无论 indexqualorig 表达式是否仅在少数不常见情况下使用，它总是会被初始化 —— 能改进这一点就好了。（问题在于必须现在找出表达式中存在的任何 SubPlan ...）
 	 */
 	indexstate->ss.ps.qual =
 		ExecInitQual(node->scan.plan.qual, (PlanState *) indexstate);
@@ -971,30 +890,28 @@ ExecInitIndexScan(IndexScan *node, EState *estate, int eflags)
 		ExecInitExprList(node->indexorderbyorig, (PlanState *) indexstate);
 
 	/*
-	 * If we are just doing EXPLAIN (ie, aren't going to run the plan), stop
-	 * here.  This allows an index-advisor plugin to EXPLAIN a plan containing
-	 * references to nonexistent indexes.
+	 * 如果只是执行 EXPLAIN（即不打算运行该计划），则在此停止。这允许索引顾问插件对包含不存在索引引用的计划执行 EXPLAIN。
 	 */
 	if (eflags & EXEC_FLAG_EXPLAIN_ONLY)
 		return indexstate;
 
-	/* Set up instrumentation of index scans if requested */
+	/* 如有请求，设置索引扫描的性能插桩 */
 	if (estate->es_instrument)
 		indexstate->iss_Instrument = palloc0_object(IndexScanInstrumentation);
 
-	/* Open the index relation. */
+	/* 打开索引关系。 */
 	lockmode = exec_rt_fetch(node->scan.scanrelid, estate)->rellockmode;
 	indexstate->iss_RelationDesc = index_open(node->indexid, lockmode);
 
 	/*
-	 * Initialize index-specific scan state
+	 * 初始化索引特定的扫描状态
 	 */
 	indexstate->iss_RuntimeKeysReady = false;
 	indexstate->iss_RuntimeKeys = NULL;
 	indexstate->iss_NumRuntimeKeys = 0;
 
 	/*
-	 * build the index scan keys from the index qualification
+	 * 根据索引过滤条件构建索引扫描键
 	 */
 	ExecIndexBuildScanKeys((PlanState *) indexstate,
 						   indexstate->iss_RelationDesc,
@@ -1004,11 +921,11 @@ ExecInitIndexScan(IndexScan *node, EState *estate, int eflags)
 						   &indexstate->iss_NumScanKeys,
 						   &indexstate->iss_RuntimeKeys,
 						   &indexstate->iss_NumRuntimeKeys,
-						   NULL,	/* no ArrayKeys */
+						   NULL,	/* 无 ArrayKeys */
 						   NULL);
 
 	/*
-	 * any ORDER BY exprs have to be turned into scankeys in the same way
+	 * 任何 ORDER BY 表达式都必须以相同方式转换为扫描键
 	 */
 	ExecIndexBuildScanKeys((PlanState *) indexstate,
 						   indexstate->iss_RelationDesc,
@@ -1018,10 +935,10 @@ ExecInitIndexScan(IndexScan *node, EState *estate, int eflags)
 						   &indexstate->iss_NumOrderByKeys,
 						   &indexstate->iss_RuntimeKeys,
 						   &indexstate->iss_NumRuntimeKeys,
-						   NULL,	/* no ArrayKeys */
+						   NULL,	/* 无 ArrayKeys */
 						   NULL);
 
-	/* Initialize sort support, if we need to re-check ORDER BY exprs */
+	/* 如果需要重新检查 ORDER BY 表达式，则初始化排序支持 */
 	if (indexstate->iss_NumOrderByKeys > 0)
 	{
 		int			numOrderByKeys = indexstate->iss_NumOrderByKeys;
@@ -1030,8 +947,7 @@ ExecInitIndexScan(IndexScan *node, EState *estate, int eflags)
 		ListCell   *lcx;
 
 		/*
-		 * Prepare sort support, and look up the data type for each ORDER BY
-		 * expression.
+		 * 准备排序支持，并查找每个 ORDER BY 表达式的数据类型。
 		 */
 		Assert(numOrderByKeys == list_length(node->indexorderbyops));
 		Assert(numOrderByKeys == list_length(node->indexorderbyorig));
@@ -1050,14 +966,14 @@ ExecInitIndexScan(IndexScan *node, EState *estate, int eflags)
 			Oid			orderbyColl = exprCollation(orderbyexpr);
 			SortSupport orderbysort = &indexstate->iss_SortSupport[i];
 
-			/* Initialize sort support */
+			/* 初始化排序支持 */
 			orderbysort->ssup_cxt = CurrentMemoryContext;
 			orderbysort->ssup_collation = orderbyColl;
-			/* See cmp_orderbyvals() comments on NULLS LAST */
+			/* 关于 NULLS LAST 请参见 cmp_orderbyvals() 注释 */
 			orderbysort->ssup_nulls_first = false;
-			/* ssup_attno is unused here and elsewhere */
+			/* ssup_attno 在此处及其他地方均未使用 */
 			orderbysort->ssup_attno = 0;
-			/* No abbreviation */
+			/* 无缩写键（abbreviation） */
 			orderbysort->abbreviate = false;
 			PrepareSortSupportFromOrderingOp(orderbyop, orderbysort);
 
@@ -1067,21 +983,19 @@ ExecInitIndexScan(IndexScan *node, EState *estate, int eflags)
 			i++;
 		}
 
-		/* allocate arrays to hold the re-calculated distances */
+		/* 分配用于保存重新计算的距离的数组 */
 		indexstate->iss_OrderByValues = (Datum *)
 			palloc(numOrderByKeys * sizeof(Datum));
 		indexstate->iss_OrderByNulls = (bool *)
 			palloc(numOrderByKeys * sizeof(bool));
 
-		/* and initialize the reorder queue */
+		/* 并初始化重排队列 */
 		indexstate->iss_ReorderQueue = pairingheap_allocate(reorderqueue_cmp,
 															indexstate);
 	}
 
 	/*
-	 * If we have runtime keys, we need an ExprContext to evaluate them. The
-	 * node's standard context won't do because we want to reset that context
-	 * for every tuple.  So, build another context just like the other one...
+	 * 如果有运行期键，我们需要一个 ExprContext 来求值它们。节点的标准上下文不行，因为我们希望为每个元组重置该上下文。因此，构建另一个与之相同的上下文...
 	 * -tgl 7/11/00
 	 */
 	if (indexstate->iss_NumRuntimeKeys != 0)
@@ -1098,7 +1012,7 @@ ExecInitIndexScan(IndexScan *node, EState *estate, int eflags)
 	}
 
 	/*
-	 * all done.
+	 * 全部完成。
 	 */
 	return indexstate;
 }
@@ -1106,62 +1020,41 @@ ExecInitIndexScan(IndexScan *node, EState *estate, int eflags)
 
 /*
  * ExecIndexBuildScanKeys
- *		Build the index scan keys from the index qualification expressions
+ * 		根据索引限定条件表达式构建索引扫描键
  *
- * The index quals are passed to the index AM in the form of a ScanKey array.
- * This routine sets up the ScanKeys, fills in all constant fields of the
- * ScanKeys, and prepares information about the keys that have non-constant
- * comparison values.  We divide index qual expressions into five types:
+ * 索引过滤条件以 ScanKey 数组的形式传递给索引访问方法（AM）。此例程设置 ScanKey，填充 ScanKey 的所有常量字段，并为具有非常量比较值的键准备信息。我们将索引过滤条件表达式分为五种类型：
  *
- * 1. Simple operator with constant comparison value ("indexkey op constant").
- * For these, we just fill in a ScanKey containing the constant value.
+ * 1. 带常量比较值的简单操作符（"indexkey op constant"）。对于此类表达式，只需填入包含常量值的 ScanKey。
  *
- * 2. Simple operator with non-constant value ("indexkey op expression").
- * For these, we create a ScanKey with everything filled in except the
- * expression value, and set up an IndexRuntimeKeyInfo struct to drive
- * evaluation of the expression at the right times.
+ * 2. 带非常量值的简单操作符（"indexkey op expression"）。对于此类表达式，创建一个除表达式值外均已填好的 ScanKey，并设置一个 IndexRuntimeKeyInfo 结构体以在合适时机驱动表达式求值。
  *
- * 3. RowCompareExpr ("(indexkey, indexkey, ...) op (expr, expr, ...)").
- * For these, we create a header ScanKey plus a subsidiary ScanKey array,
- * as specified in access/skey.h.  The elements of the row comparison
- * can have either constant or non-constant comparison values.
+ * 3. RowCompareExpr（"(indexkey, indexkey, ...) op (expr, expr, ...)"）。对于此类表达式，按 access/skey.h 中的规定创建一个头 ScanKey 以及一个辅助 ScanKey 数组。行比较的各个元素既可以具有常量比较值，也可以具有非常量比较值。
  *
- * 4. ScalarArrayOpExpr ("indexkey op ANY (array-expression)").  If the index
- * supports amsearcharray, we handle these the same as simple operators,
- * setting the SK_SEARCHARRAY flag to tell the AM to handle them.  Otherwise,
- * we create a ScanKey with everything filled in except the comparison value,
- * and set up an IndexArrayKeyInfo struct to drive processing of the qual.
- * (Note that if we use an IndexArrayKeyInfo struct, the array expression is
- * always treated as requiring runtime evaluation, even if it's a constant.)
+ * 4. ScalarArrayOpExpr（"indexkey op ANY (array-expression)"）。如果索引支持 amsearcharray，我们按简单操作符同样处理，设置 SK_SEARCHARRAY 标志通知 AM 对其进行处理。否则，创建一个除比较值外均已填好的 ScanKey，并设置一个 IndexArrayKeyInfo 结构体以驱动该过滤条件的处理。（注意：如果使用 IndexArrayKeyInfo 结构体，数组表达式即使本身是常量，也始终被视为需要运行期求值。）
  *
- * 5. NullTest ("indexkey IS NULL/IS NOT NULL").  We just fill in the
- * ScanKey properly.
+ * 5. NullTest（"indexkey IS NULL/IS NOT NULL"）。只需相应地填充 ScanKey。
  *
- * This code is also used to prepare ORDER BY expressions for amcanorderbyop
- * indexes.  The behavior is exactly the same, except that we have to look up
- * the operator differently.  Note that only cases 1 and 2 are currently
- * possible for ORDER BY.
+ * 此代码也用于为 amcanorderbyop 索引准备 ORDER BY 表达式。其行为完全相同，只是我们必须以不同方式查找操作符。注意：对于 ORDER BY，目前仅可能出现情况 1 和 2。
  *
- * Input params are:
+ * 输入参数如下：
  *
- * planstate: executor state node we are working for
- * index: the index we are building scan keys for
- * quals: indexquals (or indexorderbys) expressions
- * isorderby: true if processing ORDER BY exprs, false if processing quals
- * *runtimeKeys: ptr to pre-existing IndexRuntimeKeyInfos, or NULL if none
- * *numRuntimeKeys: number of pre-existing runtime keys
+ * planstate：我们为其工作的执行器状态节点
+ * index：我们为其构建扫描键的索引
+ * quals：indexquals（或 indexorderbys）表达式
+ * isorderby：处理 ORDER BY 表达式时为 true，处理过滤条件时为 false
+ * *runtimeKeys：指向既有 IndexRuntimeKeyInfo 的指针；若无则为 NULL
+ * *numRuntimeKeys：既有运行期键的数量
  *
- * Output params are:
+ * 输出参数如下：
  *
- * *scanKeys: receives ptr to array of ScanKeys
- * *numScanKeys: receives number of scankeys
- * *runtimeKeys: receives ptr to array of IndexRuntimeKeyInfos, or NULL if none
- * *numRuntimeKeys: receives number of runtime keys
- * *arrayKeys: receives ptr to array of IndexArrayKeyInfos, or NULL if none
- * *numArrayKeys: receives number of array keys
+ * *scanKeys：接收指向 ScanKey 数组的指针
+ * *numScanKeys：接收扫描键的数量
+ * *runtimeKeys：接收指向 IndexRuntimeKeyInfo 数组的指针；若无则为 NULL
+ * *numRuntimeKeys：接收运行期键的数量
+ * *arrayKeys：接收指向 IndexArrayKeyInfo 数组的指针；若无则为 NULL
+ * *numArrayKeys：接收数组键的数量
  *
- * Caller may pass NULL for arrayKeys and numArrayKeys to indicate that
- * IndexArrayKeyInfos are not supported.
+ * 调用方可以对 arrayKeys 和 numArrayKeys 传入 NULL，以表明不支持 IndexArrayKeyInfo。
  */
 void
 ExecIndexBuildScanKeys(PlanState *planstate, Relation index,
@@ -1180,49 +1073,44 @@ ExecIndexBuildScanKeys(PlanState *planstate, Relation index,
 	int			n_array_keys;
 	int			j;
 
-	/* Allocate array for ScanKey structs: one per qual */
+	/* 为 ScanKey 结构体分配数组：每个过滤条件一个 */
 	n_scan_keys = list_length(quals);
 	scan_keys = (ScanKey) palloc(n_scan_keys * sizeof(ScanKeyData));
 
 	/*
-	 * runtime_keys array is dynamically resized as needed.  We handle it this
-	 * way so that the same runtime keys array can be shared between
-	 * indexquals and indexorderbys, which will be processed in separate calls
-	 * of this function.  Caller must be sure to pass in NULL/0 for first
-	 * call.
+	 * runtime_keys 数组按需动态调整大小。我们这样处理是为了让同一 runtime_keys 数组可以在 indexquals 和 indexorderbys 之间共享，它们将在对此函数的两次独立调用中处理。调用方必须确保首次调用时传入 NULL/0。
 	 */
 	runtime_keys = *runtimeKeys;
 	n_runtime_keys = max_runtime_keys = *numRuntimeKeys;
 
-	/* Allocate array_keys as large as it could possibly need to be */
+	/* 按可能需要的最大尺寸分配 array_keys */
 	array_keys = (IndexArrayKeyInfo *)
 		palloc0(n_scan_keys * sizeof(IndexArrayKeyInfo));
 	n_array_keys = 0;
 
 	/*
-	 * for each opclause in the given qual, convert the opclause into a single
-	 * scan key
+	 * 对于给定过滤条件中的每个 opclause，将其转换为单个扫描键
 	 */
 	j = 0;
 	foreach(qual_cell, quals)
 	{
 		Expr	   *clause = (Expr *) lfirst(qual_cell);
 		ScanKey		this_scan_key = &scan_keys[j++];
-		Oid			opno;		/* operator's OID */
-		RegProcedure opfuncid;	/* operator proc id used in scan */
-		Oid			opfamily;	/* opfamily of index column */
-		int			op_strategy;	/* operator's strategy number */
-		Oid			op_lefttype;	/* operator's declared input types */
+		Oid			opno;		/* 操作符的 OID */
+		RegProcedure opfuncid;	/* 扫描中使用的操作符函数 ID */
+		Oid			opfamily;	/* 索引列的操作符族 */
+		int			op_strategy;	/* 操作符的策略编号 */
+		Oid			op_lefttype;	/* 操作符声明的输入类型 */
 		Oid			op_righttype;
-		Expr	   *leftop;		/* expr on lhs of operator */
-		Expr	   *rightop;	/* expr on rhs ... */
-		AttrNumber	varattno;	/* att number used in scan */
+		Expr	   *leftop;		/* 操作符左侧的表达式 */
+		Expr	   *rightop;	/* 右侧的表达式 ... */
+		AttrNumber	varattno;	/* 扫描中使用的属性号 */
 		int			indnkeyatts;
 
 		indnkeyatts = IndexRelationGetNumberOfKeyAttributes(index);
 		if (IsA(clause, OpExpr))
 		{
-			/* indexkey op const or indexkey op expression */
+			/* indexkey op const 或 indexkey op expression */
 			int			flags = 0;
 			Datum		scanvalue;
 
@@ -1230,7 +1118,7 @@ ExecIndexBuildScanKeys(PlanState *planstate, Relation index,
 			opfuncid = ((OpExpr *) clause)->opfuncid;
 
 			/*
-			 * leftop should be the index key Var, possibly relabeled
+			 * leftop 应当是索引键 Var，可能带有 RelabelType 包装
 			 */
 			leftop = (Expr *) get_leftop(clause);
 
@@ -1248,8 +1136,7 @@ ExecIndexBuildScanKeys(PlanState *planstate, Relation index,
 				elog(ERROR, "bogus index qualification");
 
 			/*
-			 * We have to look up the operator's strategy number.  This
-			 * provides a cross-check that the operator does match the index.
+			 * 我们必须查找操作符的策略编号。这提供了该操作符确实匹配此索引的交叉检查。
 			 */
 			opfamily = index->rd_opfamily[varattno - 1];
 
@@ -1262,7 +1149,7 @@ ExecIndexBuildScanKeys(PlanState *planstate, Relation index,
 				flags |= SK_ORDER_BY;
 
 			/*
-			 * rightop is the constant or variable comparison value
+			 * rightop 是常量或变量比较值
 			 */
 			rightop = (Expr *) get_rightop(clause);
 
@@ -1273,14 +1160,14 @@ ExecIndexBuildScanKeys(PlanState *planstate, Relation index,
 
 			if (IsA(rightop, Const))
 			{
-				/* OK, simple constant comparison value */
+				/* 好的，简单的常量比较值 */
 				scanvalue = ((Const *) rightop)->constvalue;
 				if (((Const *) rightop)->constisnull)
 					flags |= SK_ISNULL;
 			}
 			else
 			{
-				/* Need to treat this one as a runtime key */
+				/* 需要将其作为运行期键处理 */
 				if (n_runtime_keys >= max_runtime_keys)
 				{
 					if (max_runtime_keys == 0)
@@ -1306,20 +1193,20 @@ ExecIndexBuildScanKeys(PlanState *planstate, Relation index,
 			}
 
 			/*
-			 * initialize the scan key's fields appropriately
+			 * 适当地初始化扫描键的字段
 			 */
 			ScanKeyEntryInitialize(this_scan_key,
 								   flags,
-								   varattno,	/* attribute number to scan */
-								   op_strategy, /* op's strategy */
-								   op_righttype,	/* strategy subtype */
+								   varattno,	/* 要扫描的属性号 */
+								   op_strategy, /* 操作符策略 */
+								   op_righttype,	/* 策略子类型 */
 								   ((OpExpr *) clause)->inputcollid,	/* collation */
-								   opfuncid,	/* reg proc to use */
+								   opfuncid,	/* 要使用的 reg proc */
 								   scanvalue);	/* constant */
 		}
 		else if (IsA(clause, RowCompareExpr))
 		{
-			/* (indexkey, indexkey, ...) op (expression, expression, ...) */
+			/* 形式：(indexkey, indexkey, ...) op (expression, expression, ...) */
 			RowCompareExpr *rc = (RowCompareExpr *) clause;
 			ScanKey		first_sub_key;
 			int			n_sub_key;
@@ -1334,7 +1221,7 @@ ExecIndexBuildScanKeys(PlanState *planstate, Relation index,
 				palloc(list_length(rc->opnos) * sizeof(ScanKeyData));
 			n_sub_key = 0;
 
-			/* Scan RowCompare columns and generate subsidiary ScanKey items */
+			/* 扫描 RowCompare 列并生成辅助 ScanKey 项 */
 			forfour(largs_cell, rc->largs, rargs_cell, rc->rargs,
 					opnos_cell, rc->opnos, collids_cell, rc->inputcollids)
 			{
@@ -1349,7 +1236,7 @@ ExecIndexBuildScanKeys(PlanState *planstate, Relation index,
 				inputcollation = lfirst_oid(collids_cell);
 
 				/*
-				 * leftop should be the index key Var, possibly relabeled
+				 * leftop 应当是索引键 Var，可能带有 RelabelType 包装
 				 */
 				if (leftop && IsA(leftop, RelabelType))
 					leftop = ((RelabelType *) leftop)->arg;
@@ -1363,8 +1250,7 @@ ExecIndexBuildScanKeys(PlanState *planstate, Relation index,
 				varattno = ((Var *) leftop)->varattno;
 
 				/*
-				 * We have to look up the operator's associated support
-				 * function
+				 * 我们必须查找该操作符关联的支撑函数
 				 */
 				if (!index->rd_indam->amcanorder ||
 					varattno < 1 || varattno > indnkeyatts)
@@ -1388,7 +1274,7 @@ ExecIndexBuildScanKeys(PlanState *planstate, Relation index,
 						 BTORDER_PROC, op_lefttype, op_righttype, opfamily);
 
 				/*
-				 * rightop is the constant or variable comparison value
+				 * rightop 是常量或变量比较值
 				 */
 				if (rightop && IsA(rightop, RelabelType))
 					rightop = ((RelabelType *) rightop)->arg;
@@ -1397,14 +1283,14 @@ ExecIndexBuildScanKeys(PlanState *planstate, Relation index,
 
 				if (IsA(rightop, Const))
 				{
-					/* OK, simple constant comparison value */
+					/* 好的，简单的常量比较值 */
 					scanvalue = ((Const *) rightop)->constvalue;
 					if (((Const *) rightop)->constisnull)
 						flags |= SK_ISNULL;
 				}
 				else
 				{
-					/* Need to treat this one as a runtime key */
+					/* 需要将其作为运行期键处理 */
 					if (n_runtime_keys >= max_runtime_keys)
 					{
 						if (max_runtime_keys == 0)
@@ -1430,36 +1316,35 @@ ExecIndexBuildScanKeys(PlanState *planstate, Relation index,
 				}
 
 				/*
-				 * initialize the subsidiary scan key's fields appropriately
+				 * 适当地初始化辅助扫描键的字段
 				 */
 				ScanKeyEntryInitialize(this_sub_key,
 									   flags,
-									   varattno,	/* attribute number */
-									   op_strategy, /* op's strategy */
-									   op_righttype,	/* strategy subtype */
+									   varattno,	/* 属性号 */
+									   op_strategy, /* 操作符策略 */
+									   op_righttype,	/* 策略子类型 */
 									   inputcollation,	/* collation */
-									   opfuncid,	/* reg proc to use */
+									   opfuncid,	/* 要使用的 reg proc */
 									   scanvalue);	/* constant */
 				n_sub_key++;
 			}
 
-			/* Mark the last subsidiary scankey correctly */
+			/* 正确标记最后一个辅助扫描键 */
 			first_sub_key[n_sub_key - 1].sk_flags |= SK_ROW_END;
 
 			/*
-			 * We don't use ScanKeyEntryInitialize for the header because it
-			 * isn't going to contain a valid sk_func pointer.
+			 * 我们不对头节点使用 ScanKeyEntryInitialize，因为它不会包含有效的 sk_func 指针。
 			 */
 			MemSet(this_scan_key, 0, sizeof(ScanKeyData));
 			this_scan_key->sk_flags = SK_ROW_HEADER;
 			this_scan_key->sk_attno = first_sub_key->sk_attno;
 			this_scan_key->sk_strategy = rc->cmptype;
-			/* sk_subtype, sk_collation, sk_func not used in a header */
+			/* sk_subtype、sk_collation、sk_func 在头节点中未使用 */
 			this_scan_key->sk_argument = PointerGetDatum(first_sub_key);
 		}
 		else if (IsA(clause, ScalarArrayOpExpr))
 		{
-			/* indexkey op ANY (array-expression) */
+			/* 形式：indexkey op ANY (array-expression) */
 			ScalarArrayOpExpr *saop = (ScalarArrayOpExpr *) clause;
 			int			flags = 0;
 			Datum		scanvalue;
@@ -1471,7 +1356,7 @@ ExecIndexBuildScanKeys(PlanState *planstate, Relation index,
 			opfuncid = saop->opfuncid;
 
 			/*
-			 * leftop should be the index key Var, possibly relabeled
+			 * leftop 应当是索引键 Var，可能带有 RelabelType 包装
 			 */
 			leftop = (Expr *) linitial(saop->args);
 
@@ -1489,8 +1374,7 @@ ExecIndexBuildScanKeys(PlanState *planstate, Relation index,
 				elog(ERROR, "bogus index qualification");
 
 			/*
-			 * We have to look up the operator's strategy number.  This
-			 * provides a cross-check that the operator does match the index.
+			 * 我们必须查找操作符的策略编号。这提供了该操作符确实匹配此索引的交叉检查。
 			 */
 			opfamily = index->rd_opfamily[varattno - 1];
 
@@ -1500,7 +1384,7 @@ ExecIndexBuildScanKeys(PlanState *planstate, Relation index,
 									   &op_righttype);
 
 			/*
-			 * rightop is the constant or variable array value
+			 * rightop 是常量或变量数组值
 			 */
 			rightop = (Expr *) lsecond(saop->args);
 
@@ -1511,18 +1395,18 @@ ExecIndexBuildScanKeys(PlanState *planstate, Relation index,
 
 			if (index->rd_indam->amsearcharray)
 			{
-				/* Index AM will handle this like a simple operator */
+				/* 索引 AM 会将其当作简单操作符来处理 */
 				flags |= SK_SEARCHARRAY;
 				if (IsA(rightop, Const))
 				{
-					/* OK, simple constant comparison value */
+					/* 好的，简单的常量比较值 */
 					scanvalue = ((Const *) rightop)->constvalue;
 					if (((Const *) rightop)->constisnull)
 						flags |= SK_ISNULL;
 				}
 				else
 				{
-					/* Need to treat this one as a runtime key */
+					/* 需要将其作为运行期键处理 */
 					if (n_runtime_keys >= max_runtime_keys)
 					{
 						if (max_runtime_keys == 0)
@@ -1543,10 +1427,7 @@ ExecIndexBuildScanKeys(PlanState *planstate, Relation index,
 						ExecInitExpr(rightop, planstate);
 
 					/*
-					 * Careful here: the runtime expression is not of
-					 * op_righttype, but rather is an array of same; so
-					 * TypeIsToastable() isn't helpful.  However, we can
-					 * assume that all array types are toastable.
+					 * 此处需小心：运行期表达式不是 op_righttype 类型，而是其数组类型；因此 TypeIsToastable() 派不上用场。不过，我们可以假定所有数组类型都是可 TOAST 的。
 					 */
 					runtime_keys[n_runtime_keys].key_toastable = true;
 					n_runtime_keys++;
@@ -1555,37 +1436,37 @@ ExecIndexBuildScanKeys(PlanState *planstate, Relation index,
 			}
 			else
 			{
-				/* Executor has to expand the array value */
+				/* 执行器必须展开该数组值 */
 				array_keys[n_array_keys].scan_key = this_scan_key;
 				array_keys[n_array_keys].array_expr =
 					ExecInitExpr(rightop, planstate);
-				/* the remaining fields were zeroed by palloc0 */
+				/* 其余字段已由 palloc0 清零 */
 				n_array_keys++;
 				scanvalue = (Datum) 0;
 			}
 
 			/*
-			 * initialize the scan key's fields appropriately
+			 * 适当地初始化扫描键的字段
 			 */
 			ScanKeyEntryInitialize(this_scan_key,
 								   flags,
-								   varattno,	/* attribute number to scan */
-								   op_strategy, /* op's strategy */
-								   op_righttype,	/* strategy subtype */
+								   varattno,	/* 要扫描的属性号 */
+								   op_strategy, /* 操作符策略 */
+								   op_righttype,	/* 策略子类型 */
 								   saop->inputcollid,	/* collation */
-								   opfuncid,	/* reg proc to use */
+								   opfuncid,	/* 要使用的 reg proc */
 								   scanvalue);	/* constant */
 		}
 		else if (IsA(clause, NullTest))
 		{
-			/* indexkey IS NULL or indexkey IS NOT NULL */
+			/* indexkey IS NULL 或 indexkey IS NOT NULL */
 			NullTest   *ntest = (NullTest *) clause;
 			int			flags;
 
 			Assert(!isorderby);
 
 			/*
-			 * argument should be the index key Var, possibly relabeled
+			 * 参数应当是索引键 Var，可能带有 RelabelType 包装
 			 */
 			leftop = ntest->arg;
 
@@ -1601,7 +1482,7 @@ ExecIndexBuildScanKeys(PlanState *planstate, Relation index,
 			varattno = ((Var *) leftop)->varattno;
 
 			/*
-			 * initialize the scan key's fields appropriately
+			 * 适当地初始化扫描键的字段
 			 */
 			switch (ntest->nulltesttype)
 			{
@@ -1614,17 +1495,17 @@ ExecIndexBuildScanKeys(PlanState *planstate, Relation index,
 				default:
 					elog(ERROR, "unrecognized nulltesttype: %d",
 						 (int) ntest->nulltesttype);
-					flags = 0;	/* keep compiler quiet */
+					flags = 0;	/* 避免编译器警告 */
 					break;
 			}
 
 			ScanKeyEntryInitialize(this_scan_key,
 								   flags,
-								   varattno,	/* attribute number to scan */
-								   InvalidStrategy, /* no strategy */
-								   InvalidOid,	/* no strategy subtype */
-								   InvalidOid,	/* no collation */
-								   InvalidOid,	/* no reg proc for this */
+								   varattno,	/* 要扫描的属性号 */
+								   InvalidStrategy, /* 无策略 */
+								   InvalidOid,	/* 无策略子类型 */
+								   InvalidOid,	/* 无排序规则 */
+								   InvalidOid,	/* 没有对应的 reg proc */
 								   (Datum) 0);	/* constant */
 		}
 		else
@@ -1634,7 +1515,7 @@ ExecIndexBuildScanKeys(PlanState *planstate, Relation index,
 
 	Assert(n_runtime_keys <= max_runtime_keys);
 
-	/* Get rid of any unused arrays */
+	/* 释放所有未使用的数组 */
 	if (n_array_keys == 0)
 	{
 		pfree(array_keys);
@@ -1642,7 +1523,7 @@ ExecIndexBuildScanKeys(PlanState *planstate, Relation index,
 	}
 
 	/*
-	 * Return info to our caller.
+	 * 将信息返回给调用方。
 	 */
 	*scanKeys = scan_keys;
 	*numScanKeys = n_scan_keys;
@@ -1658,15 +1539,14 @@ ExecIndexBuildScanKeys(PlanState *planstate, Relation index,
 }
 
 /* ----------------------------------------------------------------
- *						Parallel Scan Support
+ * 						并行扫描支持
  * ----------------------------------------------------------------
  */
 
 /* ----------------------------------------------------------------
- *		ExecIndexScanEstimate
+ * 		ExecIndexScanEstimate
  *
- *		Compute the amount of space we'll need in the parallel
- *		query DSM, and inform pcxt->estimator about our needs.
+ * 		计算我们在并行查询 DSM 中所需的空间大小，并将需求通知 pcxt->estimator。
  * ----------------------------------------------------------------
  */
 void
@@ -1684,9 +1564,9 @@ ExecIndexScanEstimate(IndexScanState *node,
 }
 
 /* ----------------------------------------------------------------
- *		ExecIndexScanInitializeDSM
+ * 		ExecIndexScanInitializeDSM
  *
- *		Set up a parallel index scan descriptor.
+ * 		设置并行索引扫描描述符。
  * ----------------------------------------------------------------
  */
 void
@@ -1714,8 +1594,7 @@ ExecIndexScanInitializeDSM(IndexScanState *node,
 								 SO_HINT_REL_READ_ONLY : SO_NONE);
 
 	/*
-	 * If no run-time keys to calculate or they are ready, go ahead and pass
-	 * the scankeys to the index AM.
+	 * 如果没有需要计算的运行期键或它们已准备就绪，就直接将扫描键传递给索引访问方法（AM）。
 	 */
 	if (node->iss_NumRuntimeKeys == 0 || node->iss_RuntimeKeysReady)
 		index_rescan(node->iss_ScanDesc,
@@ -1724,9 +1603,9 @@ ExecIndexScanInitializeDSM(IndexScanState *node,
 }
 
 /* ----------------------------------------------------------------
- *		ExecIndexScanReInitializeDSM
+ * 		ExecIndexScanReInitializeDSM
  *
- *		Reset shared state before beginning a fresh scan.
+ * 		在开始新一轮扫描前重置共享状态。
  * ----------------------------------------------------------------
  */
 void
@@ -1738,9 +1617,9 @@ ExecIndexScanReInitializeDSM(IndexScanState *node,
 }
 
 /* ----------------------------------------------------------------
- *		ExecIndexScanInitializeWorker
+ * 		ExecIndexScanInitializeWorker
  *
- *		Copy relevant information from TOC into planstate.
+ * 		将相关信息从 TOC 复制到 planstate。
  * ----------------------------------------------------------------
  */
 void
@@ -1762,8 +1641,7 @@ ExecIndexScanInitializeWorker(IndexScanState *node,
 								 SO_HINT_REL_READ_ONLY : SO_NONE);
 
 	/*
-	 * If no run-time keys to calculate or they are ready, go ahead and pass
-	 * the scankeys to the index AM.
+	 * 如果没有需要计算的运行期键或它们已准备就绪，就直接将扫描键传递给索引访问方法（AM）。
 	 */
 	if (node->iss_NumRuntimeKeys == 0 || node->iss_RuntimeKeysReady)
 		index_rescan(node->iss_ScanDesc,
@@ -1772,8 +1650,7 @@ ExecIndexScanInitializeWorker(IndexScanState *node,
 }
 
 /*
- * Compute the amount of space we'll need for the shared instrumentation and
- * inform pcxt->estimator.
+ * 计算共享性能插桩所需的空间大小，并将需求通知 pcxt->estimator。
  */
 void
 ExecIndexScanInstrumentEstimate(IndexScanState *node,
@@ -1785,9 +1662,7 @@ ExecIndexScanInstrumentEstimate(IndexScanState *node,
 		return;
 
 	/*
-	 * This size calculation is trivial enough that we don't bother saving it
-	 * in the IndexScanState. We'll recalculate the needed size in
-	 * ExecIndexScanInstrumentInitDSM().
+	 * 此大小计算足够简单，无需将其保存在 IndexScanState 中。我们会在 ExecIndexScanInstrumentInitDSM() 中重新计算所需大小。
 	 */
 	size = add_size(offsetof(SharedIndexScanInstrumentation, winstrument),
 					mul_size(pcxt->nworkers, sizeof(IndexScanInstrumentation)));
@@ -1796,7 +1671,7 @@ ExecIndexScanInstrumentEstimate(IndexScanState *node,
 }
 
 /*
- * Set up parallel index scan instrumentation.
+ * 设置并行索引扫描的性能插桩信息。
  */
 void
 ExecIndexScanInstrumentInitDSM(IndexScanState *node,
@@ -1812,7 +1687,7 @@ ExecIndexScanInstrumentInitDSM(IndexScanState *node,
 	node->iss_SharedInfo =
 		(SharedIndexScanInstrumentation *) shm_toc_allocate(pcxt->toc, size);
 
-	/* Each per-worker area must start out as zeroes */
+	/* 每个工作进程区域初始必须全为零 */
 	memset(node->iss_SharedInfo, 0, size);
 	node->iss_SharedInfo->num_workers = pcxt->nworkers;
 	shm_toc_insert(pcxt->toc,
@@ -1822,7 +1697,7 @@ ExecIndexScanInstrumentInitDSM(IndexScanState *node,
 }
 
 /*
- * Look up and save the location of the shared instrumentation.
+ * 查找并保存共享性能插桩信息的位置。
  */
 void
 ExecIndexScanInstrumentInitWorker(IndexScanState *node,
@@ -1841,7 +1716,7 @@ ExecIndexScanInstrumentInitWorker(IndexScanState *node,
 /* ----------------------------------------------------------------
  * ExecIndexScanRetrieveInstrumentation
  *
- *		Transfer index scan statistics from DSM to private memory.
+ * 		将索引扫描的统计信息从 DSM 传输到私有内存。
  * ----------------------------------------------------------------
  */
 void
@@ -1853,7 +1728,7 @@ ExecIndexScanRetrieveInstrumentation(IndexScanState *node)
 	if (SharedInfo == NULL)
 		return;
 
-	/* Create a copy of SharedInfo in backend-local memory */
+	/* 在后端本地内存中创建 SharedInfo 的副本 */
 	size = offsetof(SharedIndexScanInstrumentation, winstrument) +
 		SharedInfo->num_workers * sizeof(IndexScanInstrumentation);
 	node->iss_SharedInfo = palloc(size);

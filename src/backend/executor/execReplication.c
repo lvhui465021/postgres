@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * execReplication.c
- *	  miscellaneous executor routines for logical replication
+ * 	  用于逻辑复制的杂项执行器例程
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -42,17 +42,17 @@ static bool tuples_equal(TupleTableSlot *slot1, TupleTableSlot *slot2,
 						 TypeCacheEntry **eq, Bitmapset *columns);
 
 /*
- * Setup a ScanKey for a search in the relation 'rel' for a tuple 'key' that
- * is setup to match 'rel' (*NOT* idxrel!).
+ * 为关系 'rel' 中针对元组 'key' 的查找设置一个 ScanKey，其中 'key'
+ * 是按 'rel'（而非 idxrel！）构建的。
  *
- * Returns how many columns to use for the index scan.
+ * 返回用于索引扫描的列数。
  *
- * This is not a generic routine, idxrel must be PK, RI, or an index that can be
- * used for a REPLICA IDENTITY FULL table. See FindUsableIndexForReplicaIdentityFull()
- * for details.
+ * 这不是一个通用例程，idxrel 必须是主键（PK）、复制标识（RI），或者
+ * 可用于 REPLICA IDENTITY FULL 表的索引。详情参见
+ * FindUsableIndexForReplicaIdentityFull()。
  *
- * By definition, replication identity of a rel meets all limitations associated
- * with that. Note that any other index could also meet these limitations.
+ * 根据定义，关系的复制标识满足所有相关限制。注意，任何其他索引也可能
+ * 满足这些限制。
  */
 static int
 build_replindex_scan_key(ScanKey skey, Relation rel, Relation idxrel,
@@ -68,7 +68,7 @@ build_replindex_scan_key(ScanKey skey, Relation rel, Relation idxrel,
 										   Anum_pg_index_indclass);
 	opclass = (oidvector *) DatumGetPointer(indclassDatum);
 
-	/* Build scankey for every non-expression attribute in the index. */
+	/* 为索引中的每个非表达式属性构建扫描键。 */
 	for (index_attoff = 0; index_attoff < IndexRelationGetNumberOfKeyAttributes(idxrel);
 		 index_attoff++)
 	{
@@ -82,15 +82,13 @@ build_replindex_scan_key(ScanKey skey, Relation rel, Relation idxrel,
 		if (!AttributeNumberIsValid(table_attno))
 		{
 			/*
-			 * XXX: Currently, we don't support expressions in the scan key,
-			 * see code below.
+			 * XXX：目前我们不支持扫描键中的表达式，参见下方代码。
 			 */
 			continue;
 		}
 
 		/*
-		 * Load the operator info.  We need this to get the equality operator
-		 * function for the scan key.
+		 * 加载操作符信息。我们需要它来获取扫描键所需的等值操作符函数。
 		 */
 		optype = get_opclass_input_type(opclass->values[index_attoff]);
 		opfamily = get_opclass_family(opclass->values[index_attoff]);
@@ -105,7 +103,7 @@ build_replindex_scan_key(ScanKey skey, Relation rel, Relation idxrel,
 
 		regop = get_opcode(operator);
 
-		/* Initialize the scankey. */
+		/* 初始化扫描键。 */
 		ScanKeyInit(&skey[skey_attoff],
 					index_attoff + 1,
 					eq_strategy,
@@ -114,14 +112,14 @@ build_replindex_scan_key(ScanKey skey, Relation rel, Relation idxrel,
 
 		skey[skey_attoff].sk_collation = idxrel->rd_indcollation[index_attoff];
 
-		/* Check for null value. */
+		/* 检查空值。 */
 		if (searchslot->tts_isnull[table_attno - 1])
 			skey[skey_attoff].sk_flags |= (SK_ISNULL | SK_SEARCHNULL);
 
 		skey_attoff++;
 	}
 
-	/* There must always be at least one attribute for the index scan. */
+	/* 索引扫描必须始终至少有一个属性。 */
 	Assert(skey_attoff > 0);
 
 	return skey_attoff;
@@ -129,9 +127,8 @@ build_replindex_scan_key(ScanKey skey, Relation rel, Relation idxrel,
 
 
 /*
- * Helper function to check if it is necessary to re-fetch and lock the tuple
- * due to concurrent modifications. This function should be called after
- * invoking table_tuple_lock.
+ * 辅助函数，用于检查是否因并发修改而需要重新获取并锁定元组。
+ * 此函数应在调用 table_tuple_lock 之后调用。
  */
 static bool
 should_refetch_tuple(TM_Result res, TM_FailureData *tmfd)
@@ -143,7 +140,7 @@ should_refetch_tuple(TM_Result res, TM_FailureData *tmfd)
 		case TM_Ok:
 			break;
 		case TM_Updated:
-			/* XXX: Improve handling here */
+			/* XXX：此处需要改进处理方式 */
 			if (ItemPointerIndicatesMovedPartitions(&tmfd->ctid))
 				ereport(LOG,
 						(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
@@ -155,7 +152,7 @@ should_refetch_tuple(TM_Result res, TM_FailureData *tmfd)
 			refetch = true;
 			break;
 		case TM_Deleted:
-			/* XXX: Improve handling here */
+			/* XXX：此处需要改进处理方式 */
 			ereport(LOG,
 					(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 					 errmsg("concurrent delete, retrying")));
@@ -173,10 +170,10 @@ should_refetch_tuple(TM_Result res, TM_FailureData *tmfd)
 }
 
 /*
- * Search the relation 'rel' for tuple using the index.
+ * 使用索引在关系 'rel' 中查找元组。
  *
- * If a matching tuple is found, lock it with lockmode, fill the slot with its
- * contents, and return true.  Return false otherwise.
+ * 如果找到匹配的元组，用 lockmode 锁定它，将其内容填入槽中并返回 true；
+ * 否则返回 false。
  */
 bool
 RelationFindReplTupleByIndex(Relation rel, Oid idxoid,
@@ -194,17 +191,17 @@ RelationFindReplTupleByIndex(Relation rel, Oid idxoid,
 	TypeCacheEntry **eq = NULL;
 	bool		isIdxSafeToSkipDuplicates;
 
-	/* Open the index. */
+	/* 打开索引。 */
 	idxrel = index_open(idxoid, RowExclusiveLock);
 
 	isIdxSafeToSkipDuplicates = (GetRelationIdentityOrPK(rel) == idxoid);
 
 	InitDirtySnapshot(snap);
 
-	/* Build scan key. */
+	/* 构建扫描键。 */
 	skey_attoff = build_replindex_scan_key(skey, rel, idxrel, searchslot);
 
-	/* Start an index scan. */
+	/* 启动索引扫描。 */
 	scan = index_beginscan(rel, idxrel,
 						   &snap, NULL, skey_attoff, 0, SO_NONE);
 
@@ -213,12 +210,11 @@ retry:
 
 	index_rescan(scan, skey, skey_attoff, NULL, 0);
 
-	/* Try to find the tuple */
+	/* 尝试查找元组 */
 	while (index_getnext_slot(scan, ForwardScanDirection, outslot))
 	{
 		/*
-		 * Avoid expensive equality check if the index is primary key or
-		 * replica identity index.
+		 * 如果索引是主键索引或复制标识索引，则避免开销较大的等值检查。
 		 */
 		if (!isIdxSafeToSkipDuplicates)
 		{
@@ -235,8 +231,7 @@ retry:
 			snap.xmin : snap.xmax;
 
 		/*
-		 * If the tuple is locked, wait for locking transaction to finish and
-		 * retry.
+		 * 如果元组已被锁定，则等待持有锁的事务结束然后重试。
 		 */
 		if (TransactionIdIsValid(xwait))
 		{
@@ -244,12 +239,12 @@ retry:
 			goto retry;
 		}
 
-		/* Found our tuple and it's not locked */
+		/* 找到目标元组，且它未被锁定 */
 		found = true;
 		break;
 	}
 
-	/* Found tuple, try to lock it in the lockmode. */
+	/* 找到元组，尝试以 lockmode 模式锁定它。 */
 	if (found)
 	{
 		TM_FailureData tmfd;
@@ -262,7 +257,7 @@ retry:
 							   GetCurrentCommandId(false),
 							   lockmode,
 							   LockWaitBlock,
-							   0 /* don't follow updates */ ,
+							   0 /* 不跟随更新链 */ ,
 							   &tmfd);
 
 		PopActiveSnapshot();
@@ -273,17 +268,16 @@ retry:
 
 	index_endscan(scan);
 
-	/* Don't release lock until commit. */
+	/* 在提交前不要释放锁。 */
 	index_close(idxrel, NoLock);
 
 	return found;
 }
 
 /*
- * Compare the tuples in the slots by checking if they have equal values.
+ * 通过检查槽中的元组是否具有相等的值来比较它们。
  *
- * If 'columns' is not null, only the columns specified within it will be
- * considered for the equality check, ignoring all other columns.
+ * 如果 'columns' 不为 null，则等值检查只考虑其中指定的列，忽略其他所有列。
  */
 static bool
 tuples_equal(TupleTableSlot *slot1, TupleTableSlot *slot2,
@@ -297,7 +291,7 @@ tuples_equal(TupleTableSlot *slot1, TupleTableSlot *slot2,
 	slot_getallattrs(slot1);
 	slot_getallattrs(slot2);
 
-	/* Check equality of the attributes. */
+	/* 检查各属性的相等性。 */
 	for (attrnum = 0; attrnum < slot1->tts_tupleDescriptor->natts; attrnum++)
 	{
 		Form_pg_attribute att;
@@ -306,14 +300,13 @@ tuples_equal(TupleTableSlot *slot1, TupleTableSlot *slot2,
 		att = TupleDescAttr(slot1->tts_tupleDescriptor, attrnum);
 
 		/*
-		 * Ignore dropped and generated columns as the publisher doesn't send
-		 * those
+		 * 忽略已删除列和生成列，因为发布端不会发送这些列
 		 */
 		if (att->attisdropped || att->attgenerated)
 			continue;
 
 		/*
-		 * Ignore columns that are not listed for checking.
+		 * 忽略未列入检查范围的列。
 		 */
 		if (columns &&
 			!bms_is_member(att->attnum - FirstLowInvalidHeapAttributeNumber,
@@ -321,14 +314,13 @@ tuples_equal(TupleTableSlot *slot1, TupleTableSlot *slot2,
 			continue;
 
 		/*
-		 * If one value is NULL and other is not, then they are certainly not
-		 * equal
+		 * 如果一个值为 NULL 而另一个不为 NULL，则它们肯定不相等
 		 */
 		if (slot1->tts_isnull[attrnum] != slot2->tts_isnull[attrnum])
 			return false;
 
 		/*
-		 * If both are NULL, they can be considered equal.
+		 * 如果两者都为 NULL，则可以视为相等。
 		 */
 		if (slot1->tts_isnull[attrnum] || slot2->tts_isnull[attrnum])
 			continue;
@@ -357,14 +349,14 @@ tuples_equal(TupleTableSlot *slot1, TupleTableSlot *slot2,
 }
 
 /*
- * Search the relation 'rel' for tuple using the sequential scan.
+ * 使用顺序扫描在关系 'rel' 中查找元组。
  *
- * If a matching tuple is found, lock it with lockmode, fill the slot with its
- * contents, and return true.  Return false otherwise.
+ * 如果找到匹配的元组，用 lockmode 锁定它，将其内容填入槽中并返回 true；
+ * 否则返回 false。
  *
- * Note that this stops on the first matching tuple.
+ * 注意，找到第一个匹配的元组时即停止。
  *
- * This can obviously be quite slow on tables that have more than few rows.
+ * 显然，在超过少数几行的表上这可能会非常慢。
  */
 bool
 RelationFindReplTupleSeq(Relation rel, LockTupleMode lockmode,
@@ -382,7 +374,7 @@ RelationFindReplTupleSeq(Relation rel, LockTupleMode lockmode,
 
 	eq = palloc0_array(TypeCacheEntry *, outslot->tts_tupleDescriptor->natts);
 
-	/* Start a heap scan. */
+	/* 启动堆扫描。 */
 	InitDirtySnapshot(snap);
 	scan = table_beginscan(rel, &snap, 0, NULL,
 						   SO_NONE);
@@ -393,7 +385,7 @@ retry:
 
 	table_rescan(scan, NULL);
 
-	/* Try to find the tuple */
+	/* 尝试查找元组 */
 	while (table_scan_getnextslot(scan, ForwardScanDirection, scanslot))
 	{
 		if (!tuples_equal(scanslot, searchslot, eq, NULL))
@@ -406,8 +398,7 @@ retry:
 			snap.xmin : snap.xmax;
 
 		/*
-		 * If the tuple is locked, wait for locking transaction to finish and
-		 * retry.
+		 * 如果元组已被锁定，则等待持有锁的事务结束然后重试。
 		 */
 		if (TransactionIdIsValid(xwait))
 		{
@@ -415,11 +406,11 @@ retry:
 			goto retry;
 		}
 
-		/* Found our tuple and it's not locked */
+		/* 找到目标元组，且它未被锁定 */
 		break;
 	}
 
-	/* Found tuple, try to lock it in the lockmode. */
+	/* 找到元组，尝试以 lockmode 模式锁定它。 */
 	if (found)
 	{
 		TM_FailureData tmfd;
@@ -432,7 +423,7 @@ retry:
 							   GetCurrentCommandId(false),
 							   lockmode,
 							   LockWaitBlock,
-							   0 /* don't follow updates */ ,
+							   0 /* 不跟随更新链 */ ,
 							   &tmfd);
 
 		PopActiveSnapshot();
@@ -448,7 +439,7 @@ retry:
 }
 
 /*
- * Build additional index information necessary for conflict detection.
+ * 构建冲突检测所需的额外索引信息。
  */
 static void
 BuildConflictIndexInfo(ResultRelInfo *resultRelInfo, Oid conflictindex)
@@ -462,8 +453,7 @@ BuildConflictIndexInfo(ResultRelInfo *resultRelInfo, Oid conflictindex)
 			continue;
 
 		/*
-		 * This Assert will fail if BuildSpeculativeIndexInfo() is called
-		 * twice for the given index.
+		 * 如果对给定索引调用两次 BuildSpeculativeIndexInfo()，此 Assert 将会失败。
 		 */
 		Assert(indexRelationInfo->ii_UniqueOps == NULL);
 
@@ -472,10 +462,9 @@ BuildConflictIndexInfo(ResultRelInfo *resultRelInfo, Oid conflictindex)
 }
 
 /*
- * If the tuple is recently dead and was deleted by a transaction with a newer
- * commit timestamp than previously recorded, update the associated transaction
- * ID, commit time, and origin. This helps ensure that conflict detection uses
- * the most recent and relevant deletion metadata.
+ * 如果元组是最近死亡的（recently dead），并且由提交时间戳晚于先前记录的事务
+ * 所删除，则更新关联的事务 ID、提交时间和来源（origin）。这有助于确保冲突检测
+ * 使用最新且最相关的删除元数据。
  */
 static void
 update_most_recent_deletion_info(TupleTableSlot *scanslot,
@@ -500,11 +489,10 @@ update_most_recent_deletion_info(TupleTableSlot *scanslot,
 	LockBuffer(buf, BUFFER_LOCK_SHARE);
 
 	/*
-	 * We do not consider HEAPTUPLE_DEAD status because it indicates either
-	 * tuples whose inserting transaction was aborted (meaning there is no
-	 * commit timestamp or origin), or tuples deleted by a transaction older
-	 * than oldestxmin, making it safe to ignore them during conflict
-	 * detection (See comments atop worker.c for details).
+	 * 我们不考虑 HEAPTUPLE_DEAD 状态，因为它表示以下两种情况之一：
+	 * 插入事务已中止的元组（这意味着没有提交时间戳或来源），或者被早于
+	 * oldestxmin 的事务删除的元组，因此在冲突检测期间可以安全地忽略它们
+	 * （详情参见 worker.c 顶部注释）。
 	 */
 	if (HeapTupleSatisfiesVacuum(tuple, oldestxmin, buf) == HEAPTUPLE_RECENTLY_DEAD)
 		recently_dead = true;
@@ -518,7 +506,7 @@ update_most_recent_deletion_info(TupleTableSlot *scanslot,
 	if (!TransactionIdIsValid(xmax))
 		return;
 
-	/* Select the dead tuple with the most recent commit timestamp */
+	/* 选择提交时间戳最新的死元组 */
 	if (TransactionIdGetCommitTsData(xmax, &localts, &localorigin) &&
 		TimestampDifferenceExceeds(*delete_time, localts, 0))
 	{
@@ -529,36 +517,31 @@ update_most_recent_deletion_info(TupleTableSlot *scanslot,
 }
 
 /*
- * Searches the relation 'rel' for the most recently deleted tuple that matches
- * the values in 'searchslot' and is not yet removable by VACUUM. The function
- * returns the transaction ID, origin, and commit timestamp of the transaction
- * that deleted this tuple.
+ * 在关系 'rel' 中搜索最近被删除的元组，该元组须匹配 'searchslot' 中的值，
+ * 且尚不可被 VACUUM 移除。此函数返回删除该元组的事务的事务 ID、来源和
+ * 提交时间戳。
  *
- * 'oldestxmin' acts as a cutoff transaction ID. Tuples deleted by transactions
- * with IDs >= 'oldestxmin' are considered recently dead and are eligible for
- * conflict detection.
+ * 'oldestxmin' 作为截止事务 ID。由 ID >= 'oldestxmin' 的事务删除的元组
+ * 被视为最近死亡（recently dead），有资格参与冲突检测。
  *
- * Instead of stopping at the first match, we scan all matching dead tuples to
- * identify most recent deletion. This is crucial because only the latest
- * deletion is relevant for resolving conflicts.
+ * 我们不停止于第一个匹配项，而是扫描所有匹配的死元组以找出最新的删除。
+ * 这至关重要，因为只有最新的删除与解决冲突相关。
  *
- * For example, consider a scenario on the subscriber where a row is deleted,
- * re-inserted, and then deleted again only on the subscriber:
+ * 例如，考虑订阅端上的如下场景：某一行被删除、重新插入，然后在订阅端
+ * 再次单独被删除：
  *
- *   - (pk, 1) - deleted at 9:00,
- *   - (pk, 1) - deleted at 9:02,
+ *   - (pk, 1) - 删除于 9:00，
+ *   - (pk, 1) - 删除于 9:02，
  *
- * Now, a remote update arrives: (pk, 1) -> (pk, 2), timestamped at 9:01.
+ * 此时，一条远端更新到达：(pk, 1) -> (pk, 2)，时间戳为 9:01。
  *
- * If we mistakenly return the older deletion (9:00), the system may wrongly
- * apply the remote update using a last-update-wins strategy. Instead, we must
- * recognize the more recent deletion at 9:02 and skip the update. See
- * comments atop worker.c for details. Note, as of now, conflict resolution
- * is not implemented. Consequently, the system may incorrectly report the
- * older tuple as the conflicted one, leading to misleading results.
+ * 如果我们错误地返回了较早的删除（9:00），系统可能会错误地按最后更新胜出
+ * （last-update-wins）策略应用远端更新。相反，我们必须识别 9:02 的较新删除
+ * 并跳过该更新。详情参见 worker.c 顶部注释。注意，截至目前，冲突解决尚未
+ * 实现。因此，系统可能会错误地将较旧的元组报告为冲突元组，从而导致误导性
+ * 结果。
  *
- * The commit timestamp of the deleting transaction is used to determine which
- * tuple was deleted most recently.
+ * 使用删除事务的提交时间戳来确定哪个元组是最近删除的。
  */
 bool
 RelationFindDeletedTupleInfoSeq(Relation rel, TupleTableSlot *searchslot,
@@ -580,18 +563,15 @@ RelationFindDeletedTupleInfoSeq(Relation rel, TupleTableSlot *searchslot,
 	*delete_time = 0;
 
 	/*
-	 * If the relation has a replica identity key or a primary key that is
-	 * unusable for locating deleted tuples (see
-	 * IsIndexUsableForFindingDeletedTuple), a full table scan becomes
-	 * necessary. In such cases, comparing the entire tuple is not required,
-	 * since the remote tuple might not include all column values. Instead,
-	 * the indexed columns alone are sufficient to identify the target tuple
-	 * (see logicalrep_rel_mark_updatable).
+	 * 如果关系的复制标识键或主键无法用于定位已删除元组（参见
+	 * IsIndexUsableForFindingDeletedTuple），则必须进行全表扫描。在这种情况下，
+	 * 不需要比较整个元组，因为远端元组可能不包含所有列值。相反，仅凭索引列
+	 * 就足以识别目标元组（参见 logicalrep_rel_mark_updatable）。
 	 */
 	indexbitmap = RelationGetIndexAttrBitmap(rel,
 											 INDEX_ATTR_BITMAP_IDENTITY_KEY);
 
-	/* fallback to PK if no replica identity */
+	/* 如果没有复制标识，则回退到主键（PK） */
 	if (!indexbitmap)
 		indexbitmap = RelationGetIndexAttrBitmap(rel,
 												 INDEX_ATTR_BITMAP_PRIMARY_KEY);
@@ -599,10 +579,9 @@ RelationFindDeletedTupleInfoSeq(Relation rel, TupleTableSlot *searchslot,
 	eq = palloc0_array(TypeCacheEntry *, searchslot->tts_tupleDescriptor->natts);
 
 	/*
-	 * Start a heap scan using SnapshotAny to identify dead tuples that are
-	 * not visible under a standard MVCC snapshot. Tuples from transactions
-	 * not yet committed or those just committed prior to the scan are
-	 * excluded in update_most_recent_deletion_info().
+	 * 使用 SnapshotAny 启动堆扫描，以识别在标准 MVCC 快照下不可见的死元组。
+	 * 来自尚未提交的事务或在扫描前刚提交的事务的元组，会在
+	 * update_most_recent_deletion_info() 中被排除。
 	 */
 	scan = table_beginscan(rel, SnapshotAny, 0, NULL,
 						   SO_NONE);
@@ -610,7 +589,7 @@ RelationFindDeletedTupleInfoSeq(Relation rel, TupleTableSlot *searchslot,
 
 	table_rescan(scan, NULL);
 
-	/* Try to find the tuple */
+	/* 尝试查找元组 */
 	while (table_scan_getnextslot(scan, ForwardScanDirection, scanslot))
 	{
 		if (!tuples_equal(scanslot, searchslot, eq, indexbitmap))
@@ -627,8 +606,7 @@ RelationFindDeletedTupleInfoSeq(Relation rel, TupleTableSlot *searchslot,
 }
 
 /*
- * Similar to RelationFindDeletedTupleInfoSeq() but using index scan to locate
- * the deleted tuple.
+ * 与 RelationFindDeletedTupleInfoSeq() 类似，但使用索引扫描来定位已删除元组。
  */
 bool
 RelationFindDeletedTupleInfoByIndex(Relation rel, Oid idxoid,
@@ -660,26 +638,24 @@ RelationFindDeletedTupleInfoByIndex(Relation rel, Oid idxoid,
 
 	idxrel = index_open(idxoid, RowExclusiveLock);
 
-	/* Build scan key. */
+	/* 构建扫描键。 */
 	skey_attoff = build_replindex_scan_key(skey, rel, idxrel, searchslot);
 
 	/*
-	 * Start an index scan using SnapshotAny to identify dead tuples that are
-	 * not visible under a standard MVCC snapshot. Tuples from transactions
-	 * not yet committed or those just committed prior to the scan are
-	 * excluded in update_most_recent_deletion_info().
+	 * 使用 SnapshotAny 启动索引扫描，以识别在标准 MVCC 快照下不可见的死元组。
+	 * 来自尚未提交的事务或在扫描前刚提交的事务的元组，会在
+	 * update_most_recent_deletion_info() 中被排除。
 	 */
 	scan = index_beginscan(rel, idxrel,
 						   SnapshotAny, NULL, skey_attoff, 0, SO_NONE);
 
 	index_rescan(scan, skey, skey_attoff, NULL, 0);
 
-	/* Try to find the tuple */
+	/* 尝试查找元组 */
 	while (index_getnext_slot(scan, ForwardScanDirection, scanslot))
 	{
 		/*
-		 * Avoid expensive equality check if the index is primary key or
-		 * replica identity index.
+		 * 如果索引是主键索引或复制标识索引，则避免开销较大的等值检查。
 		 */
 		if (!isIdxSafeToSkipDuplicates)
 		{
@@ -704,13 +680,12 @@ RelationFindDeletedTupleInfoByIndex(Relation rel, Oid idxoid,
 }
 
 /*
- * Find the tuple that violates the passed unique index (conflictindex).
+ * 查找违反传入的唯一索引（conflictindex）的元组。
  *
- * If the conflicting tuple is found return true, otherwise false.
+ * 如果找到冲突元组则返回 true，否则返回 false。
  *
- * We lock the tuple to avoid getting it deleted before the caller can fetch
- * the required information. Note that if the tuple is deleted before a lock
- * is acquired, we will retry to find the conflicting tuple again.
+ * 我们会锁定该元组，以防止它在调用者获取所需信息之前被删除。注意，
+ * 如果元组在获取锁之前被删除，我们将重试以再次查找冲突元组。
  */
 static bool
 FindConflictTuple(ResultRelInfo *resultRelInfo, EState *estate,
@@ -725,8 +700,7 @@ FindConflictTuple(ResultRelInfo *resultRelInfo, EState *estate,
 	*conflictslot = NULL;
 
 	/*
-	 * Build additional information required to check constraints violations.
-	 * See check_exclusion_or_unique_constraint().
+	 * 构建检查约束冲突所需的额外信息。参见 check_exclusion_or_unique_constraint()。
 	 */
 	BuildConflictIndexInfo(resultRelInfo, conflictindex);
 
@@ -751,7 +725,7 @@ retry:
 						   GetCurrentCommandId(false),
 						   LockTupleShare,
 						   LockWaitBlock,
-						   0 /* don't follow updates */ ,
+						   0 /* 不跟随更新链 */ ,
 						   &tmfd);
 
 	PopActiveSnapshot();
@@ -763,8 +737,8 @@ retry:
 }
 
 /*
- * Check all the unique indexes in 'recheckIndexes' for conflict with the
- * tuple in 'remoteslot' and report if found.
+ * 检查 'recheckIndexes' 中的所有唯一索引是否与 'remoteslot' 中的元组冲突，
+ * 如果发现冲突则予以报告。
  */
 static void
 CheckAndReportConflict(ResultRelInfo *resultRelInfo, EState *estate,
@@ -774,7 +748,7 @@ CheckAndReportConflict(ResultRelInfo *resultRelInfo, EState *estate,
 	List	   *conflicttuples = NIL;
 	TupleTableSlot *conflictslot;
 
-	/* Check all the unique indexes for conflicts */
+	/* 检查所有唯一索引是否存在冲突 */
 	foreach_oid(uniqueidx, resultRelInfo->ri_onConflictArbiterIndexes)
 	{
 		if (list_member_oid(recheckIndexes, uniqueidx) &&
@@ -793,7 +767,7 @@ CheckAndReportConflict(ResultRelInfo *resultRelInfo, EState *estate,
 		}
 	}
 
-	/* Report the conflict, if found */
+	/* 如果发现冲突，则报告它 */
 	if (conflicttuples)
 		ReportApplyConflict(estate, resultRelInfo, ERROR,
 							list_length(conflicttuples) > 1 ? CT_MULTIPLE_UNIQUE_CONFLICTS : type,
@@ -801,10 +775,9 @@ CheckAndReportConflict(ResultRelInfo *resultRelInfo, EState *estate,
 }
 
 /*
- * Insert tuple represented in the slot to the relation, update the indexes,
- * and execute any constraints and per-row triggers.
+ * 将槽中表示的元组插入到关系中，更新索引，并执行所有约束和行级触发器。
  *
- * Caller is responsible for opening the indexes.
+ * 调用者负责打开索引。
  */
 void
 ExecSimpleRelationInsert(ResultRelInfo *resultRelInfo,
@@ -813,17 +786,17 @@ ExecSimpleRelationInsert(ResultRelInfo *resultRelInfo,
 	bool		skip_tuple = false;
 	Relation	rel = resultRelInfo->ri_RelationDesc;
 
-	/* For now we support only tables. */
+	/* 目前我们仅支持普通表。 */
 	Assert(rel->rd_rel->relkind == RELKIND_RELATION);
 
 	CheckCmdReplicaIdentity(rel, CMD_INSERT);
 
-	/* BEFORE ROW INSERT Triggers */
+	/* BEFORE ROW INSERT 触发器 */
 	if (resultRelInfo->ri_TrigDesc &&
 		resultRelInfo->ri_TrigDesc->trig_insert_before_row)
 	{
 		if (!ExecBRInsertTriggers(estate, resultRelInfo, slot))
-			skip_tuple = true;	/* "do nothing" */
+			skip_tuple = true;	/* "什么也不做" */
 	}
 
 	if (!skip_tuple)
@@ -832,19 +805,19 @@ ExecSimpleRelationInsert(ResultRelInfo *resultRelInfo,
 		List	   *conflictindexes;
 		bool		conflict = false;
 
-		/* Compute stored generated columns */
+		/* 计算存储生成列 */
 		if (rel->rd_att->constr &&
 			rel->rd_att->constr->has_generated_stored)
 			ExecComputeStoredGenerated(resultRelInfo, estate, slot,
 									   CMD_INSERT);
 
-		/* Check the constraints of the tuple */
+		/* 检查元组的约束 */
 		if (rel->rd_att->constr)
 			ExecConstraints(resultRelInfo, slot, estate);
 		if (rel->rd_rel->relispartition)
 			ExecPartitionCheck(resultRelInfo, slot, estate, true);
 
-		/* OK, store the tuple and create index entries for it */
+		/* 好，存储该元组并为其创建索引项 */
 		simple_table_tuple_insert(resultRelInfo->ri_RelationDesc, slot);
 
 		conflictindexes = resultRelInfo->ri_onConflictArbiterIndexes;
@@ -864,32 +837,26 @@ ExecSimpleRelationInsert(ResultRelInfo *resultRelInfo,
 		}
 
 		/*
-		 * Checks the conflict indexes to fetch the conflicting local row and
-		 * reports the conflict. We perform this check here, instead of
-		 * performing an additional index scan before the actual insertion and
-		 * reporting the conflict if any conflicting rows are found. This is
-		 * to avoid the overhead of executing the extra scan for each INSERT
-		 * operation, even when no conflict arises, which could introduce
-		 * significant overhead to replication, particularly in cases where
-		 * conflicts are rare.
+		 * 检查冲突索引以获取冲突的本地行并报告冲突。我们在这里执行此检查，
+		 * 而不是在实际插入之前额外执行一次索引扫描并在发现冲突行时报告冲突。
+		 * 这样做是为了避免对每次 INSERT 操作（即使未发生冲突）都执行额外扫描
+		 * 的开销；否则可能会给复制带来显著开销，尤其是在冲突罕见的情况下。
 		 *
-		 * XXX OTOH, this could lead to clean-up effort for dead tuples added
-		 * in heap and index in case of conflicts. But as conflicts shouldn't
-		 * be a frequent thing so we preferred to save the performance
-		 * overhead of extra scan before each insertion.
+		 * XXX 另一方面，在发生冲突时，这可能会给堆和索引中新增的死元组带来
+		 * 清理工作。但由于冲突不应是频繁事件，我们倾向于省去每次插入前额外
+		 * 扫描的性能开销。
 		 */
 		if (conflict)
 			CheckAndReportConflict(resultRelInfo, estate, CT_INSERT_EXISTS,
 								   recheckIndexes, NULL, slot);
 
-		/* AFTER ROW INSERT Triggers */
+		/* AFTER ROW INSERT 触发器 */
 		ExecARInsertTriggers(estate, resultRelInfo, slot,
 							 recheckIndexes, NULL);
 
 		/*
-		 * XXX we should in theory pass a TransitionCaptureState object to the
-		 * above to capture transition tuples, but after statement triggers
-		 * don't actually get fired by replication yet anyway
+		 * XXX 理论上我们应该向上方传递一个 TransitionCaptureState 对象以捕获
+		 * 过渡元组，但无论如何，目前复制还不会触发 AFTER STATEMENT 触发器
 		 */
 
 		list_free(recheckIndexes);
@@ -897,10 +864,10 @@ ExecSimpleRelationInsert(ResultRelInfo *resultRelInfo,
 }
 
 /*
- * Find the searchslot tuple and update it with data in the slot,
- * update the indexes, and execute any constraints and per-row triggers.
+ * 查找 searchslot 元组并用 slot 中的数据更新它，更新索引，并执行所有
+ * 约束和行级触发器。
  *
- * Caller is responsible for opening the indexes.
+ * 调用者负责打开索引。
  */
 void
 ExecSimpleRelationUpdate(ResultRelInfo *resultRelInfo,
@@ -912,21 +879,20 @@ ExecSimpleRelationUpdate(ResultRelInfo *resultRelInfo,
 	ItemPointer tid = &(searchslot->tts_tid);
 
 	/*
-	 * We support only non-system tables, with
-	 * check_publication_add_relation() accountable.
+	 * 我们仅支持非系统表，由 check_publication_add_relation() 负责保证。
 	 */
 	Assert(rel->rd_rel->relkind == RELKIND_RELATION);
 	Assert(!IsCatalogRelation(rel));
 
 	CheckCmdReplicaIdentity(rel, CMD_UPDATE);
 
-	/* BEFORE ROW UPDATE Triggers */
+	/* BEFORE ROW UPDATE 触发器 */
 	if (resultRelInfo->ri_TrigDesc &&
 		resultRelInfo->ri_TrigDesc->trig_update_before_row)
 	{
 		if (!ExecBRUpdateTriggers(estate, epqstate, resultRelInfo,
 								  tid, NULL, slot, NULL, NULL, false))
-			skip_tuple = true;	/* "do nothing" */
+			skip_tuple = true;	/* "什么也不做" */
 	}
 
 	if (!skip_tuple)
@@ -936,13 +902,13 @@ ExecSimpleRelationUpdate(ResultRelInfo *resultRelInfo,
 		List	   *conflictindexes;
 		bool		conflict = false;
 
-		/* Compute stored generated columns */
+		/* 计算存储生成列 */
 		if (rel->rd_att->constr &&
 			rel->rd_att->constr->has_generated_stored)
 			ExecComputeStoredGenerated(resultRelInfo, estate, slot,
 									   CMD_UPDATE);
 
-		/* Check the constraints of the tuple */
+		/* 检查元组的约束 */
 		if (rel->rd_att->constr)
 			ExecConstraints(resultRelInfo, slot, estate);
 		if (rel->rd_rel->relispartition)
@@ -968,15 +934,14 @@ ExecSimpleRelationUpdate(ResultRelInfo *resultRelInfo,
 		}
 
 		/*
-		 * Refer to the comments above the call to CheckAndReportConflict() in
-		 * ExecSimpleRelationInsert to understand why this check is done at
-		 * this point.
+		 * 请参考 ExecSimpleRelationInsert 中调用 CheckAndReportConflict() 上方
+		 * 的注释，以了解为何在此处执行该检查。
 		 */
 		if (conflict)
 			CheckAndReportConflict(resultRelInfo, estate, CT_UPDATE_EXISTS,
 								   recheckIndexes, searchslot, slot);
 
-		/* AFTER ROW UPDATE Triggers */
+		/* AFTER ROW UPDATE 触发器 */
 		ExecARUpdateTriggers(estate, resultRelInfo,
 							 NULL, NULL,
 							 tid, NULL, slot,
@@ -987,10 +952,9 @@ ExecSimpleRelationUpdate(ResultRelInfo *resultRelInfo,
 }
 
 /*
- * Find the searchslot tuple and delete it, and execute any constraints
- * and per-row triggers.
+ * 查找 searchslot 元组并删除它，同时执行所有约束和行级触发器。
  *
- * Caller is responsible for opening the indexes.
+ * 调用者负责打开索引。
  */
 void
 ExecSimpleRelationDelete(ResultRelInfo *resultRelInfo,
@@ -1003,7 +967,7 @@ ExecSimpleRelationDelete(ResultRelInfo *resultRelInfo,
 
 	CheckCmdReplicaIdentity(rel, CMD_DELETE);
 
-	/* BEFORE ROW DELETE Triggers */
+	/* BEFORE ROW DELETE 触发器 */
 	if (resultRelInfo->ri_TrigDesc &&
 		resultRelInfo->ri_TrigDesc->trig_delete_before_row)
 	{
@@ -1013,17 +977,17 @@ ExecSimpleRelationDelete(ResultRelInfo *resultRelInfo,
 
 	if (!skip_tuple)
 	{
-		/* OK, delete the tuple */
+		/* 好，删除该元组 */
 		simple_table_tuple_delete(rel, tid, estate->es_snapshot);
 
-		/* AFTER ROW DELETE Triggers */
+		/* AFTER ROW DELETE 触发器 */
 		ExecARDeleteTriggers(estate, resultRelInfo,
 							 tid, NULL, NULL, false);
 	}
 }
 
 /*
- * Check if command can be executed with current replica identity.
+ * 检查命令是否可以在当前复制标识下执行。
  */
 void
 CheckCmdReplicaIdentity(Relation rel, CmdType cmd)
@@ -1031,38 +995,32 @@ CheckCmdReplicaIdentity(Relation rel, CmdType cmd)
 	PublicationDesc pubdesc;
 
 	/*
-	 * Skip checking the replica identity for partitioned tables, because the
-	 * operations are actually performed on the leaf partitions.
+	 * 跳过对分区表的复制标识检查，因为操作实际上是在叶子分区上执行的。
 	 */
 	if (rel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE)
 		return;
 
-	/* We only need to do checks for UPDATE and DELETE. */
+	/* 我们只需对 UPDATE 和 DELETE 执行检查。 */
 	if (cmd != CMD_UPDATE && cmd != CMD_DELETE)
 		return;
 
 	/*
-	 * It is only safe to execute UPDATE/DELETE if the relation does not
-	 * publish UPDATEs or DELETEs, or all the following conditions are
-	 * satisfied:
+	 * 只有当该关系不发布 UPDATE 或 DELETE，或者满足以下全部条件时，执行
+	 * UPDATE/DELETE 才是安全的：
 	 *
-	 * 1. All columns, referenced in the row filters from publications which
-	 * the relation is in, are valid - i.e. when all referenced columns are
-	 * part of REPLICA IDENTITY.
+	 * 1. 该关系所属发布的行过滤器中引用的所有列都有效 —— 即所有被引用
+	 * 的列都是 REPLICA IDENTITY 的一部分。
 	 *
-	 * 2. All columns, referenced in the column lists are valid - i.e. when
-	 * all columns referenced in the REPLICA IDENTITY are covered by the
-	 * column list.
+	 * 2. 列列表中引用的所有列都有效 —— 即 REPLICA IDENTITY 中引用的所有列
+	 * 都被列列表覆盖。
 	 *
-	 * 3. All generated columns in REPLICA IDENTITY of the relation, are valid
-	 * - i.e. when all these generated columns are published.
+	 * 3. 关系的 REPLICA IDENTITY 中的所有生成列都有效 —— 即所有这些生成列
+	 * 都被发布。
 	 *
-	 * XXX We could optimize it by first checking whether any of the
-	 * publications have a row filter or column list for this relation, or if
-	 * the relation contains a generated column. If none of these exist and
-	 * the relation has replica identity then we can avoid building the
-	 * descriptor but as this happens only one time it doesn't seem worth the
-	 * additional complexity.
+	 * XXX 我们可以先检查是否有任何发布为此关系定义了行过滤器或列列表，
+	 * 或者该关系是否包含生成列来对此进行优化。如果这些都不存在且该关系
+	 * 具有复制标识，则可以避免构建描述符；但由于这只发生一次，似乎不值得
+	 * 为此增加额外的复杂性。
 	 */
 	RelationBuildPublicationDesc(rel, &pubdesc);
 	if (cmd == CMD_UPDATE && !pubdesc.rf_valid_for_update)
@@ -1102,18 +1060,18 @@ CheckCmdReplicaIdentity(Relation rel, CmdType cmd)
 						RelationGetRelationName(rel)),
 				 errdetail("Replica identity must not contain unpublished generated columns.")));
 
-	/* If relation has replica identity we are always good. */
+	/* 如果关系具有复制标识，则总是没问题。 */
 	if (OidIsValid(RelationGetReplicaIndex(rel)))
 		return;
 
-	/* REPLICA IDENTITY FULL is also good for UPDATE/DELETE. */
+	/* REPLICA IDENTITY FULL 对于 UPDATE/DELETE 同样没问题。 */
 	if (rel->rd_rel->relreplident == REPLICA_IDENTITY_FULL)
 		return;
 
 	/*
-	 * This is UPDATE/DELETE and there is no replica identity.
+	 * 这是 UPDATE/DELETE 且没有复制标识。
 	 *
-	 * Check if the table publishes UPDATES or DELETES.
+	 * 检查该表是否发布 UPDATE 或 DELETE。
 	 */
 	if (cmd == CMD_UPDATE && pubdesc.pubactions.pubupdate)
 		ereport(ERROR,
@@ -1131,10 +1089,10 @@ CheckCmdReplicaIdentity(Relation rel, CmdType cmd)
 
 
 /*
- * Check if we support writing into specific relkind of local relation and check
- * if it aligns with the relkind of the relation on the publisher.
+ * 检查我们是否支持写入本地关系的特定 relkind，并检查它是否与发布端上
+ * 关系的 relkind 一致。
  *
- * The nspname and relname are only needed for error reporting.
+ * nspname 和 relname 仅用于错误报告。
  */
 void
 CheckSubscriptionRelkind(char localrelkind, char remoterelkind,
@@ -1150,9 +1108,8 @@ CheckSubscriptionRelkind(char localrelkind, char remoterelkind,
 				 errdetail_relkind_not_supported(localrelkind)));
 
 	/*
-	 * Allow RELKIND_RELATION and RELKIND_PARTITIONED_TABLE to be treated
-	 * interchangeably, but ensure that sequences (RELKIND_SEQUENCE) match
-	 * exactly on both publisher and subscriber.
+	 * 允许将 RELKIND_RELATION 和 RELKIND_PARTITIONED_TABLE 互换处理，但确保
+	 * 序列（RELKIND_SEQUENCE）在发布端和订阅端上完全匹配。
 	 */
 	if ((localrelkind == RELKIND_SEQUENCE && remoterelkind != RELKIND_SEQUENCE) ||
 		(localrelkind != RELKIND_SEQUENCE && remoterelkind == RELKIND_SEQUENCE))

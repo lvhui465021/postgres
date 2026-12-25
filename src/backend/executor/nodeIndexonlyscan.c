@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * nodeIndexonlyscan.c
- *	  Routines to support index-only scans
+ * 	  支持仅索引扫描的例程
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -13,20 +13,18 @@
  *-------------------------------------------------------------------------
  */
 /*
- * INTERFACE ROUTINES
- *		ExecIndexOnlyScan			scans an index
- *		IndexOnlyNext				retrieve next tuple
- *		ExecInitIndexOnlyScan		creates and initializes state info.
- *		ExecReScanIndexOnlyScan		rescans the indexed relation.
- *		ExecEndIndexOnlyScan		releases all storage.
- *		ExecIndexOnlyMarkPos		marks scan position.
- *		ExecIndexOnlyRestrPos		restores scan position.
- *		ExecIndexOnlyScanEstimate	estimates DSM space needed for
- *						parallel index-only scan
- *		ExecIndexOnlyScanInitializeDSM	initialize DSM for parallel
- *						index-only scan
- *		ExecIndexOnlyScanReInitializeDSM	reinitialize DSM for fresh scan
- *		ExecIndexOnlyScanInitializeWorker attach to DSM info in parallel worker
+ * 接口例程
+ * 		ExecIndexOnlyScan			扫描索引
+ * 		IndexOnlyNext				检索下一个元组
+ * 		ExecInitIndexOnlyScan		创建并初始化状态信息。
+ * 		ExecReScanIndexOnlyScan		重新扫描带索引的关系。
+ * 		ExecEndIndexOnlyScan		释放所有存储。
+ * 		ExecIndexOnlyMarkPos		标记扫描位置。
+ * 		ExecIndexOnlyRestrPos		恢复扫描位置。
+ * 		ExecIndexOnlyScanEstimate	估算并行仅索引扫描所需的 DSM 空间
+ * 		ExecIndexOnlyScanInitializeDSM	为并行仅索引扫描初始化 DSM
+ * 		ExecIndexOnlyScanReInitializeDSM	为全新扫描重新初始化 DSM
+ * 		ExecIndexOnlyScanInitializeWorker 在并行工作进程中附加到 DSM 信息
  */
 #include "postgres.h"
 
@@ -54,9 +52,9 @@ static void StoreIndexTuple(IndexOnlyScanState *node, TupleTableSlot *slot,
 
 
 /* ----------------------------------------------------------------
- *		IndexOnlyNext
+ * 		IndexOnlyNext
  *
- *		Retrieve a tuple from the IndexOnlyScan node's index.
+ * 		从 IndexOnlyScan 节点的索引中检索一个元组。
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -70,13 +68,12 @@ IndexOnlyNext(IndexOnlyScanState *node)
 	ItemPointer tid;
 
 	/*
-	 * extract necessary information from index scan node
+	 * 从索引扫描节点提取必要信息
 	 */
 	estate = node->ss.ps.state;
 
 	/*
-	 * Determine which direction to scan the index in based on the plan's scan
-	 * direction and the current direction of execution.
+	 * 根据计划的扫描方向和当前执行方向确定扫描索引的方向。
 	 */
 	direction = ScanDirectionCombine(estate->es_direction,
 									 ((IndexOnlyScan *) node->ss.ps.plan)->indexorderdir);
@@ -87,9 +84,8 @@ IndexOnlyNext(IndexOnlyScanState *node)
 	if (scandesc == NULL)
 	{
 		/*
-		 * We reach here if the index only scan is not parallel, or if we're
-		 * serially executing an index only scan that was planned to be
-		 * parallel.
+		 * 如果仅索引扫描不是并行的，或者我们正在串行执行一个规划为并行的仅索引扫描，
+		 * 就会到达此处。
 		 */
 		scandesc = index_beginscan(node->ss.ss_currentRelation,
 								   node->ioss_RelationDesc,
@@ -103,13 +99,13 @@ IndexOnlyNext(IndexOnlyScanState *node)
 		node->ioss_ScanDesc = scandesc;
 
 
-		/* Set it up for index-only scan */
+		/* 将其设置为仅索引扫描 */
 		node->ioss_ScanDesc->xs_want_itup = true;
 		node->ioss_VMBuffer = InvalidBuffer;
 
 		/*
-		 * If no run-time keys to calculate or they are ready, go ahead and
-		 * pass the scankeys to the index AM.
+		 * 如果没有要计算的运行时键或运行时键已就绪，则直接将 scankey 传递给
+		 * 索引访问方法（AM）。
 		 */
 		if (node->ioss_NumRuntimeKeys == 0 || node->ioss_RuntimeKeysReady)
 			index_rescan(scandesc,
@@ -120,7 +116,7 @@ IndexOnlyNext(IndexOnlyScanState *node)
 	}
 
 	/*
-	 * OK, now that we have what we need, fetch the next tuple.
+	 * 好了，既然已具备所需信息，获取下一个元组。
 	 */
 	while ((tid = index_getnext_tid(scandesc, direction)) != NULL)
 	{
@@ -129,95 +125,82 @@ IndexOnlyNext(IndexOnlyScanState *node)
 		CHECK_FOR_INTERRUPTS();
 
 		/*
-		 * We can skip the heap fetch if the TID references a heap page on
-		 * which all tuples are known visible to everybody.  In any case,
-		 * we'll use the index tuple not the heap tuple as the data source.
+		 * 如果 TID 引用的堆页上所有元组都已知对所有人可见，我们可以跳过堆获取。
+		 * 无论哪种情况，我们都会使用索引元组而不是堆元组作为数据源。
 		 *
-		 * Note on Memory Ordering Effects: visibilitymap_get_status does not
-		 * lock the visibility map buffer, and therefore the result we read
-		 * here could be slightly stale.  However, it can't be stale enough to
-		 * matter.
+		 * 关于内存序效应的说明：visibilitymap_get_status 不锁定可见性映射
+		 * 缓冲区，因此我们在此读取的结果可能略微过时。不过，它不可能过时到足以
+		 * 引发问题的程度。
 		 *
-		 * We need to detect clearing a VM bit due to an insert right away,
-		 * because the tuple is present in the index page but not visible. The
-		 * reading of the TID by this scan (using a shared lock on the index
-		 * buffer) is serialized with the insert of the TID into the index
-		 * (using an exclusive lock on the index buffer). Because the VM bit
-		 * is cleared before updating the index, and locking/unlocking of the
-		 * index page acts as a full memory barrier, we are sure to see the
-		 * cleared bit if we see a recently-inserted TID.
+		 * 我们需要立即检测到因插入而清除的 VM 位，因为元组已存在于索引页中但
+		 * 尚不可见。本扫描读取 TID（使用索引缓冲区的共享锁）与将 TID 插入索引
+		 * （使用索引缓冲区的排他锁）是串行化的。由于 VM 位在更新索引之前被清除，
+		 * 且对索引页的加锁/解锁充当全内存屏障，因此如果我们看到了最近插入的
+		 * TID，就一定能看到已被清除的位。
 		 *
-		 * Deletes do not update the index page (only VACUUM will clear out
-		 * the TID), so the clearing of the VM bit by a delete is not
-		 * serialized with this test below, and we may see a value that is
-		 * significantly stale. However, we don't care about the delete right
-		 * away, because the tuple is still visible until the deleting
-		 * transaction commits or the statement ends (if it's our
-		 * transaction). In either case, the lock on the VM buffer will have
-		 * been released (acting as a write barrier) after clearing the bit.
-		 * And for us to have a snapshot that includes the deleting
-		 * transaction (making the tuple invisible), we must have acquired
-		 * ProcArrayLock after that time, acting as a read barrier.
+		 * 删除操作不更新索引页（只有 VACUUM 才会清除 TID），因此删除操作清除
+		 * VM 位与下面的测试不是串行化的，我们可能会看到一个明显过时的值。然而，
+		 * 我们并不需要立即关心该删除，因为直到删除事务提交或语句结束（如果是
+		 * 我们自己的事务），该元组仍然是可见的。无论哪种情况，清除该位之后都
+		 * 已释放 VM 缓冲区的锁（充当写屏障）。而要让我们拥有一个包含该删除事务
+		 * （使元组不可见）的快照，我们必然在此之后获取了 ProcArrayLock（充当
+		 * 读屏障）。
 		 *
-		 * It's worth going through this complexity to avoid needing to lock
-		 * the VM buffer, which could cause significant contention.
+		 * 为了避免需要锁定 VM 缓冲区（那可能会导致严重争用），经历这些复杂性
+		 * 是值得的。
 		 */
 		if (!VM_ALL_VISIBLE(scandesc->heapRelation,
 							ItemPointerGetBlockNumber(tid),
 							&node->ioss_VMBuffer))
 		{
 			/*
-			 * Rats, we have to visit the heap to check visibility.
+			 * 糟糕，我们必须访问堆来检查可见性。
 			 */
 			InstrCountTuples2(node, 1);
 			if (!index_fetch_heap(scandesc, node->ioss_TableSlot))
-				continue;		/* no visible tuple, try next index entry */
+				continue;		/* 没有可见元组，尝试下一个索引条目 */
 
 			ExecClearTuple(node->ioss_TableSlot);
 
 			/*
-			 * Only MVCC snapshots are supported here, so there should be no
-			 * need to keep following the HOT chain once a visible entry has
-			 * been found.  If we did want to allow that, we'd need to keep
-			 * more state to remember not to call index_getnext_tid next time.
+			 * 此处仅支持 MVCC 快照，因此一旦找到可见条目，就不应该再需要继续沿着
+			 * HOT 链跟踪。如果我们确实想允许这样做，就需要保留更多状态，以记住
+			 * 下次不要调用 index_getnext_tid。
 			 */
 			if (scandesc->xs_heap_continue)
 				elog(ERROR, "non-MVCC snapshots are not supported in index-only scans");
 
 			/*
-			 * Note: at this point we are holding a pin on the heap page, as
-			 * recorded in scandesc->xs_cbuf.  We could release that pin now,
-			 * but it's not clear whether it's a win to do so.  The next index
-			 * entry might require a visit to the same heap page.
+			 * 注意：此时我们在堆页上持有一个钉住（pin），记录在 scandesc->xs_cbuf
+			 * 中。我们现在可以释放该钉住，但尚不清楚这样做是否划算。下一个索引条目
+			 * 可能需要访问同一个堆页。
 			 */
 
 			tuple_from_heap = true;
 		}
 
-		/* Fill the scan tuple slot with data from the index */
+		/* 用来自索引的数据填充扫描元组槽 */
 		StoreIndexTuple(node, slot, scandesc);
 
 		/*
-		 * If the index was lossy, we have to recheck the index quals.
+		 * 如果索引是有损的，我们必须重新检查索引过滤条件（qual）。
 		 */
 		if (scandesc->xs_recheck)
 		{
 			econtext->ecxt_scantuple = slot;
 			if (!ExecQualAndReset(node->recheckqual, econtext))
 			{
-				/* Fails recheck, so drop it and loop back for another */
+				/* 重检失败，因此丢弃它并循环回去获取另一个 */
 				InstrCountFiltered2(node, 1);
 				continue;
 			}
 		}
 
 		/*
-		 * We don't currently support rechecking ORDER BY distances.  (In
-		 * principle, if the index can support retrieval of the originally
-		 * indexed value, it should be able to produce an exact distance
-		 * calculation too.  So it's not clear that adding code here for
-		 * recheck/re-sort would be worth the trouble.  But we should at least
-		 * throw an error if someone tries it.)
+		 * 我们目前不支持重新检查 ORDER BY 距离。（原则上，如果索引能够支持检索
+		 * 原始被索引的值，它也应该能够产生精确的距离计算。因此，尚不清楚在此
+		 * 为重检/重排序添加代码是否值得。但如果有人尝试这样做，我们至少应该
+		 * 抛出错误。）
 		 */
 		if (scandesc->numberOfOrderBys > 0 && scandesc->xs_recheckorderby)
 			ereport(ERROR,
@@ -225,8 +208,8 @@ IndexOnlyNext(IndexOnlyScanState *node)
 					 errmsg("lossy distance functions are not supported in index-only scans")));
 
 		/*
-		 * If we didn't access the heap, then we'll need to take a predicate
-		 * lock explicitly, as if we had.  For now we do that at page level.
+		 * 如果我们没有访问堆，则需要显式获取一个谓词锁，就像访问过堆一样。目前
+		 * 我们在页级执行此操作。
 		 */
 		if (!tuple_from_heap)
 			PredicateLockPage(scandesc->heapRelation,
@@ -237,23 +220,20 @@ IndexOnlyNext(IndexOnlyScanState *node)
 	}
 
 	/*
-	 * if we get here it means the index scan failed so we are at the end of
-	 * the scan..
+	 * 如果到达此处，说明索引扫描已失败（结束），因此我们已到达扫描末尾。
 	 */
 	return ExecClearTuple(slot);
 }
 
 /*
  * StoreIndexTuple
- *		Fill the slot with the data the index AM returned.
+ * 		用索引访问方法（AM）返回的数据填充槽。
  *
- * The data might be provided in either HeapTuple (xs_hitup) or IndexTuple
- * (xs_itup) format.  Conceivably an index AM might fill both fields, in which
- * case we prefer the heap format, since it's probably a bit cheaper to fill a
- * slot from.
+ * 数据可能以 HeapTuple（xs_hitup）或 IndexTuple（xs_itup）格式提供。
+ * 可以设想某个索引 AM 可能同时填充两个字段，此时我们优先选择堆格式，
+ * 因为用它填充槽可能开销更低一些。
  *
- * At some point this might be generally-useful functionality, but
- * right now we don't need it elsewhere.
+ * 将来这也许会成为通用的有用功能，但目前我们在其他地方不需要它。
  */
 static void
 StoreIndexTuple(IndexOnlyScanState *node, TupleTableSlot *slot,
@@ -262,12 +242,11 @@ StoreIndexTuple(IndexOnlyScanState *node, TupleTableSlot *slot,
 	ExecClearTuple(slot);
 
 	/*
-	 * We must deform the tuple using the tupdesc the index AM formed it with
-	 * (xs_hitupdesc or xs_itupdesc), not the slot's tupdesc.  The datums
-	 * returned by the index AM must be binary compatible, but the descriptors
-	 * may align each column differently in certain rare cases. (Actually,
-	 * btree's "name" opclass stores cstring tuples that _aren't_ even binary
-	 * compatible, in the strictest sense.  We directly handle that here.)
+	 * 我们必须使用索引 AM 构造元组时所用的 tupdesc（xs_hitupdesc 或
+	 * xs_itupdesc）来拆解元组，而不是槽的 tupdesc。索引 AM 返回的 Datum
+	 * 必须是二进制兼容的，但在某些罕见情况下，这些描述符可能以不同方式对齐
+	 * 各个列。（实际上，B-树针对 "name" 的操作符类存储的是在最严格意义上
+	 * 甚至不二进制兼容的 cstring 元组。我们在此直接处理这种情况。）
 	 */
 	if (scandesc->xs_hitup)
 	{
@@ -284,11 +263,10 @@ StoreIndexTuple(IndexOnlyScanState *node, TupleTableSlot *slot,
 						   slot->tts_values, slot->tts_isnull);
 
 		/*
-		 * Copy all name columns stored as cstrings back into a NAMEDATALEN
-		 * byte sized allocation.  We mark this branch as unlikely as
-		 * generally "name" is used only for the system catalogs and this
-		 * would have to be a user query running on those or some other user
-		 * table with an index on a name column.
+		 * 将所有以 cstring 存储的 name 列复制回大小为 NAMEDATALEN 字节的分配
+		 * 内存中。我们将此分支标记为 unlikely，因为通常 "name" 仅用于系统目录，
+		 * 只有针对系统目录或某些在 name 列上建有索引的用户表运行用户查询时才会
+		 * 走到这里。
 		 */
 		if (unlikely(node->ioss_NameCStringAttNums != NULL))
 		{
@@ -299,18 +277,17 @@ StoreIndexTuple(IndexOnlyScanState *node, TupleTableSlot *slot,
 				int			attnum = node->ioss_NameCStringAttNums[idx];
 				Name		name;
 
-				/* skip null Datums */
+				/* 跳过空值 Datum */
 				if (slot->tts_isnull[attnum])
 					continue;
 
 				/*
-				 * allocate the NAMEDATALEN and copy the datum into that
-				 * memory
+				 * 分配 NAMEDATALEN 字节，并将 Datum 复制到该内存中
 				 */
 				name = (Name) MemoryContextAlloc(node->ss.ps.ps_ExprContext->ecxt_per_tuple_memory,
 												 NAMEDATALEN);
 
-				/* use namestrcpy to zero-pad all trailing bytes */
+				/* 使用 namestrcpy 将所有尾随字节填零 */
 				namestrcpy(name, DatumGetCString(slot->tts_values[attnum]));
 				slot->tts_values[attnum] = NameGetDatum(name);
 			}
@@ -323,22 +300,21 @@ StoreIndexTuple(IndexOnlyScanState *node, TupleTableSlot *slot,
 }
 
 /*
- * IndexOnlyRecheck -- access method routine to recheck a tuple in EvalPlanQual
+ * IndexOnlyRecheck -- 用于在 EvalPlanQual 中重检元组的访问方法例程
  *
- * This can't really happen, since an index can't supply CTID which would
- * be necessary data for any potential EvalPlanQual target relation.  If it
- * did happen, the EPQ code would pass us the wrong data, namely a heap
- * tuple not an index tuple.  So throw an error.
+ * 这种情况实际上不可能发生，因为索引无法提供 CTID，而 CTID 是任何潜在
+ * EvalPlanQual 目标关系所必需的数据。如果真的发生了，EPQ 代码会传给我们
+ * 错误的数据，即堆元组而不是索引元组。因此抛出错误。
  */
 static bool
 IndexOnlyRecheck(IndexOnlyScanState *node, TupleTableSlot *slot)
 {
 	elog(ERROR, "EvalPlanQual recheck is not supported in index-only scans");
-	return false;				/* keep compiler quiet */
+	return false;				/* 让编译器保持安静 */
 }
 
 /* ----------------------------------------------------------------
- *		ExecIndexOnlyScan(node)
+ * 		ExecIndexOnlyScan(node)
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -347,7 +323,7 @@ ExecIndexOnlyScan(PlanState *pstate)
 	IndexOnlyScanState *node = castNode(IndexOnlyScanState, pstate);
 
 	/*
-	 * If we have runtime keys and they've not already been set up, do it now.
+	 * 如果我们有运行时键且它们尚未设置，现在就设置。
 	 */
 	if (node->ioss_NumRuntimeKeys != 0 && !node->ioss_RuntimeKeysReady)
 		ExecReScan((PlanState *) node);
@@ -358,25 +334,22 @@ ExecIndexOnlyScan(PlanState *pstate)
 }
 
 /* ----------------------------------------------------------------
- *		ExecReScanIndexOnlyScan(node)
+ * 		ExecReScanIndexOnlyScan(node)
  *
- *		Recalculates the values of any scan keys whose value depends on
- *		information known at runtime, then rescans the indexed relation.
+ * 		重新计算值取决于运行时已知信息的任何扫描键的值，然后重新扫描带
+ * 		索引的关系。
  *
- *		Updating the scan key was formerly done separately in
- *		ExecUpdateIndexScanKeys. Integrating it into ReScan makes
- *		rescans of indices and relations/general streams more uniform.
+ * 		更新扫描键以前在 ExecUpdateIndexScanKeys 中单独完成。将其集成到
+ * 		ReScan 中使索引扫描与关系/通用流的重新扫描更加统一。
  * ----------------------------------------------------------------
  */
 void
 ExecReScanIndexOnlyScan(IndexOnlyScanState *node)
 {
 	/*
-	 * If we are doing runtime key calculations (ie, any of the index key
-	 * values weren't simple Consts), compute the new key values.  But first,
-	 * reset the context so we don't leak memory as each outer tuple is
-	 * scanned.  Note this assumes that we will recalculate *all* runtime keys
-	 * on each call.
+	 * 如果正在执行运行时键计算（即索引键值中有任何值不是简单的 Const），则
+	 * 计算新的键值。但首先重置上下文，以免在扫描每个 outer 元组时泄漏内存。
+	 * 注意，这假设我们在每次调用时都会重新计算全部运行时键。
 	 */
 	if (node->ioss_NumRuntimeKeys != 0)
 	{
@@ -389,7 +362,7 @@ ExecReScanIndexOnlyScan(IndexOnlyScanState *node)
 	}
 	node->ioss_RuntimeKeysReady = true;
 
-	/* reset index scan */
+	/* 重置索引扫描 */
 	if (node->ioss_ScanDesc)
 		index_rescan(node->ioss_ScanDesc,
 					 node->ioss_ScanKeys, node->ioss_NumScanKeys,
@@ -400,7 +373,7 @@ ExecReScanIndexOnlyScan(IndexOnlyScanState *node)
 
 
 /* ----------------------------------------------------------------
- *		ExecEndIndexOnlyScan
+ * 		ExecEndIndexOnlyScan
  * ----------------------------------------------------------------
  */
 void
@@ -410,12 +383,12 @@ ExecEndIndexOnlyScan(IndexOnlyScanState *node)
 	IndexScanDesc indexScanDesc;
 
 	/*
-	 * extract information from the node
+	 * 从节点提取信息
 	 */
 	indexRelationDesc = node->ioss_RelationDesc;
 	indexScanDesc = node->ioss_ScanDesc;
 
-	/* Release VM buffer pin, if any. */
+	/* 如果持有 VM 缓冲区钉住，则释放它。 */
 	if (node->ioss_VMBuffer != InvalidBuffer)
 	{
 		ReleaseBuffer(node->ioss_VMBuffer);
@@ -423,9 +396,8 @@ ExecEndIndexOnlyScan(IndexOnlyScanState *node)
 	}
 
 	/*
-	 * When ending a parallel worker, copy the statistics gathered by the
-	 * worker back into shared memory so that it can be picked up by the main
-	 * process to report in EXPLAIN ANALYZE
+	 * 结束并行工作进程时，将工作进程收集的统计信息复制回共享内存，以便主进程
+	 * 获取并在 EXPLAIN ANALYZE 中报告
 	 */
 	if (node->ioss_SharedInfo != NULL && IsParallelWorker())
 	{
@@ -435,16 +407,15 @@ ExecEndIndexOnlyScan(IndexOnlyScanState *node)
 		winstrument = &node->ioss_SharedInfo->winstrument[ParallelWorkerNumber];
 
 		/*
-		 * We have to accumulate the stats rather than performing a memcpy.
-		 * When a Gather/GatherMerge node finishes it will perform planner
-		 * shutdown on the workers.  On rescan it will spin up new workers
-		 * which will have a new IndexOnlyScanState and zeroed stats.
+		 * 我们必须累加统计信息而不是执行 memcpy。当 Gather/GatherMerge 节点完成
+		 * 时，它会在工作进程上执行规划器关闭逻辑。重新扫描时，它会启动新的工作
+		 * 进程，这些工作进程将拥有新的 IndexOnlyScanState 和已清零的统计信息。
 		 */
 		winstrument->nsearches += node->ioss_Instrument->nsearches;
 	}
 
 	/*
-	 * close the index relation (no-op if we didn't open it)
+	 * 关闭索引关系（如果我们没有打开它则是空操作）
 	 */
 	if (indexScanDesc)
 		index_endscan(indexScanDesc);
@@ -453,10 +424,10 @@ ExecEndIndexOnlyScan(IndexOnlyScanState *node)
 }
 
 /* ----------------------------------------------------------------
- *		ExecIndexOnlyMarkPos
+ * 		ExecIndexOnlyMarkPos
  *
- * Note: we assume that no caller attempts to set a mark before having read
- * at least one tuple.  Otherwise, ioss_ScanDesc might still be NULL.
+ * 注意：我们假设没有调用方会在尚未读取至少一个元组之前尝试设置标记。
+ * 否则，ioss_ScanDesc 可能仍为 NULL。
  * ----------------------------------------------------------------
  */
 void
@@ -468,13 +439,11 @@ ExecIndexOnlyMarkPos(IndexOnlyScanState *node)
 	if (epqstate != NULL)
 	{
 		/*
-		 * We are inside an EvalPlanQual recheck.  If a test tuple exists for
-		 * this relation, then we shouldn't access the index at all.  We would
-		 * instead need to save, and later restore, the state of the
-		 * relsubs_done flag, so that re-fetching the test tuple is possible.
-		 * However, given the assumption that no caller sets a mark at the
-		 * start of the scan, we can only get here with relsubs_done[i]
-		 * already set, and so no state need be saved.
+		 * 我们位于 EvalPlanQual 重检内部。如果该关系存在测试元组，那么我们根本
+		 * 不应该访问索引。相反，我们需要保存并随后恢复 relsubs_done 标志的状态，
+		 * 以便能够重新获取测试元组。不过，鉴于没有任何调用方会在扫描开始时设置
+		 * 标记这一假设，我们只有在 relsubs_done[i] 已设置的情况下才会到达此处，
+		 * 因此无需保存任何状态。
 		 */
 		Index		scanrelid = ((Scan *) node->ss.ps.plan)->scanrelid;
 
@@ -482,7 +451,7 @@ ExecIndexOnlyMarkPos(IndexOnlyScanState *node)
 		if (epqstate->relsubs_slot[scanrelid - 1] != NULL ||
 			epqstate->relsubs_rowmark[scanrelid - 1] != NULL)
 		{
-			/* Verify the claim above */
+			/* 验证上述断言 */
 			if (!epqstate->relsubs_done[scanrelid - 1])
 				elog(ERROR, "unexpected ExecIndexOnlyMarkPos call in EPQ recheck");
 			return;
@@ -493,7 +462,7 @@ ExecIndexOnlyMarkPos(IndexOnlyScanState *node)
 }
 
 /* ----------------------------------------------------------------
- *		ExecIndexOnlyRestrPos
+ * 		ExecIndexOnlyRestrPos
  * ----------------------------------------------------------------
  */
 void
@@ -504,14 +473,14 @@ ExecIndexOnlyRestrPos(IndexOnlyScanState *node)
 
 	if (estate->es_epq_active != NULL)
 	{
-		/* See comments in ExecIndexMarkPos */
+		/* 参见 ExecIndexMarkPos 中的注释 */
 		Index		scanrelid = ((Scan *) node->ss.ps.plan)->scanrelid;
 
 		Assert(scanrelid > 0);
 		if (epqstate->relsubs_slot[scanrelid - 1] != NULL ||
 			epqstate->relsubs_rowmark[scanrelid - 1] != NULL)
 		{
-			/* Verify the claim above */
+			/* 验证上述断言 */
 			if (!epqstate->relsubs_done[scanrelid - 1])
 				elog(ERROR, "unexpected ExecIndexOnlyRestrPos call in EPQ recheck");
 			return;
@@ -522,14 +491,12 @@ ExecIndexOnlyRestrPos(IndexOnlyScanState *node)
 }
 
 /* ----------------------------------------------------------------
- *		ExecInitIndexOnlyScan
+ * 		ExecInitIndexOnlyScan
  *
- *		Initializes the index scan's state information, creates
- *		scan keys, and opens the base and index relations.
+ * 		初始化索引扫描的状态信息、创建扫描键，并打开基关系和索引关系。
  *
- *		Note: index scans have 2 sets of state information because
- *			  we have to keep track of the base relation and the
- *			  index relation.
+ * 		注意：索引扫描有 2 组状态信息，因为我们必须同时跟踪基关系和索引
+ * 		关系。
  * ----------------------------------------------------------------
  */
 IndexOnlyScanState *
@@ -544,7 +511,7 @@ ExecInitIndexOnlyScan(IndexOnlyScan *node, EState *estate, int eflags)
 	int			namecount;
 
 	/*
-	 * create state structure
+	 * 创建状态结构体
 	 */
 	indexstate = makeNode(IndexOnlyScanState);
 	indexstate->ss.ps.plan = (Plan *) node;
@@ -552,26 +519,24 @@ ExecInitIndexOnlyScan(IndexOnlyScan *node, EState *estate, int eflags)
 	indexstate->ss.ps.ExecProcNode = ExecIndexOnlyScan;
 
 	/*
-	 * Miscellaneous initialization
+	 * 杂项初始化
 	 *
-	 * create expression context for node
+	 * 为节点创建表达式上下文
 	 */
 	ExecAssignExprContext(estate, &indexstate->ss.ps);
 
 	/*
-	 * open the scan relation
+	 * 打开扫描关系
 	 */
 	currentRelation = ExecOpenScanRelation(estate, node->scan.scanrelid, eflags);
 
 	indexstate->ss.ss_currentRelation = currentRelation;
-	indexstate->ss.ss_currentScanDesc = NULL;	/* no heap scan here */
+	indexstate->ss.ss_currentScanDesc = NULL;	/* 此处不进行堆扫描 */
 
 	/*
-	 * Build the scan tuple type using the indextlist generated by the
-	 * planner.  We use this, rather than the index's physical tuple
-	 * descriptor, because the latter contains storage column types not the
-	 * types of the original datums.  (It's the AM's responsibility to return
-	 * suitable data anyway.)
+	 * 使用规划器生成的 indextlist 构建扫描元组类型。我们使用它而不是索引的
+	 * 物理元组描述符，因为后者包含存储列类型而不是原始 Datum 的类型。
+	 * （无论如何，返回合适的数据是 AM 的责任。）
 	 */
 	tupDesc = ExecTypeFromTL(node->indextlist);
 	ExecInitScanTupleSlot(estate, &indexstate->ss, tupDesc,
@@ -579,8 +544,8 @@ ExecInitIndexOnlyScan(IndexOnlyScan *node, EState *estate, int eflags)
 						  0);
 
 	/*
-	 * We need another slot, in a format that's suitable for the table AM, for
-	 * when we need to fetch a tuple from the table for rechecking visibility.
+	 * 我们需要另一个格式适用于表 AM 的槽，以便在需要从表中获取元组以重检
+	 * 可见性时使用。
 	 */
 	indexstate->ioss_TableSlot =
 		ExecAllocTableSlot(&estate->es_tupleTable,
@@ -588,17 +553,17 @@ ExecInitIndexOnlyScan(IndexOnlyScan *node, EState *estate, int eflags)
 						   table_slot_callbacks(currentRelation), 0);
 
 	/*
-	 * Initialize result type and projection info.  The node's targetlist will
-	 * contain Vars with varno = INDEX_VAR, referencing the scan tuple.
+	 * 初始化结果类型和投影信息。该节点的目标列表将包含 varno = INDEX_VAR
+	 * 的 Var，引用扫描元组。
 	 */
 	ExecInitResultTypeTL(&indexstate->ss.ps);
 	ExecAssignScanProjectionInfoWithVarno(&indexstate->ss, INDEX_VAR);
 
 	/*
-	 * initialize child expressions
+	 * 初始化子表达式
 	 *
-	 * Note: we don't initialize all of the indexorderby expression, only the
-	 * sub-parts corresponding to runtime keys (see below).
+	 * 注意：我们不初始化全部 indexorderby 表达式，只初始化与运行时键对应的
+	 * 子部分（见下文）。
 	 */
 	indexstate->ss.ps.qual =
 		ExecInitQual(node->scan.plan.qual, (PlanState *) indexstate);
@@ -606,31 +571,30 @@ ExecInitIndexOnlyScan(IndexOnlyScan *node, EState *estate, int eflags)
 		ExecInitQual(node->recheckqual, (PlanState *) indexstate);
 
 	/*
-	 * If we are just doing EXPLAIN (ie, aren't going to run the plan), stop
-	 * here.  This allows an index-advisor plugin to EXPLAIN a plan containing
-	 * references to nonexistent indexes.
+	 * 如果我们只是在执行 EXPLAIN（即不打算运行该计划），则在此停止。这允许
+	 * 索引建议插件对包含不存在索引引用的计划执行 EXPLAIN。
 	 */
 	if (eflags & EXEC_FLAG_EXPLAIN_ONLY)
 		return indexstate;
 
-	/* Set up instrumentation of index-only scans if requested */
+	/* 如有请求，设置仅索引扫描的性能统计 */
 	if (estate->es_instrument)
 		indexstate->ioss_Instrument = palloc0_object(IndexScanInstrumentation);
 
-	/* Open the index relation. */
+	/* 打开索引关系。 */
 	lockmode = exec_rt_fetch(node->scan.scanrelid, estate)->rellockmode;
 	indexRelation = index_open(node->indexid, lockmode);
 	indexstate->ioss_RelationDesc = indexRelation;
 
 	/*
-	 * Initialize index-specific scan state
+	 * 初始化索引专用扫描状态
 	 */
 	indexstate->ioss_RuntimeKeysReady = false;
 	indexstate->ioss_RuntimeKeys = NULL;
 	indexstate->ioss_NumRuntimeKeys = 0;
 
 	/*
-	 * build the index scan keys from the index qualification
+	 * 根据索引过滤条件构建索引扫描键
 	 */
 	ExecIndexBuildScanKeys((PlanState *) indexstate,
 						   indexRelation,
@@ -640,11 +604,11 @@ ExecInitIndexOnlyScan(IndexOnlyScan *node, EState *estate, int eflags)
 						   &indexstate->ioss_NumScanKeys,
 						   &indexstate->ioss_RuntimeKeys,
 						   &indexstate->ioss_NumRuntimeKeys,
-						   NULL,	/* no ArrayKeys */
+						   NULL,	/* 没有 ArrayKey */
 						   NULL);
 
 	/*
-	 * any ORDER BY exprs have to be turned into scankeys in the same way
+	 * 任何 ORDER BY 表达式都必须以相同方式转换为扫描键
 	 */
 	ExecIndexBuildScanKeys((PlanState *) indexstate,
 						   indexRelation,
@@ -654,13 +618,13 @@ ExecInitIndexOnlyScan(IndexOnlyScan *node, EState *estate, int eflags)
 						   &indexstate->ioss_NumOrderByKeys,
 						   &indexstate->ioss_RuntimeKeys,
 						   &indexstate->ioss_NumRuntimeKeys,
-						   NULL,	/* no ArrayKeys */
+						   NULL,	/* 没有 ArrayKey */
 						   NULL);
 
 	/*
-	 * If we have runtime keys, we need an ExprContext to evaluate them. The
-	 * node's standard context won't do because we want to reset that context
-	 * for every tuple.  So, build another context just like the other one...
+	 * 如果有运行时键，我们需要一个 ExprContext 来对它们求值。节点的标准
+	 * 上下文不适用，因为我们希望针对每个元组重置该上下文。因此，构建另一个
+	 * 与之前完全相同的上下文...
 	 * -tgl 7/11/00
 	 */
 	if (indexstate->ioss_NumRuntimeKeys != 0)
@@ -681,16 +645,14 @@ ExecInitIndexOnlyScan(IndexOnlyScan *node, EState *estate, int eflags)
 	namecount = 0;
 
 	/*
-	 * The "name" type for btree uses text_ops which results in storing
-	 * cstrings in the indexed keys rather than names.  Here we detect that in
-	 * a generic way in case other index AMs want to do the same optimization.
-	 * Check for opclasses with an opcintype of NAMEOID and an index tuple
-	 * descriptor with CSTRINGOID.  If any of these are found, create an array
-	 * marking the index attribute number of each of them.  StoreIndexTuple()
-	 * handles copying the name Datums into a NAMEDATALEN-byte allocation.
+	 * B-树中用于 "name" 类型的 text_ops 会导致在索引键中存储 cstring 而不是
+	 * name。此处我们以通用方式检测这种情况，以防其他索引 AM 也想进行相同
+	 * 优化。检查 opcintype 为 NAMEOID 且索引元组描述符为 CSTRINGOID 的操作符
+	 * 类。如果发现任何此类键，则创建一个数组来标记每个键的索引属性号。
+	 * StoreIndexTuple() 负责将 name Datum 复制到 NAMEDATALEN 字节的内存分配中。
 	 */
 
-	/* First, count the number of such index keys */
+	/* 首先统计此类索引键的数量 */
 	for (int attnum = 0; attnum < indnkeyatts; attnum++)
 	{
 		if (TupleDescAttr(indexRelation->rd_att, attnum)->atttypid == CSTRINGOID &&
@@ -703,8 +665,7 @@ ExecInitIndexOnlyScan(IndexOnlyScan *node, EState *estate, int eflags)
 		int			idx = 0;
 
 		/*
-		 * Now create an array to mark the attribute numbers of the keys that
-		 * need to be converted from cstring to name.
+		 * 现在创建一个数组，标记需要从 cstring 转换为 name 的键的属性号。
 		 */
 		indexstate->ioss_NameCStringAttNums = palloc_array(AttrNumber, namecount);
 
@@ -719,21 +680,20 @@ ExecInitIndexOnlyScan(IndexOnlyScan *node, EState *estate, int eflags)
 	indexstate->ioss_NameCStringCount = namecount;
 
 	/*
-	 * all done.
+	 * 全部完成。
 	 */
 	return indexstate;
 }
 
 /* ----------------------------------------------------------------
- *		Parallel Index-only Scan Support
+ * 		并行仅索引扫描支持
  * ----------------------------------------------------------------
  */
 
 /* ----------------------------------------------------------------
- *		ExecIndexOnlyScanEstimate
+ * 		ExecIndexOnlyScanEstimate
  *
- *		Compute the amount of space we'll need in the parallel
- *		query DSM, and inform pcxt->estimator about our needs.
+ * 		计算并行查询 DSM 中所需的空间量，并将需求告知 pcxt->estimator。
  * ----------------------------------------------------------------
  */
 void
@@ -751,9 +711,9 @@ ExecIndexOnlyScanEstimate(IndexOnlyScanState *node,
 }
 
 /* ----------------------------------------------------------------
- *		ExecIndexOnlyScanInitializeDSM
+ * 		ExecIndexOnlyScanInitializeDSM
  *
- *		Set up a parallel index-only scan descriptor.
+ * 		设置并行仅索引扫描描述符。
  * ----------------------------------------------------------------
  */
 void
@@ -783,8 +743,8 @@ ExecIndexOnlyScanInitializeDSM(IndexOnlyScanState *node,
 	node->ioss_VMBuffer = InvalidBuffer;
 
 	/*
-	 * If no run-time keys to calculate or they are ready, go ahead and pass
-	 * the scankeys to the index AM.
+	 * 如果没有要计算的运行时键或运行时键已就绪，则直接将 scankey 传递给
+	 * 索引访问方法（AM）。
 	 */
 	if (node->ioss_NumRuntimeKeys == 0 || node->ioss_RuntimeKeysReady)
 		index_rescan(node->ioss_ScanDesc,
@@ -793,9 +753,9 @@ ExecIndexOnlyScanInitializeDSM(IndexOnlyScanState *node,
 }
 
 /* ----------------------------------------------------------------
- *		ExecIndexOnlyScanReInitializeDSM
+ * 		ExecIndexOnlyScanReInitializeDSM
  *
- *		Reset shared state before beginning a fresh scan.
+ * 		开始全新扫描之前重置共享状态。
  * ----------------------------------------------------------------
  */
 void
@@ -807,9 +767,9 @@ ExecIndexOnlyScanReInitializeDSM(IndexOnlyScanState *node,
 }
 
 /* ----------------------------------------------------------------
- *		ExecIndexOnlyScanInitializeWorker
+ * 		ExecIndexOnlyScanInitializeWorker
  *
- *		Copy relevant information from TOC into planstate.
+ * 		从 TOC 复制相关信息到 planstate 中。
  * ----------------------------------------------------------------
  */
 void
@@ -832,8 +792,8 @@ ExecIndexOnlyScanInitializeWorker(IndexOnlyScanState *node,
 	node->ioss_ScanDesc->xs_want_itup = true;
 
 	/*
-	 * If no run-time keys to calculate or they are ready, go ahead and pass
-	 * the scankeys to the index AM.
+	 * 如果没有要计算的运行时键或运行时键已就绪，则直接将 scankey 传递给
+	 * 索引访问方法（AM）。
 	 */
 	if (node->ioss_NumRuntimeKeys == 0 || node->ioss_RuntimeKeysReady)
 		index_rescan(node->ioss_ScanDesc,
@@ -842,8 +802,7 @@ ExecIndexOnlyScanInitializeWorker(IndexOnlyScanState *node,
 }
 
 /*
- * Compute the amount of space we'll need for the shared instrumentation and
- * inform pcxt->estimator.
+ * 计算共享性能统计所需的空间量，并告知 pcxt->estimator。
  */
 void
 ExecIndexOnlyScanInstrumentEstimate(IndexOnlyScanState *node,
@@ -855,9 +814,8 @@ ExecIndexOnlyScanInstrumentEstimate(IndexOnlyScanState *node,
 		return;
 
 	/*
-	 * This size calculation is trivial enough that we don't bother saving it
-	 * in the IndexOnlyScanState. We'll recalculate the needed size in
-	 * ExecIndexOnlyScanInstrumentInitDSM().
+	 * 此大小计算足够简单，因此我们不费事将其保存在 IndexOnlyScanState 中。
+	 * 我们将在 ExecIndexOnlyScanInstrumentInitDSM() 中重新计算所需大小。
 	 */
 	size = add_size(offsetof(SharedIndexScanInstrumentation, winstrument),
 					mul_size(pcxt->nworkers, sizeof(IndexScanInstrumentation)));
@@ -866,7 +824,7 @@ ExecIndexOnlyScanInstrumentEstimate(IndexOnlyScanState *node,
 }
 
 /*
- * Set up parallel index-only scan instrumentation.
+ * 设置并行仅索引扫描的性能统计。
  */
 void
 ExecIndexOnlyScanInstrumentInitDSM(IndexOnlyScanState *node,
@@ -882,7 +840,7 @@ ExecIndexOnlyScanInstrumentInitDSM(IndexOnlyScanState *node,
 	node->ioss_SharedInfo =
 		(SharedIndexScanInstrumentation *) shm_toc_allocate(pcxt->toc, size);
 
-	/* Each per-worker area must start out as zeroes */
+	/* 每个工作进程的区域初始必须为零 */
 	memset(node->ioss_SharedInfo, 0, size);
 	node->ioss_SharedInfo->num_workers = pcxt->nworkers;
 	shm_toc_insert(pcxt->toc,
@@ -892,7 +850,7 @@ ExecIndexOnlyScanInstrumentInitDSM(IndexOnlyScanState *node,
 }
 
 /*
- * Look up and save the location of the shared instrumentation.
+ * 查找并保存共享性能统计的位置。
  */
 void
 ExecIndexOnlyScanInstrumentInitWorker(IndexOnlyScanState *node,
@@ -909,9 +867,9 @@ ExecIndexOnlyScanInstrumentInitWorker(IndexOnlyScanState *node,
 }
 
 /* ----------------------------------------------------------------
- *		ExecIndexOnlyScanRetrieveInstrumentation
+ * 		ExecIndexOnlyScanRetrieveInstrumentation
  *
- *		Transfer index-only scan statistics from DSM to private memory.
+ * 		将仅索引扫描统计信息从 DSM 传输到私有内存。
  * ----------------------------------------------------------------
  */
 void
@@ -923,7 +881,7 @@ ExecIndexOnlyScanRetrieveInstrumentation(IndexOnlyScanState *node)
 	if (SharedInfo == NULL)
 		return;
 
-	/* Create a copy of SharedInfo in backend-local memory */
+	/* 在后端本地内存中创建 SharedInfo 的副本 */
 	size = offsetof(SharedIndexScanInstrumentation, winstrument) +
 		SharedInfo->num_workers * sizeof(IndexScanInstrumentation);
 	node->ioss_SharedInfo = palloc(size);

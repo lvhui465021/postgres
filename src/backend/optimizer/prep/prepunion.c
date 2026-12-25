@@ -1,16 +1,13 @@
 /*-------------------------------------------------------------------------
  *
  * prepunion.c
- *	  Routines to plan set-operation queries.  The filename is a leftover
- *	  from a time when only UNIONs were implemented.
+ * 	  规划集合操作查询的例程。该文件名是早期仅实现了 UNION 时遗留下来的。
  *
- * There are two code paths in the planner for set-operation queries.
- * If a subquery consists entirely of simple UNION ALL operations, it
- * is converted into an "append relation".  Otherwise, it is handled
- * by the general code in this module (plan_set_operations and its
- * subroutines).  There is some support code here for the append-relation
- * case, but most of the heavy lifting for that is done elsewhere,
- * notably in prepjointree.c and allpaths.c.
+ * 规划器中处理集合操作查询有两条代码路径。如果子查询完全由简单的
+ * UNION ALL 操作组成，则将其转换为 "追加关系（append relation）"。否则，
+ * 由本模块中的通用代码（plan_set_operations 及其子例程）处理。此处也有一些
+ * 针对追加关系情况的支持代码，但大部分繁重工作是在其他地方完成的，尤其是
+ * prepjointree.c 和 allpaths.c。
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -84,15 +81,14 @@ static PathTarget *create_setop_pathtarget(PlannerInfo *root, List *tlist,
 /*
  * plan_set_operations
  *
- *	  Plans the queries for a tree of set operations (UNION/INTERSECT/EXCEPT)
+ * 	  为集合操作（UNION/INTERSECT/EXCEPT）树规划查询
  *
- * This routine only deals with the setOperations tree of the given query.
- * Any top-level ORDER BY requested in root->parse->sortClause will be handled
- * when we return to grouping_planner; likewise for LIMIT.
+ * 本例程仅处理给定查询的 setOperations 树。root->parse->sortClause 中
+ * 请求的顶层 ORDER BY 将在返回 grouping_planner 后处理；LIMIT 也是如此。
  *
- * What we return is an "upperrel" RelOptInfo containing at least one Path
- * that implements the set-operation tree.  In addition, root->processed_tlist
- * receives a targetlist representing the output of the topmost setop node.
+ * 我们返回一个 "upperrel" RelOptInfo，其中包含至少一条实现该集合操作树的
+ * Path。此外，root->processed_tlist 会接收一个表示最顶层 setop 节点输出
+ * 的目标列表。
  */
 RelOptInfo *
 plan_set_operations(PlannerInfo *root)
@@ -107,7 +103,7 @@ plan_set_operations(PlannerInfo *root)
 
 	Assert(topop);
 
-	/* check for unsupported stuff */
+	/* 检查不支持的情况 */
 	Assert(parse->jointree->fromlist == NIL);
 	Assert(parse->jointree->quals == NULL);
 	Assert(parse->groupClause == NIL);
@@ -116,24 +112,21 @@ plan_set_operations(PlannerInfo *root)
 	Assert(parse->distinctClause == NIL);
 
 	/*
-	 * In the outer query level, equivalence classes are limited to classes
-	 * which define that the top-level target entry is equivalent to the
-	 * corresponding child target entry.  There won't be any equivalence class
-	 * merging.  Mark that merging is complete to allow us to make pathkeys.
+	 * 在外层查询层，等价类仅限于定义顶层目标项等价于相应子目标项的那些类。
+	 * 不会发生任何等价类合并。标记合并已完成，以便我们构建路径键（pathkey）。
 	 */
 	Assert(root->eq_classes == NIL);
 	root->ec_merging_done = true;
 
 	/*
-	 * We'll need to build RelOptInfos for each of the leaf subqueries, which
-	 * are RTE_SUBQUERY rangetable entries in this Query.  Prepare the index
-	 * arrays for those, and for AppendRelInfos in case they're needed.
+	 * 我们需要为每个叶子子查询构建 RelOptInfo，它们是此 Query 中的
+	 * RTE_SUBQUERY 范围表项。为它们以及可能需要的 AppendRelInfo 准备索引数组。
 	 */
 	setup_simple_rel_arrays(root);
 
 	/*
-	 * Find the leftmost component Query.  We need to use its column names for
-	 * all generated tlists (else SELECT INTO won't work right).
+	 * 找到最左侧的组成 Query。我们需要将其列名用于所有生成的 tlist（否则
+	 * SELECT INTO 将无法正常工作）。
 	 */
 	node = topop->larg;
 	while (node && IsA(node, SetOperationStmt))
@@ -144,7 +137,7 @@ plan_set_operations(PlannerInfo *root)
 	Assert(leftmostQuery != NULL);
 
 	/*
-	 * If the topmost node is a recursive union, it needs special processing.
+	 * 如果最顶层节点是递归 union，则需要进行特殊处理。
 	 */
 	if (root->hasRecursion)
 	{
@@ -157,19 +150,18 @@ plan_set_operations(PlannerInfo *root)
 		bool		trivial_tlist;
 
 		/*
-		 * Recurse on setOperations tree to generate paths for set ops. The
-		 * final output paths should have just the column types shown as the
-		 * output from the top-level node.
+		 * 在 setOperations 树上递归以生成集合操作的路径。最终输出路径应恰好具有
+		 * 顶层节点输出所示的列类型。
 		 */
 		setop_rel = recurse_set_operations((Node *) topop, root,
-										   NULL,	/* no parent */
+										   NULL,	/* 无父节点 */
 										   topop->colTypes, topop->colCollations,
 										   leftmostQuery->targetList,
 										   &top_tlist,
 										   &trivial_tlist);
 	}
 
-	/* Must return the built tlist into root->processed_tlist. */
+	/* 必须将构建的 tlist 返回到 root->processed_tlist。 */
 	root->processed_tlist = top_tlist;
 
 	return setop_rel;
@@ -177,38 +169,32 @@ plan_set_operations(PlannerInfo *root)
 
 /*
  * recurse_set_operations
- *	  Recursively handle one step in a tree of set operations
+ * 	  递归处理集合操作树中的一个步骤
  *
- * setOp: current step (could be a SetOperationStmt or a leaf RangeTblRef)
- * parentOp: parent step, or NULL if none (but see below)
- * colTypes: OID list of set-op's result column datatypes
- * colCollations: OID list of set-op's result column collations
- * refnames_tlist: targetlist to take column names from
+ * setOp：当前步骤（可能是 SetOperationStmt 或叶子 RangeTblRef）
+ * parentOp：父步骤，若无则为 NULL（但见下文）
+ * colTypes：集合操作结果列数据类型的 OID 列表
+ * colCollations：集合操作结果列排序规则的 OID 列表
+ * refnames_tlist：用于获取列名的目标列表
  *
- * parentOp should be passed as NULL unless that step is interested in
- * getting sorted output from this step.  ("Sorted" means "sorted according
- * to the default btree opclasses of the result column datatypes".)
+ * 除非父步骤希望从此步骤获取已排序的输出，否则 parentOp 应传入 NULL。
+ * （"已排序" 是指 "按照结果列数据类型的默认 B-树操作符类排序"。）
  *
- * Returns a RelOptInfo for the subtree, as well as these output parameters:
- * *pTargetList: receives the fully-fledged tlist for the subtree's top plan
- * *istrivial_tlist: true if, and only if, datatypes between parent and child
- * match.
+ * 返回该子树的 RelOptInfo，以及以下输出参数：
+ * *pTargetList：接收子树顶层计划的完整 tlist
+ * *istrivial_tlist：当且仅当父子之间的数据类型匹配时为 true。
  *
- * If setOp is a leaf node, this function plans the sub-query but does
- * not populate the pathlist of the returned RelOptInfo.  The caller will
- * generate SubqueryScan paths using useful path(s) of the subquery (see
- * build_setop_child_paths).  But this function does build the paths for
- * set-operation nodes.
+ * 如果 setOp 是叶子节点，此函数会规划子查询，但不会填充返回的 RelOptInfo
+ * 的 pathlist。调用方将使用子查询的有用路径生成 SubqueryScan 路径（参见
+ * build_setop_child_paths）。但此函数确实会为集合操作节点构建路径。
  *
- * The pTargetList output parameter is mostly redundant with the pathtarget
- * of the returned RelOptInfo, but for the moment we need it because much of
- * the logic in this file depends on flag columns being marked resjunk.
- * XXX Now that there are no flag columns and hence no resjunk columns, we
- * could probably refactor this file to deal only in pathtargets.
+ * pTargetList 输出参数在很大程度上与返回的 RelOptInfo 的 pathtarget 冗余，
+ * 但目前我们仍需要它，因为此文件中的许多逻辑都依赖标志列被标记为 resjunk。
+ * XXX 既然现在已没有标志列，从而也没有 resjunk 列，我们大概可以重构此文件，
+ * 使其仅处理 pathtarget。
  *
- * We don't have to care about typmods here: the only allowed difference
- * between set-op input and output typmods is input is a specific typmod
- * and output is -1, and that does not require a coercion.
+ * 这里我们无需关心 typmod：集合操作输入与输出 typmod 之间唯一允许的差异是
+ * 输入为特定 typmod 而输出为 -1，这不需要类型转换。
  */
 static RelOptInfo *
 recurse_set_operations(Node *setOp, PlannerInfo *root,
@@ -220,9 +206,9 @@ recurse_set_operations(Node *setOp, PlannerInfo *root,
 {
 	RelOptInfo *rel;
 
-	*istrivial_tlist = true;	/* for now */
+	*istrivial_tlist = true;	/* 暂且如此 */
 
-	/* Guard against stack overflow due to overly complex setop nests */
+	/* 防止因过度复杂的集合操作嵌套导致栈溢出 */
 	check_stack_depth();
 
 	if (IsA(setOp, RangeTblRef))
@@ -237,16 +223,15 @@ recurse_set_operations(Node *setOp, PlannerInfo *root,
 
 		Assert(subquery != NULL);
 
-		/* Build a RelOptInfo for this leaf subquery. */
+		/* 为该叶子子查询构建 RelOptInfo。 */
 		rel = build_simple_rel(root, rtr->rtindex, NULL);
 
-		/* plan_params should not be in use in current query level */
+		/* plan_params 在当前查询层不应处于使用中 */
 		Assert(root->plan_params == NIL);
 
 		/*
-		 * Generate a subroot and Paths for the subquery.  If we have a
-		 * parentOp, pass that down to encourage subquery_planner to consider
-		 * suitably-sorted Paths.
+		 * 为该子查询生成 subroot 和 Path。如果有 parentOp，则将其向下传递，以鼓励
+		 * subquery_planner 考虑合适排序的路径。
 		 */
 		plan_name = choose_plan_name(root->glob, "setop", true);
 		subroot = rel->subroot = subquery_planner(root->glob, subquery,
@@ -255,13 +240,12 @@ recurse_set_operations(Node *setOp, PlannerInfo *root,
 												  parentOp);
 
 		/*
-		 * It should not be possible for the primitive query to contain any
-		 * cross-references to other primitive queries in the setop tree.
+		 * 基础查询不可能包含对集合操作树中其他基础查询的任何交叉引用。
 		 */
 		if (root->plan_params)
 			elog(ERROR, "unexpected outer reference in set operation subquery");
 
-		/* Figure out the appropriate target list for this subquery. */
+		/* 确定该子查询合适的目标列表。 */
 		tlist = generate_setop_tlist(colTypes, colCollations,
 									 rtr->rtindex,
 									 true,
@@ -270,7 +254,7 @@ recurse_set_operations(Node *setOp, PlannerInfo *root,
 									 &trivial_tlist);
 		rel->reltarget = create_pathtarget(root, tlist);
 
-		/* Return the fully-fledged tlist to caller, too */
+		/* 同时将完整的 tlist 返回给调用方 */
 		*pTargetList = tlist;
 		*istrivial_tlist = trivial_tlist;
 	}
@@ -278,7 +262,7 @@ recurse_set_operations(Node *setOp, PlannerInfo *root,
 	{
 		SetOperationStmt *op = (SetOperationStmt *) setOp;
 
-		/* UNIONs are much different from INTERSECT/EXCEPT */
+		/* UNION 与 INTERSECT/EXCEPT 截然不同 */
 		if (op->op == SETOP_UNION)
 			rel = generate_union_paths(op, root,
 									   refnames_tlist,
@@ -289,17 +273,14 @@ recurse_set_operations(Node *setOp, PlannerInfo *root,
 										  pTargetList);
 
 		/*
-		 * If necessary, add a Result node to project the caller-requested
-		 * output columns.
+		 * 如有必要，添加一个 Result 节点以投影调用方请求的输出列。
 		 *
-		 * XXX you don't really want to know about this: setrefs.c will apply
-		 * fix_upper_expr() to the Result node's tlist. This would fail if the
-		 * Vars generated by generate_setop_tlist() were not exactly equal()
-		 * to the corresponding tlist entries of the subplan. However, since
-		 * the subplan was generated by generate_union_paths() or
-		 * generate_nonunion_paths(), and hence its tlist was generated by
-		 * generate_append_tlist() or generate_setop_tlist(), this will work.
-		 * We just tell generate_setop_tlist() to use varno 0.
+		 * XXX 你其实不太想知道这个：setrefs.c 会对 Result 节点的 tlist 应用
+		 * fix_upper_expr()。如果 generate_setop_tlist() 生成的 Var 与子计划对应的
+		 * tlist 项不完全 equal()，这就会失败。但由于该子计划是由
+		 * generate_union_paths() 或 generate_nonunion_paths() 生成的，从而其 tlist
+		 * 是由 generate_append_tlist() 或 generate_setop_tlist() 生成的，所以这可以
+		 * 正常工作。我们只需告诉 generate_setop_tlist() 使用 varno 0。
 		 */
 		if (!tlist_same_datatypes(*pTargetList, colTypes, false) ||
 			!tlist_same_collations(*pTargetList, colCollations, false))
@@ -317,7 +298,7 @@ recurse_set_operations(Node *setOp, PlannerInfo *root,
 			*istrivial_tlist = trivial_tlist;
 			target = create_pathtarget(root, *pTargetList);
 
-			/* Apply projection to each path */
+			/* 对每条路径应用投影 */
 			foreach(lc, rel->pathlist)
 			{
 				Path	   *subpath = (Path *) lfirst(lc);
@@ -326,12 +307,12 @@ recurse_set_operations(Node *setOp, PlannerInfo *root,
 				Assert(subpath->param_info == NULL);
 				path = apply_projection_to_path(root, subpath->parent,
 												subpath, target);
-				/* If we had to add a Result, path is different from subpath */
+				/* 如果必须添加 Result，则 path 与 subpath 不同 */
 				if (path != subpath)
 					lfirst(lc) = path;
 			}
 
-			/* Apply projection to each partial path */
+			/* 对每条部分路径应用投影 */
 			foreach(lc, rel->partial_pathlist)
 			{
 				Path	   *subpath = (Path *) lfirst(lc);
@@ -339,7 +320,7 @@ recurse_set_operations(Node *setOp, PlannerInfo *root,
 
 				Assert(subpath->param_info == NULL);
 
-				/* avoid apply_projection_to_path, in case of multiple refs */
+				/* 避免调用 apply_projection_to_path，以防存在多重引用 */
 				path = (Path *) create_projection_path(root, subpath->parent,
 													   subpath, target);
 				lfirst(lc) = path;
@@ -352,14 +333,14 @@ recurse_set_operations(Node *setOp, PlannerInfo *root,
 		elog(ERROR, "unrecognized node type: %d",
 			 (int) nodeTag(setOp));
 		*pTargetList = NIL;
-		rel = NULL;				/* keep compiler quiet */
+		rel = NULL;				/* 避免编译器告警 */
 	}
 
 	return rel;
 }
 
 /*
- * Generate paths for a recursive UNION node
+ * 为递归 UNION 节点生成路径
  */
 static RelOptInfo *
 generate_recursion_path(SetOperationStmt *setOp, PlannerInfo *root,
@@ -380,18 +361,17 @@ generate_recursion_path(SetOperationStmt *setOp, PlannerInfo *root,
 	List	   *groupList;
 	double		dNumGroups;
 
-	/* Parser should have rejected other cases */
+	/* 解析器应该已经拒绝了其他情况 */
 	if (setOp->op != SETOP_UNION)
 		elog(ERROR, "only UNION queries can be recursive");
-	/* Worktable ID should be assigned */
+	/* 工作表 ID 应该已分配 */
 	Assert(root->wt_param_id >= 0);
 
 	/*
-	 * Unlike a regular UNION node, process the left and right inputs
-	 * separately without any intention of combining them into one Append.
+	 * 与常规 UNION 节点不同，分别处理左右输入，无意将它们合并为一个 Append。
 	 */
 	lrel = recurse_set_operations(setOp->larg, root,
-								  NULL, /* no value in sorted results */
+								  NULL, /* 排序结果没有价值 */
 								  setOp->colTypes, setOp->colCollations,
 								  refnames_tlist,
 								  &lpath_tlist,
@@ -400,10 +380,10 @@ generate_recursion_path(SetOperationStmt *setOp, PlannerInfo *root,
 		build_setop_child_paths(root, lrel, lpath_trivial_tlist, lpath_tlist,
 								NIL, NULL);
 	lpath = lrel->cheapest_total_path;
-	/* The right path will want to look at the left one ... */
+	/* 右路径将需要查看左路径…… */
 	root->non_recursive_path = lpath;
 	rrel = recurse_set_operations(setOp->rarg, root,
-								  NULL, /* no value in sorted results */
+								  NULL, /* 排序结果没有价值 */
 								  setOp->colTypes, setOp->colCollations,
 								  refnames_tlist,
 								  &rpath_tlist,
@@ -415,7 +395,7 @@ generate_recursion_path(SetOperationStmt *setOp, PlannerInfo *root,
 	root->non_recursive_path = NULL;
 
 	/*
-	 * Generate tlist for RecursiveUnion path node --- same as in Append cases
+	 * 为 RecursiveUnion 路径节点生成 tlist——与 Append 情况相同
 	 */
 	tlist = generate_append_tlist(setOp->colTypes, setOp->colCollations,
 								  list_make2(lpath_tlist, rpath_tlist),
@@ -423,13 +403,13 @@ generate_recursion_path(SetOperationStmt *setOp, PlannerInfo *root,
 
 	*pTargetList = tlist;
 
-	/* Build result relation. */
+	/* 构建结果关系。 */
 	result_rel = fetch_upper_rel(root, UPPERREL_SETOP,
 								 bms_union(lrel->relids, rrel->relids));
 	result_rel->reltarget = create_pathtarget(root, tlist);
 
 	/*
-	 * If UNION, identify the grouping operators
+	 * 如果是 UNION，确定分组操作符
 	 */
 	if (setOp->all)
 	{
@@ -438,10 +418,10 @@ generate_recursion_path(SetOperationStmt *setOp, PlannerInfo *root,
 	}
 	else
 	{
-		/* Identify the grouping semantics */
+		/* 确定分组语义 */
 		groupList = generate_setop_grouplist(setOp, tlist);
 
-		/* We only support hashing here */
+		/* 这里仅支持哈希 */
 		if (!grouping_is_hashable(groupList))
 			ereport(ERROR,
 					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
@@ -449,14 +429,13 @@ generate_recursion_path(SetOperationStmt *setOp, PlannerInfo *root,
 					 errdetail("All column datatypes must be hashable.")));
 
 		/*
-		 * For the moment, take the number of distinct groups as equal to the
-		 * total input size, ie, the worst case.
+		 * 目前将非重复分组数取为等于输入总规模，即最坏情况。
 		 */
 		dNumGroups = lpath->rows + rpath->rows * 10;
 	}
 
 	/*
-	 * And make the path node.
+	 * 并创建路径节点。
 	 */
 	path = (Path *) create_recursiveunion_path(root,
 											   result_rel,
@@ -474,16 +453,14 @@ generate_recursion_path(SetOperationStmt *setOp, PlannerInfo *root,
 
 /*
  * build_setop_child_paths
- *		Build paths for the set op child relation denoted by 'rel'.
+ * 		为 "rel" 表示的集合操作子关系构建路径。
  *
- * 'rel' is an RTE_SUBQUERY relation.  We have already generated paths within
- * the subquery's subroot; the task here is to create SubqueryScan paths for
- * 'rel', representing scans of the useful subquery paths.
+ * "rel" 是 RTE_SUBQUERY 关系。我们已经在子查询的 subroot 内生成了路径；
+ * 这里的任务是为 "rel" 创建 SubqueryScan 路径，表示对有用子查询路径的扫描。
  *
- * interesting_pathkeys: if not NIL, also include paths that suit these
- * pathkeys, sorting any unsorted paths as required.
- * *pNumGroups: if not NULL, we estimate the number of distinct groups
- * in the result, and store it there.
+ * interesting_pathkeys：如果不为 NIL，则同时包含满足这些路径键的路径，并
+ * 按需对未排序路径进行排序。
+ * *pNumGroups：如果不为 NULL，则估算结果中非重复分组的数量并存储在那里。
  */
 static void
 build_setop_child_paths(PlannerInfo *root, RelOptInfo *rel,
@@ -494,10 +471,10 @@ build_setop_child_paths(PlannerInfo *root, RelOptInfo *rel,
 	List	   *setop_pathkeys = rel->subroot->setop_pathkeys;
 	ListCell   *lc;
 
-	/* it can't be a set op child rel if it's not a subquery */
+	/* 如果不是子查询，就不可能是集合操作子关系 */
 	Assert(rel->rtekind == RTE_SUBQUERY);
 
-	/* when sorting is needed, add child rel equivalences */
+	/* 需要排序时，添加子关系等价类 */
 	if (interesting_pathkeys != NIL)
 		add_setop_child_rel_equivalences(root,
 										 rel,
@@ -505,20 +482,19 @@ build_setop_child_paths(PlannerInfo *root, RelOptInfo *rel,
 										 interesting_pathkeys);
 
 	/*
-	 * Mark rel with estimated output rows, width, etc.  Note that we have to
-	 * do this before generating outer-query paths, else cost_subqueryscan is
-	 * not happy.
+	 * 用估算输出行数、宽度等标记 rel。注意必须在生成外层查询路径之前完成此
+	 * 操作，否则 cost_subqueryscan 会出问题。
 	 */
 	set_subquery_size_estimates(root, rel);
 
 	/*
-	 * Since we may want to add a partial path to this relation, we must set
-	 * its consider_parallel flag correctly.
+	 * 由于我们可能希望向该关系添加部分路径，必须正确设置其 consider_parallel
+	 * 标志。
 	 */
 	final_rel = fetch_upper_rel(rel->subroot, UPPERREL_FINAL, NULL);
 	rel->consider_parallel = final_rel->consider_parallel;
 
-	/* Generate subquery scan paths for any interesting path in final_rel */
+	/* 为 final_rel 中的任何有用路径生成子查询扫描路径 */
 	foreach(lc, final_rel->pathlist)
 	{
 		Path	   *subpath = (Path *) lfirst(lc);
@@ -527,7 +503,7 @@ build_setop_child_paths(PlannerInfo *root, RelOptInfo *rel,
 		bool		is_sorted;
 		int			presorted_keys;
 
-		/* If the input rel is dummy, propagate that to this query level */
+		/* 如果输入关系是哑（dummy）关系，将其传播到当前查询层 */
 		if (is_dummy_rel(final_rel))
 		{
 			mark_dummy_rel(rel);
@@ -535,17 +511,16 @@ build_setop_child_paths(PlannerInfo *root, RelOptInfo *rel,
 		}
 
 		/*
-		 * Include the cheapest path as-is so that the set operation can be
-		 * cheaply implemented using a method which does not require the input
-		 * to be sorted.
+		 * 原样包含代价最低的路径，以便集合操作可以使用不要求输入有序的方法以较低
+		 * 代价实现。
 		 */
 		if (subpath == cheapest_input_path)
 		{
-			/* Convert subpath's pathkeys to outer representation */
+			/* 将 subpath 的 pathkey 转换为外层表示 */
 			pathkeys = convert_subquery_pathkeys(root, rel, subpath->pathkeys,
 												 make_tlist_from_pathtarget(subpath->pathtarget));
 
-			/* Generate outer path using this subpath */
+			/* 使用该 subpath 生成外层路径 */
 			add_path(rel, (Path *) create_subqueryscan_path(root,
 															rel,
 															subpath,
@@ -554,14 +529,13 @@ build_setop_child_paths(PlannerInfo *root, RelOptInfo *rel,
 															NULL));
 		}
 
-		/* skip dealing with sorted paths if the setop doesn't need them */
+		/* 如果集合操作不需要有序路径，则跳过处理 */
 		if (interesting_pathkeys == NIL)
 			continue;
 
 		/*
-		 * Create paths to suit final sort order required for setop_pathkeys.
-		 * Here we'll sort the cheapest input path (if not sorted already) and
-		 * incremental sort any paths which are partially sorted.
+		 * 创建满足 setop_pathkeys 所需最终排序顺序的路径。这里我们会排序代价最低
+		 * 的输入路径（如果尚未排序），并对任何部分有序的路径执行增量排序。
 		 */
 		is_sorted = pathkeys_count_contained_in(setop_pathkeys,
 												subpath->pathkeys,
@@ -572,20 +546,17 @@ build_setop_child_paths(PlannerInfo *root, RelOptInfo *rel,
 			double		limittuples = rel->subroot->limit_tuples;
 
 			/*
-			 * Try at least sorting the cheapest path and also try
-			 * incrementally sorting any path which is partially sorted
-			 * already (no need to deal with paths which have presorted keys
-			 * when incremental sort is disabled unless it's the cheapest
-			 * input path).
+			 * 至少尝试对代价最低的路径排序，并尝试对已经部分有序的任何路径进行增量
+			 * 排序（当增量排序被禁用时，除非它是代价最低的输入路径，否则无需处理带有
+			 * 预排序键的路径）。
 			 */
 			if (subpath != cheapest_input_path &&
 				(presorted_keys == 0 || !enable_incremental_sort))
 				continue;
 
 			/*
-			 * We've no need to consider both a sort and incremental sort.
-			 * We'll just do a sort if there are no presorted keys and an
-			 * incremental sort when there are presorted keys.
+			 * 无需同时考虑排序和增量排序。如果没有预排序键就执行排序，有预排序键就
+			 * 执行增量排序。
 			 */
 			if (presorted_keys == 0 || !enable_incremental_sort)
 				subpath = (Path *) create_sort_path(rel->subroot,
@@ -603,17 +574,16 @@ build_setop_child_paths(PlannerInfo *root, RelOptInfo *rel,
 		}
 
 		/*
-		 * subpath is now sorted, so add it to the pathlist.  We already added
-		 * the cheapest_input_path above, so don't add it again unless we just
-		 * sorted it.
+		 * subpath 现在已排序，因此将其添加到 pathlist。上面我们已经添加过
+		 * cheapest_input_path，因此除非刚刚对它排过序，否则不要再次添加。
 		 */
 		if (subpath != cheapest_input_path)
 		{
-			/* Convert subpath's pathkeys to outer representation */
+			/* 将 subpath 的 pathkey 转换为外层表示 */
 			pathkeys = convert_subquery_pathkeys(root, rel, subpath->pathkeys,
 												 make_tlist_from_pathtarget(subpath->pathtarget));
 
-			/* Generate outer path using this subpath */
+			/* 使用该 subpath 生成外层路径 */
 			add_path(rel, (Path *) create_subqueryscan_path(root,
 															rel,
 															subpath,
@@ -623,14 +593,13 @@ build_setop_child_paths(PlannerInfo *root, RelOptInfo *rel,
 		}
 	}
 
-	/* if consider_parallel is false, there should be no partial paths */
+	/* 如果 consider_parallel 为 false，则不应存在部分路径 */
 	Assert(final_rel->consider_parallel ||
 		   final_rel->partial_pathlist == NIL);
 
 	/*
-	 * If we have a partial path for the child relation, we can use that to
-	 * build a partial path for this relation.  But there's no point in
-	 * considering any path but the cheapest.
+	 * 如果我们拥有子关系的部分路径，可以用它为当前关系构建部分路径。但除代价
+	 * 最低的路径外，没有必要考虑任何其他路径。
 	 */
 	if (rel->consider_parallel && bms_is_empty(rel->lateral_relids) &&
 		final_rel->partial_pathlist != NIL)
@@ -649,22 +618,17 @@ build_setop_child_paths(PlannerInfo *root, RelOptInfo *rel,
 	postprocess_setop_rel(root, rel);
 
 	/*
-	 * Estimate number of groups if caller wants it.  If the subquery used
-	 * grouping or aggregation, its output is probably mostly unique anyway;
-	 * otherwise do statistical estimation.
+	 * 如果调用方需要，则估算分组数。如果子查询使用了分组或聚合，其输出大概
+	 * 基本已经是唯一的；否则执行统计估算。
 	 *
-	 * XXX you don't really want to know about this: we do the estimation
-	 * using the subroot->parse's original targetlist expressions, not the
-	 * subroot->processed_tlist which might seem more appropriate.  The reason
-	 * is that if the subquery is itself a setop, it may return a
-	 * processed_tlist containing "varno 0" Vars generated by
-	 * generate_append_tlist, and those would confuse estimate_num_groups
-	 * mightily.  We ought to get rid of the "varno 0" hack, but that requires
-	 * a redesign of the parsetree representation of setops, so that there can
-	 * be an RTE corresponding to each setop's output. Note, we use this not
-	 * subquery's targetlist but subroot->parse's targetlist, because it was
-	 * revised by self-join removal.  subquery's targetlist might contain the
-	 * references to the removed relids.
+	 * XXX 你其实不太想知道这个：我们使用 subroot->parse 的原始目标列表表达式
+	 * 来进行估算，而不是看似更合适的 subroot->processed_tlist。原因是如果
+	 * 子查询本身是集合操作，它可能会返回一个包含由 generate_append_tlist 生成
+	 * 的 "varno 0" Var 的 processed_tlist，而那些会让 estimate_num_groups 非常
+	 * 困惑。我们应该摆脱 "varno 0" 这一权宜之计，但这需要重新设计集合操作的
+	 * 语法解析树表示，以便每个集合操作的输出都有一个对应的 RTE。注意，我们
+	 * 使用的是 subroot->parse 的目标列表而非 subquery 的目标列表，因为它经过
+	 * 了自连接消除的修订。subquery 的目标列表可能包含对已移除 relid 的引用。
 	 */
 	if (pNumGroups)
 	{
@@ -685,7 +649,7 @@ build_setop_child_paths(PlannerInfo *root, RelOptInfo *rel,
 }
 
 /*
- * Generate paths for a UNION or UNION ALL node
+ * 为 UNION 或 UNION ALL 节点生成路径
  */
 static RelOptInfo *
 generate_union_paths(SetOperationStmt *op, PlannerInfo *root,
@@ -713,10 +677,9 @@ generate_union_paths(SetOperationStmt *op, PlannerInfo *root,
 	List	   *union_pathkeys = NIL;
 
 	/*
-	 * If any of my children are identical UNION nodes (same op, all-flag, and
-	 * colTypes/colCollations) then they can be merged into this node so that
-	 * we generate only one Append/MergeAppend and unique-ification for the
-	 * lot.  Recurse to find such nodes.
+	 * 如果我的任何子节点是相同的 UNION 节点（相同的 op、all 标志和
+	 * colTypes/colCollations），则它们可以合并到当前节点中，使我们只为这批节点
+	 * 生成一个 Append/MergeAppend 和去重操作。递归查找此类节点。
 	 */
 	rellist = plan_union_children(root,
 								  op,
@@ -725,26 +688,25 @@ generate_union_paths(SetOperationStmt *op, PlannerInfo *root,
 								  &trivial_tlist_list);
 
 	/*
-	 * Generate tlist for Append/MergeAppend plan node.
+	 * 为 Append/MergeAppend 计划节点生成 tlist。
 	 *
-	 * The tlist for an Append plan isn't important as far as the Append is
-	 * concerned, but we must make it look real anyway for the benefit of the
-	 * next plan level up.
+	 * 就 Append 而言，Append 计划的 tlist 并不重要，但为了上一层计划的利益，
+	 * 我们无论如何都必须让它看起来合理。
 	 */
 	tlist = generate_append_tlist(op->colTypes, op->colCollations,
 								  tlist_list, refnames_tlist);
 	*pTargetList = tlist;
 
-	/* For UNIONs (not UNION ALL), try sorting, if sorting is possible */
+	/* 对于 UNION（而非 UNION ALL），如果可排序则尝试排序 */
 	if (!op->all)
 	{
-		/* Identify the grouping semantics */
+		/* 确定分组语义 */
 		groupList = generate_setop_grouplist(op, tlist);
 
 		if (grouping_is_sortable(op->groupClauses))
 		{
 			try_sorted = true;
-			/* Determine the pathkeys for sorting by the whole target list */
+			/* 确定按整个目标列表排序的 pathkey */
 			union_pathkeys = make_pathkeys_for_sortclauses(root, groupList,
 														   tlist);
 
@@ -753,8 +715,7 @@ generate_union_paths(SetOperationStmt *op, PlannerInfo *root,
 	}
 
 	/*
-	 * Now that we've got the append target list, we can build the union child
-	 * paths.
+	 * 既然已经有了追加目标列表，就可以构建 union 子路径。
 	 */
 	forthree(lc, rellist, lc2, trivial_tlist_list, lc3, tlist_list)
 	{
@@ -762,25 +723,24 @@ generate_union_paths(SetOperationStmt *op, PlannerInfo *root,
 		bool		trivial_tlist = lfirst_int(lc2);
 		List	   *child_tlist = lfirst_node(List, lc3);
 
-		/* only build paths for the union children */
+		/* 仅构建 union 子节点的路径 */
 		if (rel->rtekind == RTE_SUBQUERY)
 			build_setop_child_paths(root, rel, trivial_tlist, child_tlist,
 									union_pathkeys, NULL);
 	}
 
-	/* Build path lists and relid set. */
+	/* 构建路径列表和 relid 集合。 */
 	foreach(lc, rellist)
 	{
 		RelOptInfo *rel = lfirst(lc);
 		Path	   *ordered_path;
 
 		/*
-		 * Record the relids so that we can identify the correct
-		 * UPPERREL_SETOP RelOptInfo below.
+		 * 记录这些 relid，以便下方能够识别正确的 UPPERREL_SETOP RelOptInfo。
 		 */
 		relids = bms_add_members(relids, rel->relids);
 
-		/* Skip any UNION children that are proven not to yield any rows */
+		/* 跳过任何被证明不产生行的 UNION 子节点 */
 		if (is_dummy_rel(rel))
 			continue;
 
@@ -800,10 +760,8 @@ generate_union_paths(SetOperationStmt *op, PlannerInfo *root,
 			else
 			{
 				/*
-				 * If we can't find a sorted path, just give up trying to
-				 * generate a list of correctly sorted child paths.  This can
-				 * happen when type coercion was added to the targetlist due
-				 * to mismatching types from the union children.
+				 * 如果找不到已排序路径，就放弃尝试生成正确排序的子路径列表。当因 union
+				 * 子节点类型不匹配而向目标列表添加了类型转换时，可能会发生这种情况。
 				 */
 				try_sorted = false;
 			}
@@ -824,14 +782,14 @@ generate_union_paths(SetOperationStmt *op, PlannerInfo *root,
 		}
 	}
 
-	/* Build result relation. */
+	/* 构建结果关系。 */
 	result_rel = fetch_upper_rel(root, UPPERREL_SETOP, relids);
 	result_rel->reltarget = create_setop_pathtarget(root, tlist,
 													cheapest.subpaths);
 	result_rel->consider_parallel = consider_parallel;
 	result_rel->consider_startup = (root->tuple_fraction > 0);
 
-	/* If all UNION children were dummy rels, make the resulting rel dummy */
+	/* 如果所有 UNION 子节点都是哑（dummy）关系，则将结果关系设为哑关系 */
 	if (cheapest.subpaths == NIL)
 	{
 		mark_dummy_rel(result_rel);
@@ -840,29 +798,26 @@ generate_union_paths(SetOperationStmt *op, PlannerInfo *root,
 	}
 
 	/*
-	 * Append the child results together using the cheapest paths from each
-	 * union child.
+	 * 使用每个 union 子节点代价最低的路径将子结果追加在一起。
 	 */
 	apath = (Path *) create_append_path(root, result_rel, cheapest,
 										NIL, NULL, 0, false, -1);
 
 	/*
-	 * Estimate number of groups.  For now we just assume the output is unique
-	 * --- this is certainly true for the UNION case, and we want worst-case
-	 * estimates anyway.
+	 * 估算分组数。目前我们只假设输出是唯一的——这对于 UNION 情况当然成立，
+	 * 而且无论如何我们都想要最坏情况的估算。
 	 */
 	result_rel->rows = apath->rows;
 
 	/*
-	 * Now consider doing the same thing using the partial paths plus Append
-	 * plus Gather.
+	 * 现在考虑使用部分路径加上 Append 再加上 Gather 来完成同样的事情。
 	 */
 	if (partial_paths_valid)
 	{
 		Path	   *papath;
 		int			parallel_workers = 0;
 
-		/* Find the highest number of workers requested for any subpath. */
+		/* 查找任何子路径请求的最高工作进程数。 */
 		foreach(lc, partial.partial_subpaths)
 		{
 			Path	   *subpath = lfirst(lc);
@@ -873,11 +828,9 @@ generate_union_paths(SetOperationStmt *op, PlannerInfo *root,
 		Assert(parallel_workers > 0);
 
 		/*
-		 * If the use of parallel append is permitted, always request at least
-		 * log2(# of children) paths.  We assume it can be useful to have
-		 * extra workers in this case because they will be spread out across
-		 * the children.  The precise formula is just a guess; see
-		 * add_paths_to_append_rel.
+		 * 如果允许使用并行追加，始终至少请求 log2(子节点数) 条路径。我们假设这种
+		 * 情况下额外的工作进程会很有用，因为它们会分散到各个子节点上。具体公式
+		 * 只是一个猜测；参见 add_paths_to_append_rel。
 		 */
 		if (enable_parallel_append)
 		{
@@ -905,12 +858,10 @@ generate_union_paths(SetOperationStmt *op, PlannerInfo *root,
 		Path	   *first_path = linitial(cheapest.subpaths);
 
 		/*
-		 * Estimate the number of UNION output rows.  In the case when only a
-		 * single UNION child remains, we can use estimate_num_groups() on
-		 * that child.  We must be careful not to do this when that child is
-		 * the result of some other set operation as the targetlist will
-		 * contain Vars with varno==0, which estimate_num_groups() wouldn't
-		 * like.
+		 * 估算 UNION 的输出行数。当仅剩单个 UNION 子节点时，我们可以对该子节点
+		 * 使用 estimate_num_groups()。必须小心，当该子节点是其他集合操作的结果
+		 * 时不要这样做，因为目标列表会包含 varno==0 的 Var，而
+		 * estimate_num_groups() 无法接受它们。
 		 */
 		if (list_length(cheapest.subpaths) == 1 &&
 			first_path->parent->reloptkind != RELOPT_UPPER_REL)
@@ -924,12 +875,9 @@ generate_union_paths(SetOperationStmt *op, PlannerInfo *root,
 		else
 		{
 			/*
-			 * Otherwise, for the moment, take the number of distinct groups
-			 * as equal to the total input size, i.e., the worst case.  This
-			 * is too conservative, but it's not clear how to get a decent
-			 * estimate of the true size.  One should note as well the
-			 * propensity of novices to write UNION rather than UNION ALL even
-			 * when they don't expect any duplicates...
+			 * 否则，目前将非重复分组数取为等于输入总规模，即最坏情况。这过于保守，
+			 * 但目前不清楚如何获得真实规模的合理估算。另外还应注意到初学者倾向于
+			 * 编写 UNION 而非 UNION ALL，即使他们并不预期存在任何重复……
 			 */
 			dNumGroups = apath->rows;
 		}
@@ -939,8 +887,8 @@ generate_union_paths(SetOperationStmt *op, PlannerInfo *root,
 			Path	   *path;
 
 			/*
-			 * Try a hash aggregate plan on 'apath'.  This is the cheapest
-			 * available path containing each append child.
+			 * 在 "apath" 上尝试哈希聚合计划。这是包含每个追加子节点的可用最低代价
+			 * 路径。
 			 */
 			path = (Path *) create_agg_path(root,
 											result_rel,
@@ -954,10 +902,10 @@ generate_union_paths(SetOperationStmt *op, PlannerInfo *root,
 											dNumGroups);
 			add_path(result_rel, path);
 
-			/* Try hash aggregate on the Gather path, if valid */
+			/* 如果 Gather 路径有效，则在其上尝试哈希聚合 */
 			if (gpath != NULL)
 			{
-				/* Hashed aggregate plan --- no sort needed */
+				/* 哈希聚合计划——无需排序 */
 				path = (Path *) create_agg_path(root,
 												result_rel,
 												gpath,
@@ -976,7 +924,7 @@ generate_union_paths(SetOperationStmt *op, PlannerInfo *root,
 		{
 			Path	   *path = apath;
 
-			/* Try Sort -> Unique on the Append path */
+			/* 在 Append 路径上尝试 Sort -> Unique */
 			if (groupList != NIL)
 				path = (Path *) create_sort_path(root, result_rel, path,
 												 make_pathkeys_for_sortclauses(root, groupList, tlist),
@@ -990,7 +938,7 @@ generate_union_paths(SetOperationStmt *op, PlannerInfo *root,
 
 			add_path(result_rel, path);
 
-			/* Try Sort -> Unique on the Gather path, if set */
+			/* 如果已设置 Gather 路径，则在其上尝试 Sort -> Unique */
 			if (gpath != NULL)
 			{
 				path = gpath;
@@ -1009,8 +957,8 @@ generate_union_paths(SetOperationStmt *op, PlannerInfo *root,
 		}
 
 		/*
-		 * Try making a MergeAppend path if we managed to find a path with the
-		 * correct pathkeys in each union child query.
+		 * 如果我们设法在每个 union 子查询中都找到了具有正确 pathkey 的路径，则
+		 * 尝试创建 MergeAppend 路径。
 		 */
 		if (try_sorted && groupList != NIL)
 		{
@@ -1023,7 +971,7 @@ generate_union_paths(SetOperationStmt *op, PlannerInfo *root,
 													 union_pathkeys,
 													 NULL);
 
-			/* and make the MergeAppend unique */
+			/* 并对 MergeAppend 执行去重 */
 			path = (Path *) create_unique_path(root,
 											   result_rel,
 											   path,
@@ -1035,7 +983,7 @@ generate_union_paths(SetOperationStmt *op, PlannerInfo *root,
 	}
 	else
 	{
-		/* UNION ALL */
+		/* UNION ALL（保持原样） */
 		add_path(result_rel, apath);
 
 		if (gpath != NULL)
@@ -1046,7 +994,7 @@ generate_union_paths(SetOperationStmt *op, PlannerInfo *root,
 }
 
 /*
- * Generate paths for an INTERSECT, INTERSECT ALL, EXCEPT, or EXCEPT ALL node
+ * 为 INTERSECT、INTERSECT ALL、EXCEPT 或 EXCEPT ALL 节点生成路径
  */
 static RelOptInfo *
 generate_nonunion_paths(SetOperationStmt *op, PlannerInfo *root,
@@ -1077,11 +1025,11 @@ generate_nonunion_paths(SetOperationStmt *op, PlannerInfo *root,
 	SetOpCmd	cmd;
 
 	/*
-	 * Tell children to fetch all tuples.
+	 * 通知子节点获取所有元组。
 	 */
 	root->tuple_fraction = 0.0;
 
-	/* Recurse on children */
+	/* 递归处理子节点 */
 	lrel = recurse_set_operations(op->larg, root,
 								  op,
 								  op->colTypes, op->colCollations,
@@ -1097,25 +1045,24 @@ generate_nonunion_paths(SetOperationStmt *op, PlannerInfo *root,
 								  &rpath_trivial_tlist);
 
 	/*
-	 * Generate tlist for SetOp plan node.
+	 * 为 SetOp 计划节点生成 tlist。
 	 *
-	 * The tlist for a SetOp plan isn't important so far as the SetOp is
-	 * concerned, but we must make it look real anyway for the benefit of the
-	 * next plan level up.
+	 * 就 SetOp 而言，SetOp 计划的 tlist 并不重要，但为了上一层计划的利益，
+	 * 我们无论如何都必须让它看起来合理。
 	 */
 	tlist = generate_setop_tlist(op->colTypes, op->colCollations,
 								 0, false, lpath_tlist, refnames_tlist,
 								 &result_trivial_tlist);
 
-	/* We should not have needed any type coercions in the tlist */
+	/* 我们不应该需要在 tlist 中进行任何类型转换 */
 	Assert(result_trivial_tlist);
 
 	*pTargetList = tlist;
 
-	/* Identify the grouping semantics */
+	/* 确定分组语义 */
 	groupList = generate_setop_grouplist(op, tlist);
 
-	/* Check whether the operators support sorting or hashing */
+	/* 检查操作符是否支持排序或哈希 */
 	can_sort = grouping_is_sortable(groupList);
 	can_hash = grouping_is_hashable(groupList);
 	if (!can_sort && !can_hash)
@@ -1128,7 +1075,7 @@ generate_nonunion_paths(SetOperationStmt *op, PlannerInfo *root,
 
 	if (can_sort)
 	{
-		/* Determine the pathkeys for sorting by the whole target list */
+		/* 确定按整个目标列表排序的 pathkey */
 		nonunion_pathkeys = make_pathkeys_for_sortclauses(root, groupList,
 														  tlist);
 
@@ -1136,7 +1083,7 @@ generate_nonunion_paths(SetOperationStmt *op, PlannerInfo *root,
 	}
 
 	/*
-	 * Now that we've got all that info, we can build the child paths.
+	 * 既然已经拥有了所有这些信息，就可以构建子路径。
 	 */
 	if (lrel->rtekind == RTE_SUBQUERY)
 		build_setop_child_paths(root, lrel, lpath_trivial_tlist, lpath_tlist,
@@ -1149,20 +1096,18 @@ generate_nonunion_paths(SetOperationStmt *op, PlannerInfo *root,
 	else
 		dRightGroups = rrel->rows;
 
-	/* Undo effects of forcing tuple_fraction to 0 */
+	/* 撤销将 tuple_fraction 强制设为 0 的影响 */
 	root->tuple_fraction = save_fraction;
 
 	/*
-	 * For EXCEPT, we must put the left input first.  For INTERSECT, either
-	 * order should give the same results, and we prefer to put the smaller
-	 * input first in order to (a) minimize the size of the hash table in the
-	 * hashing case, and (b) improve our chances of exploiting the executor's
-	 * fast path for empty left-hand input.  "Smaller" means the one with the
-	 * fewer groups.
+	 * 对于 EXCEPT，我们必须将左输入放在前面。对于 INTERSECT，两种顺序都应
+	 * 得到相同的结果，我们倾向于将较小的输入放在前面，以便：(a) 在哈希情况
+	 * 下最小化哈希表的大小；(b) 提高利用执行器针对空左输入快速路径的机会。
+	 * "较小" 是指分组数较少的那个。
 	 */
 	if (op->op != SETOP_EXCEPT && dLeftGroups > dRightGroups)
 	{
-		/* need to swap the two inputs */
+		/* 需要交换两个输入 */
 		RelOptInfo *tmprel;
 		List	   *tmplist;
 		double		tmpd;
@@ -1181,14 +1126,14 @@ generate_nonunion_paths(SetOperationStmt *op, PlannerInfo *root,
 	lpath = lrel->cheapest_total_path;
 	rpath = rrel->cheapest_total_path;
 
-	/* Build result relation. */
+	/* 构建结果关系。 */
 	result_rel = fetch_upper_rel(root, UPPERREL_SETOP,
 								 bms_union(lrel->relids, rrel->relids));
 
 	/*
-	 * Create the PathTarget and set the width accordingly.  For EXCEPT, since
-	 * the set op result won't contain rows from the rpath, we only account
-	 * for the width of the lpath.  For INTERSECT, use both input paths.
+	 * 创建 PathTarget 并相应设置宽度。对于 EXCEPT，由于集合操作结果不会包含
+	 * 来自 rpath 的行，我们只计入 lpath 的宽度。对于 INTERSECT，则使用两个
+	 * 输入路径。
 	 */
 	if (op->op == SETOP_EXCEPT)
 		result_rel->reltarget = create_setop_pathtarget(root, tlist,
@@ -1197,13 +1142,12 @@ generate_nonunion_paths(SetOperationStmt *op, PlannerInfo *root,
 		result_rel->reltarget = create_setop_pathtarget(root, tlist,
 														list_make2(lpath, rpath));
 
-	/* Check for provably empty setop inputs and add short-circuit paths. */
+	/* 检查可证明为空的集合操作输入并添加短路路径。 */
 	if (op->op == SETOP_EXCEPT)
 	{
 		/*
-		 * For EXCEPTs, if the left side is dummy then there's no need to
-		 * inspect the right-hand side as scanning the right to find tuples to
-		 * remove won't make the left-hand input any more empty.
+		 * 对于 EXCEPT，如果左侧是哑（dummy）关系，则无需检查右侧，因为扫描右侧以
+		 * 查找要移除的元组并不会让左侧输入变得更空。
 		 */
 		if (is_dummy_rel(lrel))
 		{
@@ -1212,7 +1156,7 @@ generate_nonunion_paths(SetOperationStmt *op, PlannerInfo *root,
 			return result_rel;
 		}
 
-		/* Handle EXCEPTs with dummy right input */
+		/* 处理右输入为哑关系的 EXCEPT */
 		if (is_dummy_rel(rrel))
 		{
 			if (op->all)
@@ -1223,11 +1167,9 @@ generate_nonunion_paths(SetOperationStmt *op, PlannerInfo *root,
 				append.subpaths = list_make1(lpath);
 
 				/*
-				 * EXCEPT ALL: If the right-hand input is dummy then we can
-				 * simply scan the left-hand input.  To keep createplan.c
-				 * happy, use a single child Append to handle the translation
-				 * between the set op targetlist and the targetlist of the
-				 * left input.  The Append will be removed in setrefs.c.
+				 * EXCEPT ALL：如果右输入是哑关系，那么我们可以直接扫描左输入。为了满足
+				 * createplan.c 的要求，使用单子节点 Append 来处理集合操作目标列表与左输入
+				 * 目标列表之间的转换。该 Append 将在 setrefs.c 中被移除。
 				 */
 				apath = (Path *) create_append_path(root, result_rel,
 													append, NIL, NULL, 0,
@@ -1240,10 +1182,9 @@ generate_nonunion_paths(SetOperationStmt *op, PlannerInfo *root,
 			else
 			{
 				/*
-				 * To make EXCEPT with a dummy RHS work means having to
-				 * deduplicate the left input.  That could be done with
-				 * AggPaths, but it doesn't seem worth the effort.  Let the
-				 * normal path generation code below handle this one.
+				 * 要让右输入为哑关系的 EXCEPT 正常工作，意味着必须对左输入去重。这虽然
+				 * 可以用 AggPath 完成，但似乎不值得费事。让下面常规的路径生成代码处理
+				 * 这种情况即可。
 				 */
 			}
 		}
@@ -1251,10 +1192,9 @@ generate_nonunion_paths(SetOperationStmt *op, PlannerInfo *root,
 	else
 	{
 		/*
-		 * For INTERSECT, if either input is a dummy rel then we can mark the
-		 * result_rel as dummy since intersecting with an empty relation can
-		 * never yield any results.  This is true regardless of INTERSECT or
-		 * INTERSECT ALL.
+		 * 对于 INTERSECT，如果任一输入是哑关系，我们就可以将 result_rel 标记为
+		 * 哑关系，因为与空关系求交绝不会产生任何结果。无论是 INTERSECT 还是
+		 * INTERSECT ALL 都是如此。
 		 */
 		if (is_dummy_rel(lrel) || is_dummy_rel(rrel))
 		{
@@ -1265,12 +1205,10 @@ generate_nonunion_paths(SetOperationStmt *op, PlannerInfo *root,
 	}
 
 	/*
-	 * Estimate number of distinct groups that we'll need hashtable entries
-	 * for; this is the size of the left-hand input for EXCEPT, or the smaller
-	 * input for INTERSECT.  Also estimate the number of eventual output rows.
-	 * In non-ALL cases, we estimate each group produces one output row; in
-	 * ALL cases use the relevant relation size.  These are worst-case
-	 * estimates, of course, but we need to be conservative.
+	 * 估算需要哈希表项的非重复分组数；对于 EXCEPT 这是左输入的规模，对于
+	 * INTERSECT 则是较小输入的规模。同时估算最终输出行数。在非 ALL 情况下，
+	 * 我们估算每个分组产生一行输出；在 ALL 情况下使用相关关系的规模。这当然
+	 * 是最坏情况的估算，但我们需要保持保守。
 	 */
 	if (op->op == SETOP_EXCEPT)
 	{
@@ -1284,7 +1222,7 @@ generate_nonunion_paths(SetOperationStmt *op, PlannerInfo *root,
 	}
 	result_rel->rows = dNumOutputRows;
 
-	/* Select the SetOpCmd type */
+	/* 选择 SetOpCmd 类型 */
 	switch (op->op)
 	{
 		case SETOP_INTERSECT:
@@ -1295,12 +1233,12 @@ generate_nonunion_paths(SetOperationStmt *op, PlannerInfo *root,
 			break;
 		default:
 			elog(ERROR, "unrecognized set op: %d", (int) op->op);
-			cmd = SETOPCMD_INTERSECT;	/* keep compiler quiet */
+			cmd = SETOPCMD_INTERSECT;	/* 避免编译器告警 */
 			break;
 	}
 
 	/*
-	 * If we can hash, that just requires a SetOp atop the cheapest inputs.
+	 * 如果支持哈希，只需在代价最低的输入之上添加一个 SetOp。
 	 */
 	if (can_hash)
 	{
@@ -1317,8 +1255,7 @@ generate_nonunion_paths(SetOperationStmt *op, PlannerInfo *root,
 	}
 
 	/*
-	 * If we can sort, generate the cheapest sorted input paths, and add a
-	 * SetOp atop those.
+	 * 如果支持排序，则生成代价最低的已排序输入路径，并在其上添加一个 SetOp。
 	 */
 	if (can_sort)
 	{
@@ -1326,12 +1263,12 @@ generate_nonunion_paths(SetOperationStmt *op, PlannerInfo *root,
 		Path	   *slpath,
 				   *srpath;
 
-		/* First the left input ... */
+		/* 先处理左输入…… */
 		pathkeys = make_pathkeys_for_sortclauses(root,
 												 groupList,
 												 lpath_tlist);
 		if (pathkeys_contained_in(pathkeys, lpath->pathkeys))
-			slpath = lpath;		/* cheapest path is already sorted */
+			slpath = lpath;		/* 代价最低的路径已经有序 */
 		else
 		{
 			slpath = get_cheapest_path_for_pathkeys(lrel->pathlist,
@@ -1339,7 +1276,7 @@ generate_nonunion_paths(SetOperationStmt *op, PlannerInfo *root,
 													NULL,
 													TOTAL_COST,
 													false);
-			/* Subquery failed to produce any presorted paths? */
+			/* 子查询未能生成任何预排序路径？ */
 			if (slpath == NULL)
 				slpath = (Path *) create_sort_path(root,
 												   lpath->parent,
@@ -1348,12 +1285,12 @@ generate_nonunion_paths(SetOperationStmt *op, PlannerInfo *root,
 												   -1.0);
 		}
 
-		/* and now the same for the right. */
+		/* 现在对右输入做同样处理。 */
 		pathkeys = make_pathkeys_for_sortclauses(root,
 												 groupList,
 												 rpath_tlist);
 		if (pathkeys_contained_in(pathkeys, rpath->pathkeys))
-			srpath = rpath;		/* cheapest path is already sorted */
+			srpath = rpath;		/* 代价最低的路径已经有序 */
 		else
 		{
 			srpath = get_cheapest_path_for_pathkeys(rrel->pathlist,
@@ -1361,7 +1298,7 @@ generate_nonunion_paths(SetOperationStmt *op, PlannerInfo *root,
 													NULL,
 													TOTAL_COST,
 													false);
-			/* Subquery failed to produce any presorted paths? */
+			/* 子查询未能生成任何预排序路径？ */
 			if (srpath == NULL)
 				srpath = (Path *) create_sort_path(root,
 												   rpath->parent,
@@ -1386,16 +1323,14 @@ generate_nonunion_paths(SetOperationStmt *op, PlannerInfo *root,
 }
 
 /*
- * Pull up children of a UNION node that are identically-propertied UNIONs,
- * and perform planning of the queries underneath the N-way UNION.
+ * 上拉属性完全相同的 UNION 子节点，并对 N 路 UNION 下方的查询执行规划。
  *
- * The result is a list of RelOptInfos containing Paths for sub-nodes, with
- * one entry for each descendant that is a leaf query or non-identical setop.
- * We also return parallel lists of the childrens' targetlists and
- * is-trivial-tlist flags.
+ * 结果是一个包含子节点 Path 的 RelOptInfo 列表，每个作为叶子查询或非相同
+ * setop 的后代节点各占一项。同时返回子节点目标列表和 is-trivial-tlist
+ * 标志的并行列表。
  *
- * NOTE: we can also pull a UNION ALL up into a UNION, since the distinct
- * output rows will be lost anyway.
+ * 注意：我们也可以将 UNION ALL 上拉到 UNION 中，因为无论如何非重复输出
+ * 行之外的重复项都会丢失。
  */
 static List *
 plan_union_children(PlannerInfo *root,
@@ -1427,7 +1362,7 @@ plan_union_children(PlannerInfo *root,
 				equal(op->colTypes, top_union->colTypes) &&
 				equal(op->colCollations, top_union->colCollations))
 			{
-				/* Same UNION, so fold children into parent */
+				/* 相同的 UNION，因此将子节点折叠进父节点 */
 				pending_rels = lcons(op->rarg, pending_rels);
 				pending_rels = lcons(op->larg, pending_rels);
 				continue;
@@ -1435,12 +1370,11 @@ plan_union_children(PlannerInfo *root,
 		}
 
 		/*
-		 * Not same, so plan this child separately.
+		 * 不相同，因此单独规划该子节点。
 		 *
-		 * If top_union isn't a UNION ALL, then we are interested in sorted
-		 * output from the child, so pass top_union as parentOp.  Note that
-		 * this isn't necessarily the child node's immediate SetOperationStmt
-		 * parent, but that's fine: it's the effective parent.
+		 * 如果 top_union 不是 UNION ALL，那么我们希望从该子节点获取有序输出，因此
+		 * 将 top_union 作为 parentOp 传入。注意这不一定是该子节点的直接
+		 * SetOperationStmt 父节点，但这没关系：它是有效父节点。
 		 */
 		result = lappend(result, recurse_set_operations(setOp, root,
 														top_union->all ? NULL : top_union,
@@ -1457,33 +1391,32 @@ plan_union_children(PlannerInfo *root,
 }
 
 /*
- * postprocess_setop_rel - perform steps required after adding paths
+ * postprocess_setop_rel - 执行添加路径后所需的步骤
  */
 static void
 postprocess_setop_rel(PlannerInfo *root, RelOptInfo *rel)
 {
 	/*
-	 * We don't currently worry about allowing FDWs to contribute paths to
-	 * this relation, but give extensions a chance.
+	 * 目前我们不考虑允许 FDW 向该关系提供路径，但给扩展一个机会。
 	 */
 	if (create_upper_paths_hook)
 		(*create_upper_paths_hook) (root, UPPERREL_SETOP,
 									NULL, rel, NULL);
 
-	/* Select cheapest path */
+	/* 选择代价最低的路径 */
 	set_cheapest(rel);
 }
 
 /*
- * Generate targetlist for a set-operation plan node
+ * 为集合操作计划节点生成目标列表
  *
- * colTypes: OID list of set-op's result column datatypes
- * colCollations: OID list of set-op's result column collations
- * varno: varno to use in generated Vars
- * hack_constants: true to copy up constants (see comments in code)
- * input_tlist: targetlist of this node's input node
- * refnames_tlist: targetlist to take column names from
- * trivial_tlist: output parameter, set to true if targetlist is trivial
+ * colTypes：集合操作结果列数据类型的 OID 列表
+ * colCollations：集合操作结果列排序规则的 OID 列表
+ * varno：生成的 Var 中使用的 varno
+ * hack_constants：为 true 时原样拷贝常量（见代码注释）
+ * input_tlist：该节点输入节点的目标列表
+ * refnames_tlist：用于获取列名的目标列表
+ * trivial_tlist：输出参数，如果目标列表是平凡的则设为 true
  */
 static List *
 generate_setop_tlist(List *colTypes, List *colCollations,
@@ -1502,7 +1435,7 @@ generate_setop_tlist(List *colTypes, List *colCollations,
 	TargetEntry *tle;
 	Node	   *expr;
 
-	*trivial_tlist = true;		/* until proven differently */
+	*trivial_tlist = true;		/* 在证明并非如此之前默认为 true */
 
 	forfour(ctlc, colTypes, cclc, colCollations,
 			itlc, input_tlist, rtlc, refnames_tlist)
@@ -1518,20 +1451,15 @@ generate_setop_tlist(List *colTypes, List *colCollations,
 		Assert(!reftle->resjunk);
 
 		/*
-		 * Generate columns referencing input columns and having appropriate
-		 * data types and column names.  Insert datatype coercions where
-		 * necessary.
+		 * 生成引用输入列并具有适当数据类型和列名的列。必要时插入数据类型转换。
 		 *
-		 * HACK: constants in the input's targetlist are copied up as-is
-		 * rather than being referenced as subquery outputs.  This is mainly
-		 * to ensure that when we try to coerce them to the output column's
-		 * datatype, the right things happen for UNKNOWN constants.  But do
-		 * this only at the first level of subquery-scan plans; we don't want
-		 * phony constants appearing in the output tlists of upper-level
-		 * nodes!
+		 * 权宜之计：输入目标列表中的常量会被原样上拷，而不是作为子查询输出引用。
+		 * 这主要是为了确保当我们尝试将其转换为输出列的数据类型时，UNKNOWN 常量能
+		 * 得到正确处理。但这只在子查询扫描计划的第一层进行；我们不希望上层节点的
+		 * 输出 tlist 中出现虚假常量！
 		 *
-		 * Note that copying a constant doesn't in itself require us to mark
-		 * the tlist nontrivial; see trivial_subqueryscan() in setrefs.c.
+		 * 注意拷贝常量本身并不要求我们将 tlist 标记为非平凡；参见 setrefs.c 中的
+		 * trivial_subqueryscan()。
 		 */
 		if (hack_constants && inputtle->expr && IsA(inputtle->expr, Const))
 			expr = (Node *) inputtle->expr;
@@ -1546,37 +1474,33 @@ generate_setop_tlist(List *colTypes, List *colCollations,
 		if (exprType(expr) != colType)
 		{
 			/*
-			 * Note: it's not really cool to be applying coerce_to_common_type
-			 * here; one notable point is that assign_expr_collations never
-			 * gets run on any generated nodes.  For the moment that's not a
-			 * problem because we force the correct exposed collation below.
-			 * It would likely be best to make the parser generate the correct
-			 * output tlist for every set-op to begin with, though.
+			 * 注意：在这里应用 coerce_to_common_type 并不太妥当；一个显著问题是
+			 * assign_expr_collations 从未在任何生成的节点上运行。目前这不成问题，因为
+			 * 我们在下面强制设置了正确的对外排序规则。不过最好还是让解析器一开始就
+			 * 为每个集合操作生成正确的输出 tlist。
 			 */
-			expr = coerce_to_common_type(NULL,	/* no UNKNOWNs here */
+			expr = coerce_to_common_type(NULL,	/* 这里没有 UNKNOWN */
 										 expr,
 										 colType,
 										 "UNION/INTERSECT/EXCEPT");
-			*trivial_tlist = false; /* the coercion makes it not trivial */
+			*trivial_tlist = false; /* 类型转换使其变为非平凡 */
 		}
 
 		/*
-		 * Ensure the tlist entry's exposed collation matches the set-op. This
-		 * is necessary because plan_set_operations() reports the result
-		 * ordering as a list of SortGroupClauses, which don't carry collation
-		 * themselves but just refer to tlist entries.  If we don't show the
-		 * right collation then planner.c might do the wrong thing in
-		 * higher-level queries.
+		 * 确保 tlist 项的对外排序规则与集合操作匹配。这是必要的，因为
+		 * plan_set_operations() 将结果排序报告为 SortGroupClause 列表，这些子句
+		 * 本身不携带排序规则，只是引用 tlist 项。如果未展示正确的排序规则，
+		 * planner.c 在更高层查询中可能会做出错误处理。
 		 *
-		 * Note we use RelabelType, not CollateExpr, since this expression
-		 * will reach the executor without any further processing.
+		 * 注意我们使用 RelabelType 而非 CollateExpr，因为该表达式不再经过任何
+		 * 进一步处理就会直接到达执行器。
 		 */
 		if (exprCollation(expr) != colColl)
 		{
 			expr = applyRelabelType(expr,
 									exprType(expr), exprTypmod(expr), colColl,
 									COERCE_IMPLICIT_CAST, -1, false);
-			*trivial_tlist = false; /* the relabel makes it not trivial */
+			*trivial_tlist = false; /* 重标记使其变为非平凡 */
 		}
 
 		tle = makeTargetEntry((Expr *) expr,
@@ -1585,9 +1509,8 @@ generate_setop_tlist(List *colTypes, List *colCollations,
 							  false);
 
 		/*
-		 * By convention, all output columns in a setop tree have
-		 * ressortgroupref equal to their resno.  In some cases the ref isn't
-		 * needed, but this is a cleaner way than modifying the tlist later.
+		 * 按照约定，集合操作树中的所有输出列其 ressortgroupref 都等于其 resno。
+		 * 某些情况下并不需要该引用，但这比稍后再修改 tlist 更整洁。
 		 */
 		tle->ressortgroupref = tle->resno;
 
@@ -1598,20 +1521,19 @@ generate_setop_tlist(List *colTypes, List *colCollations,
 }
 
 /*
- * Generate targetlist for a set-operation Append node
+ * 为集合操作 Append 节点生成目标列表
  *
- * colTypes: OID list of set-op's result column datatypes
- * colCollations: OID list of set-op's result column collations
- * input_tlists: list of tlists for sub-plans of the Append
- * refnames_tlist: targetlist to take column names from
+ * colTypes：集合操作结果列数据类型的 OID 列表
+ * colCollations：集合操作结果列排序规则的 OID 列表
+ * input_tlists：Append 的子计划 tlist 列表
+ * refnames_tlist：用于获取列名的目标列表
  *
- * The entries in the Append's targetlist should always be simple Vars;
- * we just have to make sure they have the right datatypes/typmods/collations.
- * The Vars are always generated with varno 0.
+ * Append 目标列表中的项应始终为简单 Var；我们只需确保它们具有正确的数据
+ * 类型/typmod/排序规则。这些 Var 始终以 varno 0 生成。
  *
- * XXX a problem with the varno-zero approach is that set_pathtarget_cost_width
- * cannot figure out a realistic width for the tlist we make here.  But we
- * ought to refactor this code to produce a PathTarget directly, anyway.
+ * XXX varno 为零的方法存在一个问题：set_pathtarget_cost_width 无法为我们
+ * 在此处创建的 tlist 计算出合理的宽度。但无论如何，我们都应该重构此代码
+ * 以直接生成 PathTarget。
  */
 static List *
 generate_append_tlist(List *colTypes, List *colCollations,
@@ -1630,10 +1552,9 @@ generate_append_tlist(List *colTypes, List *colCollations,
 	int32	   *colTypmods;
 
 	/*
-	 * First extract typmods to use.
+	 * 先提取要使用的 typmod。
 	 *
-	 * If the inputs all agree on type and typmod of a particular column, use
-	 * that typmod; else use -1.
+	 * 如果所有输入在某列的类型和 typmod 上都一致，则使用该 typmod；否则使用 -1。
 	 */
 	colTypmods = palloc_array(int32, list_length(colTypes));
 
@@ -1652,7 +1573,7 @@ generate_append_tlist(List *colTypes, List *colCollations,
 			Assert(curColType != NULL);
 			if (exprType((Node *) subtle->expr) == lfirst_oid(curColType))
 			{
-				/* If first subplan, copy the typmod; else compare */
+				/* 如果是第一个子计划则拷贝 typmod；否则比较 */
 				int32		subtypmod = exprTypmod((Node *) subtle->expr);
 
 				if (tlistl == list_head(input_tlists))
@@ -1662,7 +1583,7 @@ generate_append_tlist(List *colTypes, List *colCollations,
 			}
 			else
 			{
-				/* types disagree, so force typmod to -1 */
+				/* 类型不一致，因此将 typmod 强制设为 -1 */
 				colTypmods[colindex] = -1;
 			}
 			curColType = lnext(colTypes, curColType);
@@ -1672,7 +1593,7 @@ generate_append_tlist(List *colTypes, List *colCollations,
 	}
 
 	/*
-	 * Now we can build the tlist for the Append.
+	 * 现在我们可以为 Append 构建 tlist。
 	 */
 	colindex = 0;
 	forthree(curColType, colTypes, curColCollation, colCollations,
@@ -1697,9 +1618,8 @@ generate_append_tlist(List *colTypes, List *colCollations,
 							  false);
 
 		/*
-		 * By convention, all output columns in a setop tree have
-		 * ressortgroupref equal to their resno.  In some cases the ref isn't
-		 * needed, but this is a cleaner way than modifying the tlist later.
+		 * 按照约定，集合操作树中的所有输出列其 ressortgroupref 都等于其 resno。
+		 * 某些情况下并不需要该引用，但这比稍后再修改 tlist 更整洁。
 		 */
 		tle->ressortgroupref = tle->resno;
 
@@ -1713,14 +1633,12 @@ generate_append_tlist(List *colTypes, List *colCollations,
 
 /*
  * generate_setop_grouplist
- *		Build a SortGroupClause list defining the sort/grouping properties
- *		of the setop's output columns.
+ * 		构建定义集合操作输出列排序/分组属性的 SortGroupClause 列表。
  *
- * Parse analysis already determined the properties and built a suitable
- * list, except that the entries do not have sortgrouprefs set because
- * the parser output representation doesn't include a tlist for each
- * setop.  So what we need to do here is copy that list and install
- * proper sortgrouprefs into it (copying those from the targetlist).
+ * 语法分析已经确定了这些属性并构建了合适的列表，只是各项尚未设置
+ * sortgroupref，因为解析器的输出表示不包含每个集合操作的 tlist。因此这里
+ * 我们需要做的是拷贝该列表并向其中填入合适的 sortgroupref（从目标列表
+ * 拷贝）。
  */
 static List *
 generate_setop_grouplist(SetOperationStmt *op, List *targetlist)
@@ -1737,10 +1655,10 @@ generate_setop_grouplist(SetOperationStmt *op, List *targetlist)
 
 		Assert(!tle->resjunk);
 
-		/* non-resjunk columns should have sortgroupref = resno */
+		/* 非 resjunk 列的 sortgroupref 应等于 resno */
 		Assert(tle->ressortgroupref == tle->resno);
 
-		/* non-resjunk columns should have grouping clauses */
+		/* 非 resjunk 列应具有分组子句 */
 		Assert(lg != NULL);
 		sgc = (SortGroupClause *) lfirst(lg);
 		lg = lnext(grouplist, lg);
@@ -1754,13 +1672,11 @@ generate_setop_grouplist(SetOperationStmt *op, List *targetlist)
 
 /*
  * create_setop_pathtarget
- *		Do the normal create_pathtarget() work, plus set the resulting
- *		PathTarget's width to the average width of the Paths in	child_pathlist
- *		weighted using the estimated row count of each path.
+ * 		执行常规的 create_pathtarget() 工作，并将结果 PathTarget 的宽度设置
+ * 		为 child_pathlist 中各路径宽度的平均值（按各路径的估算行数加权）。
  *
- * Note: This is required because set op target lists use varno==0, which
- * results in a type default width estimate rather than one that's based on
- * statistics of the columns from the set op children.
+ * 注意：这是必需的，因为集合操作目标列表使用 varno==0，这会导致按类型
+ * 默认宽度估算，而不是基于来自集合操作子节点的列统计信息。
  */
 static PathTarget *
 create_setop_pathtarget(PlannerInfo *root, List *tlist, List *child_pathlist)
@@ -1772,7 +1688,7 @@ create_setop_pathtarget(PlannerInfo *root, List *tlist, List *child_pathlist)
 
 	reltarget = create_pathtarget(root, tlist);
 
-	/* Calculate the total rows and total size. */
+	/* 计算总行数和总大小。 */
 	foreach(lc, child_pathlist)
 	{
 		Path	   *path = (Path *) lfirst(lc);

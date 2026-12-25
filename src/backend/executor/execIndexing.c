@@ -1,98 +1,70 @@
 /*-------------------------------------------------------------------------
  *
  * execIndexing.c
- *	  routines for inserting index tuples and enforcing unique and
- *	  exclusion constraints.
+ * 	  用于插入索引元组以及强制实施唯一约束和排他约束的例程。
  *
- * ExecInsertIndexTuples() is the main entry point.  It's called after
- * inserting a tuple to the heap, and it inserts corresponding index tuples
- * into all indexes.  At the same time, it enforces any unique and
- * exclusion constraints:
+ * ExecInsertIndexTuples() 是主入口点。它在将元组插入堆后被调用，
+ * 并将对应的索引元组插入到所有索引中。与此同时，它会强制实施
+ * 所有的唯一约束和排他约束：
  *
- * Unique Indexes
- * --------------
+ * 唯一索引
+ * --------
  *
- * Enforcing a unique constraint is straightforward.  When the index AM
- * inserts the tuple to the index, it also checks that there are no
- * conflicting tuples in the index already.  It does so atomically, so that
- * even if two backends try to insert the same key concurrently, only one
- * of them will succeed.  All the logic to ensure atomicity, and to wait
- * for in-progress transactions to finish, is handled by the index AM.
+ * 强制实施唯一约束非常直接。当索引 AM 将元组插入索引时，
+ * 它还会同时检查索引中是否已存在冲突元组。该检查是原子执行的，
+ * 因此即使两个后端同时尝试插入相同的键，也只有一个能够成功。
+ * 确保原子性以及等待进行中事务结束的所有逻辑，都由索引 AM 处理。
  *
- * If a unique constraint is deferred, we request the index AM to not
- * throw an error if a conflict is found.  Instead, we make note that there
- * was a conflict and return the list of indexes with conflicts to the
- * caller.  The caller must re-check them later, by calling index_insert()
- * with the UNIQUE_CHECK_EXISTING option.
+ * 如果唯一约束是可延迟的（deferred），我们会请求索引 AM 在发现冲突时
+ * 不要抛出错误。相反，我们会记录发生了冲突，并将存在冲突的索引列表
+ * 返回给调用者。调用者必须稍后通过带 UNIQUE_CHECK_EXISTING 选项
+ * 调用 index_insert() 来重新检查这些索引。
  *
- * Exclusion Constraints
- * ---------------------
+ * 排他约束
+ * --------
  *
- * Exclusion constraints are different from unique indexes in that when the
- * tuple is inserted to the index, the index AM does not check for
- * duplicate keys at the same time.  After the insertion, we perform a
- * separate scan on the index to check for conflicting tuples, and if one
- * is found, we throw an error and the transaction is aborted.  If the
- * conflicting tuple's inserter or deleter is in-progress, we wait for it
- * to finish first.
+ * 排他约束与唯一索引的不同之处在于：将元组插入索引时，索引 AM 不会
+ * 同时检查重复键。在插入之后，我们会单独执行一次索引扫描以检查
+ * 冲突元组；如果发现冲突，就抛出错误并中止事务。如果冲突元组的
+ * 插入者或删除者仍在进行中，我们会先等待其结束。
  *
- * There is a chance of deadlock, if two backends insert a tuple at the
- * same time, and then perform the scan to check for conflicts.  They will
- * find each other's tuple, and both try to wait for each other.  The
- * deadlock detector will detect that, and abort one of the transactions.
- * That's fairly harmless, as one of them was bound to abort with a
- * "duplicate key error" anyway, although you get a different error
- * message.
+ * 如果两个后端同时插入元组，然后各自执行扫描以检查冲突，则有可能
+ * 发生死锁。它们会发现彼此的元组，并都试图等待对方。死锁检测器会
+ * 检测到这种情况并中止其中一个事务。这相当无害，因为无论如何其中
+ * 一个事务注定会因 "重复键错误" 而中止，只是报错信息不同。
  *
- * If an exclusion constraint is deferred, we still perform the conflict
- * checking scan immediately after inserting the index tuple.  But instead
- * of throwing an error if a conflict is found, we return that information
- * to the caller.  The caller must re-check them later by calling
- * check_exclusion_constraint().
+ * 如果排他约束是可延迟的，我们仍会在插入索引元组后立即执行冲突检查
+ * 扫描。但如果在扫描中发现冲突，我们不会抛出错误，而是将该信息返回
+ * 给调用者。调用者必须稍后调用 check_exclusion_constraint() 进行重新检查。
  *
- * Speculative insertion
- * ---------------------
+ * 投机插入
+ * --------
  *
- * Speculative insertion is a two-phase mechanism used to implement
- * INSERT ... ON CONFLICT.  The tuple is first inserted into the heap
- * and the indexes are updated as usual, but if a constraint is violated,
- * we can still back out of the insertion without aborting the whole
- * transaction.  In an INSERT ... ON CONFLICT statement, if a conflict is
- * detected, the inserted tuple is backed out and the ON CONFLICT action is
- * executed instead.
+ * 投机插入（speculative insertion）是一种用于实现 INSERT ... ON CONFLICT
+ * 的两阶段机制。元组首先被插入堆中，并照常更新索引；但如果违反了约束，
+ * 我们仍可以撤回这次插入，而无需中止整个事务。在 INSERT ... ON CONFLICT
+ * 语句中，如果检测到冲突，已插入的元组会被撤回，转而执行 ON CONFLICT 动作。
  *
- * Insertion to a unique index works as usual: the index AM checks for
- * duplicate keys atomically with the insertion.  But instead of throwing
- * an error on a conflict, the speculatively inserted heap tuple is backed
- * out.
+ * 向唯一索引插入的过程照常进行：索引 AM 会在插入时原子地检查重复键。
+ * 但发生冲突时不会抛出错误，而是撤回投机插入的堆元组。
  *
- * Exclusion constraints are slightly more complicated.  As mentioned
- * earlier, there is a risk of deadlock when two backends insert the same
- * key concurrently.  That was not a problem for regular insertions, when
- * one of the transactions has to be aborted anyway, but with a speculative
- * insertion we cannot let a deadlock happen, because we only want to back
- * out the speculatively inserted tuple on conflict, not abort the whole
- * transaction.
+ * 排他约束稍微复杂一些。如前所述，当两个后端并发插入相同的键时存在
+ * 死锁风险。对于常规插入来说这不是问题，因为无论如何总有一个事务
+ * 必须中止；但对于投机插入，我们不能允许死锁发生，因为在发生冲突时
+ * 我们只想撤回投机插入的元组，而不是中止整个事务。
  *
- * When a backend detects that the speculative insertion conflicts with
- * another in-progress tuple, it has two options:
+ * 当一个后端检测到投机插入与另一个进行中的元组冲突时，它有两个选择：
  *
- * 1. back out the speculatively inserted tuple, then wait for the other
- *	  transaction, and retry. Or,
- * 2. wait for the other transaction, with the speculatively inserted tuple
- *	  still in place.
+ * 1. 先撤回投机插入的元组，然后等待另一个事务，再重试。或者，
+ * 2. 保留投机插入的元组，同时等待另一个事务。
  *
- * If two backends insert at the same time, and both try to wait for each
- * other, they will deadlock.  So option 2 is not acceptable.  Option 1
- * avoids the deadlock, but it is prone to a livelock instead.  Both
- * transactions will wake up immediately as the other transaction backs
- * out.  Then they both retry, and conflict with each other again, lather,
- * rinse, repeat.
+ * 如果两个后端同时插入并都试图等待对方，就会发生死锁，因此选择 2
+ * 不可接受。选择 1 避免了死锁，但容易发生 livelock（活锁）：两个事务
+ * 都会在对方撤回后立即唤醒，然后双双重试、再次彼此冲突，如此反复循环。
  *
- * To avoid the livelock, one of the backends must back out first, and then
- * wait, while the other one waits without backing out.  It doesn't matter
- * which one backs out, so we employ an arbitrary rule that the transaction
- * with the higher XID backs out.
+ * 为避免活锁，其中一个后端必须先撤回再等待，而另一个后端则在不撤回的
+ * 情况下等待。由哪一个撤回并不重要，因此我们采用一条任意规则：让 XID
+ * 较大的事务先撤回。
  *
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
@@ -120,7 +92,7 @@
 #include "utils/rangetypes.h"
 #include "utils/snapmgr.h"
 
-/* waitMode argument to check_exclusion_or_unique_constraint() */
+/* check_exclusion_or_unique_constraint() 的 waitMode 参数 */
 typedef enum
 {
 	CEOUC_WAIT,
@@ -149,13 +121,13 @@ static void ExecWithoutOverlapsNotEmpty(Relation rel, NameData attname, Datum at
 										char typtype, Oid atttypid);
 
 /* ----------------------------------------------------------------
- *		ExecOpenIndices
+ * 		ExecOpenIndices
  *
- *		Find the indices associated with a result relation, open them,
- *		and save information about them in the result ResultRelInfo.
+ * 		查找与结果关系关联的索引并打开它们，
+ * 		将相关信息保存到结果 ResultRelInfo 中。
  *
- *		At entry, caller has already opened and locked
- *		resultRelInfo->ri_RelationDesc.
+ * 		进入时，调用者必须已经打开并锁定了
+ * 		resultRelInfo->ri_RelationDesc。
  * ----------------------------------------------------------------
  */
 void
@@ -171,23 +143,23 @@ ExecOpenIndices(ResultRelInfo *resultRelInfo, bool speculative)
 
 	resultRelInfo->ri_NumIndices = 0;
 
-	/* fast path if no indexes */
+	/* 无索引时的快速路径 */
 	if (!RelationGetForm(resultRelation)->relhasindex)
 		return;
 
 	/*
-	 * Get cached list of index OIDs
+	 * 获取缓存的索引 OID 列表
 	 */
 	indexoidlist = RelationGetIndexList(resultRelation);
 	len = list_length(indexoidlist);
 	if (len == 0)
 		return;
 
-	/* This Assert will fail if ExecOpenIndices is called twice */
+	/* 如果 ExecOpenIndices 被调用两次，此 Assert 将失败 */
 	Assert(resultRelInfo->ri_IndexRelationDescs == NULL);
 
 	/*
-	 * allocate space for result arrays
+	 * 为结果数组分配空间
 	 */
 	relationDescs = palloc_array(Relation, len);
 	indexInfoArray = palloc_array(IndexInfo *, len);
@@ -197,11 +169,11 @@ ExecOpenIndices(ResultRelInfo *resultRelInfo, bool speculative)
 	resultRelInfo->ri_IndexRelationInfo = indexInfoArray;
 
 	/*
-	 * For each index, open the index relation and save pg_index info. We
-	 * acquire RowExclusiveLock, signifying we will update the index.
+	 * 对每个索引，打开索引关系并保存 pg_index 信息。我们获取
+	 * RowExclusiveLock，表示我们将更新该索引。
 	 *
-	 * Note: we do this even if the index is not indisready; it's not worth
-	 * the trouble to optimize for the case where it isn't.
+	 * 注意：即使索引不是 indisready，我们也会这样做；为这种情况做优化
+	 * 不值得付出额外复杂度。
 	 */
 	i = 0;
 	foreach(l, indexoidlist)
@@ -212,12 +184,11 @@ ExecOpenIndices(ResultRelInfo *resultRelInfo, bool speculative)
 
 		indexDesc = index_open(indexOid, RowExclusiveLock);
 
-		/* extract index key information from the index's pg_index info */
+		/* 从索引的 pg_index 信息中提取索引键信息 */
 		ii = BuildIndexInfo(indexDesc);
 
 		/*
-		 * If the indexes are to be used for speculative insertion, add extra
-		 * information required by unique index entries.
+		 * 如果这些索引要用于投机插入，则添加唯一索引项所需的额外信息。
 		 */
 		if (speculative && ii->ii_Unique && !indexDesc->rd_index->indisexclusion)
 			BuildSpeculativeIndexInfo(indexDesc, ii);
@@ -231,9 +202,9 @@ ExecOpenIndices(ResultRelInfo *resultRelInfo, bool speculative)
 }
 
 /* ----------------------------------------------------------------
- *		ExecCloseIndices
+ * 		ExecCloseIndices
  *
- *		Close the index relations stored in resultRelInfo
+ * 		关闭存储在 resultRelInfo 中的索引关系
  * ----------------------------------------------------------------
  */
 void
@@ -250,61 +221,52 @@ ExecCloseIndices(ResultRelInfo *resultRelInfo)
 
 	for (i = 0; i < numIndices; i++)
 	{
-		/* This Assert will fail if ExecCloseIndices is called twice */
+		/* 如果 ExecCloseIndices 被调用两次，此 Assert 将失败 */
 		Assert(indexDescs[i] != NULL);
 
-		/* Give the index a chance to do some post-insert cleanup */
+		/* 给索引一个执行插入后清理的机会 */
 		index_insert_cleanup(indexDescs[i], indexInfos[i]);
 
-		/* Drop lock acquired by ExecOpenIndices */
+		/* 释放 ExecOpenIndices 获取的锁 */
 		index_close(indexDescs[i], RowExclusiveLock);
 
-		/* Mark the index as closed */
+		/* 将索引标记为已关闭 */
 		indexDescs[i] = NULL;
 	}
 
 	/*
-	 * We don't attempt to free the IndexInfo data structures or the arrays,
-	 * instead assuming that such stuff will be cleaned up automatically in
-	 * FreeExecutorState.
+	 * 我们不尝试释放 IndexInfo 数据结构或数组，而是假定这些内容
+	 * 会在 FreeExecutorState 中自动清理。
 	 */
 }
 
 /* ----------------------------------------------------------------
- *		ExecInsertIndexTuples
+ * 		ExecInsertIndexTuples
  *
- *		This routine takes care of inserting index tuples
- *		into all the relations indexing the result relation
- *		when a heap tuple is inserted into the result relation.
+ * 		当向结果关系插入堆元组时，此例程负责将索引元组
+ * 		插入到所有索引该结果关系的关系中。
  *
- *		When EIIT_IS_UPDATE is set and EIIT_ONLY_SUMMARIZING isn't,
- *		executor is performing an UPDATE that could not use an
- *		optimization like heapam's HOT (in more general terms a
- *		call to table_tuple_update() took place and set
- *		'update_indexes' to TU_All).  Receiving this hint makes
- *		us consider if we should pass down the 'indexUnchanged'
- *		hint in turn.  That's something that we figure out for
- *		each index_insert() call iff EIIT_IS_UPDATE is set.
- *		(When that flag is not set we already know not to pass the
- *		hint to any index.)
+ * 		当设置了 EIIT_IS_UPDATE 且未设置 EIIT_ONLY_SUMMARIZING 时，
+ * 		执行器正在执行一个无法使用类似 heapam 的 HOT 优化的 UPDATE
+ * 		（更一般地说，调用了 table_tuple_update() 并将 'update_indexes'
+ * 		设置为 TU_All）。收到此提示后，我们会考虑是否应相应地向下传递
+ * 		'indexUnchanged' 提示。当且仅当设置了 EIIT_IS_UPDATE 时，
+ * 		我们才会针对每次 index_insert() 调用判断这一点。
+ * 		（未设置该标志时，我们已经知道不应向任何索引传递此提示。）
  *
- *		If EIIT_ONLY_SUMMARIZING is set, an equivalent optimization to
- *		HOT has been applied and any updated columns are indexed
- *		only by summarizing indexes (or in more general terms a
- *		call to table_tuple_update() took place and set
- *		'update_indexes' to TU_Summarizing). We can (and must)
- *		therefore only update the indexes that have
- *		'amsummarizing' = true.
+ * 		如果设置了 EIIT_ONLY_SUMMARIZING，则已应用了等价于 HOT 的优化，
+ * 		且所有被更新的列仅由汇总索引（summarizing index）建立索引
+ * 		（更一般地说，调用了 table_tuple_update() 并将 'update_indexes'
+ * 		设置为 TU_Summarizing）。因此，我们只能（而且必须）仅更新
+ * 		'amsummarizing' = true 的索引。
  *
- *		Unique and exclusion constraints are enforced at the same
- *		time.  This returns a list of index OIDs for any unique or
- *		exclusion constraints that are deferred and that had
- *		potential (unconfirmed) conflicts.  (if EIIT_NO_DUPE_ERROR,
- *		the same is done for non-deferred constraints, but report
- *		if conflict was speculative or deferred conflict to caller)
+ * 		同时会强制实施唯一约束和排他约束。该函数返回一个索引 OID 列表，
+ * 		包含所有可延迟且存在潜在（未确认）冲突的唯一约束或排他约束。
+ * 		（如果设置了 EIIT_NO_DUPE_ERROR，则对不可延迟约束也做同样处理，
+ * 		但会向调用者报告冲突是投机冲突还是延迟冲突。）
  *
- *		If 'arbiterIndexes' is nonempty, EIIT_NO_DUPE_ERROR applies only to
- *		those indexes.  NIL means EIIT_NO_DUPE_ERROR applies to all indexes.
+ * 		如果 'arbiterIndexes' 非空，EIIT_NO_DUPE_ERROR 仅适用于这些索引。
+ * 		NIL 表示 EIIT_NO_DUPE_ERROR 适用于所有索引。
  * ----------------------------------------------------------------
  */
 List *
@@ -329,27 +291,27 @@ ExecInsertIndexTuples(ResultRelInfo *resultRelInfo,
 	Assert(ItemPointerIsValid(tupleid));
 
 	/*
-	 * Get information from the result relation info structure.
+	 * 从结果关系信息结构中获取信息。
 	 */
 	numIndices = resultRelInfo->ri_NumIndices;
 	relationDescs = resultRelInfo->ri_IndexRelationDescs;
 	indexInfoArray = resultRelInfo->ri_IndexRelationInfo;
 	heapRelation = resultRelInfo->ri_RelationDesc;
 
-	/* Sanity check: slot must belong to the same rel as the resultRelInfo. */
+	/* 完整性检查：slot 必须属于与 resultRelInfo 相同的关系。 */
 	Assert(slot->tts_tableOid == RelationGetRelid(heapRelation));
 
 	/*
-	 * We will use the EState's per-tuple context for evaluating predicates
-	 * and index expressions (creating it if it's not already there).
+	 * 我们将使用 EState 的每元组上下文来求值谓词和索引表达式
+	 * （如果尚不存在，则创建它）。
 	 */
 	econtext = GetPerTupleExprContext(estate);
 
-	/* Arrange for econtext's scan tuple to be the tuple under test */
+	/* 将 econtext 的扫描元组设置为待检查的元组 */
 	econtext->ecxt_scantuple = slot;
 
 	/*
-	 * for each index, form and insert the index tuple
+	 * 对每个索引，构造并插入索引元组
 	 */
 	for (i = 0; i < numIndices; i++)
 	{
@@ -365,25 +327,23 @@ ExecInsertIndexTuples(ResultRelInfo *resultRelInfo,
 
 		indexInfo = indexInfoArray[i];
 
-		/* If the index is marked as read-only, ignore it */
+		/* 如果索引被标记为只读，则忽略它 */
 		if (!indexInfo->ii_ReadyForInserts)
 			continue;
 
 		/*
-		 * Skip processing of non-summarizing indexes if we only update
-		 * summarizing indexes
+		 * 如果仅更新汇总索引，则跳过非汇总索引的处理
 		 */
 		if ((flags & EIIT_ONLY_SUMMARIZING) && !indexInfo->ii_Summarizing)
 			continue;
 
-		/* Check for partial index */
+		/* 检查部分索引 */
 		if (indexInfo->ii_Predicate != NIL)
 		{
 			ExprState  *predicate;
 
 			/*
-			 * If predicate state not set up yet, create it (in the estate's
-			 * per-query context)
+			 * 如果尚未建立谓词状态，则创建它（在 estate 的每查询上下文中）
 			 */
 			predicate = indexInfo->ii_PredicateState;
 			if (predicate == NULL)
@@ -392,14 +352,13 @@ ExecInsertIndexTuples(ResultRelInfo *resultRelInfo,
 				indexInfo->ii_PredicateState = predicate;
 			}
 
-			/* Skip this index-update if the predicate isn't satisfied */
+			/* 如果不满足谓词条件，则跳过此索引更新 */
 			if (!ExecQual(predicate, econtext))
 				continue;
 		}
 
 		/*
-		 * FormIndexDatum fills in its values and isnull parameters with the
-		 * appropriate values for the column(s) of the index.
+		 * FormIndexDatum 会用对应于索引各列的恰当值填充其 values 和 isnull 参数。
 		 */
 		FormIndexDatum(indexInfo,
 					   slot,
@@ -407,24 +366,23 @@ ExecInsertIndexTuples(ResultRelInfo *resultRelInfo,
 					   values,
 					   isnull);
 
-		/* Check whether to apply noDupErr to this index */
+		/* 检查是否应对此索引应用 noDupErr */
 		applyNoDupErr = (flags & EIIT_NO_DUPE_ERROR) &&
 			(arbiterIndexes == NIL ||
 			 list_member_oid(arbiterIndexes,
 							 indexRelation->rd_index->indexrelid));
 
 		/*
-		 * The index AM does the actual insertion, plus uniqueness checking.
+		 * 实际的插入以及唯一性检查由索引 AM 执行。
 		 *
-		 * For an immediate-mode unique index, we just tell the index AM to
-		 * throw error if not unique.
+		 * 对于立即模式（immediate-mode）的唯一索引，我们只需告诉索引 AM
+		 * 在不唯一时抛出错误。
 		 *
-		 * For a deferrable unique index, we tell the index AM to just detect
-		 * possible non-uniqueness, and we add the index OID to the result
-		 * list if further checking is needed.
+		 * 对于可延迟的唯一索引，我们告诉索引 AM 只检测可能的不唯一性；
+		 * 如果需要进一步检查，就将该索引 OID 添加到结果列表中。
 		 *
-		 * For a speculative insertion (used by INSERT ... ON CONFLICT), do
-		 * the same as for a deferrable unique index.
+		 * 对于投机插入（由 INSERT ... ON CONFLICT 使用），执行与可延迟
+		 * 唯一索引相同的操作。
 		 */
 		if (!indexRelation->rd_index->indisunique)
 			checkUnique = UNIQUE_CHECK_NO;
@@ -436,9 +394,8 @@ ExecInsertIndexTuples(ResultRelInfo *resultRelInfo,
 			checkUnique = UNIQUE_CHECK_PARTIAL;
 
 		/*
-		 * There's definitely going to be an index_insert() call for this
-		 * index.  If we're being called as part of an UPDATE statement,
-		 * consider if the 'indexUnchanged' = true hint should be passed.
+		 * 此索引确定将执行一次 index_insert() 调用。如果是作为 UPDATE 语句
+		 * 的一部分被调用，则考虑是否应传递 'indexUnchanged' = true 提示。
 		 */
 		indexUnchanged = ((flags & EIIT_IS_UPDATE) &&
 						  index_unchanged_by_update(resultRelInfo,
@@ -447,28 +404,24 @@ ExecInsertIndexTuples(ResultRelInfo *resultRelInfo,
 													indexRelation));
 
 		satisfiesConstraint =
-			index_insert(indexRelation, /* index relation */
-						 values,	/* array of index Datums */
-						 isnull,	/* null flags */
-						 tupleid,	/* tid of heap tuple */
-						 heapRelation,	/* heap relation */
-						 checkUnique,	/* type of uniqueness check to do */
-						 indexUnchanged,	/* UPDATE without logical change? */
-						 indexInfo);	/* index AM may need this */
+			index_insert(indexRelation, /* 索引关系 */
+						 values,	/* 索引 Datum 数组 */
+						 isnull,	/* 空值标志 */
+						 tupleid,	/* 堆元组的 TID */
+						 heapRelation,	/* 堆关系 */
+						 checkUnique,	/* 要执行的唯一性检查类型 */
+						 indexUnchanged,	/* 是否为无逻辑变更的 UPDATE？ */
+						 indexInfo);	/* 索引 AM 可能需要此项 */
 
 		/*
-		 * If the index has an associated exclusion constraint, check that.
-		 * This is simpler than the process for uniqueness checks since we
-		 * always insert first and then check.  If the constraint is deferred,
-		 * we check now anyway, but don't throw error on violation or wait for
-		 * a conclusive outcome from a concurrent insertion; instead we'll
-		 * queue a recheck event.  Similarly, noDupErr callers (speculative
-		 * inserters) will recheck later, and wait for a conclusive outcome
-		 * then.
+		 * 如果索引有关联的排他约束，则进行检查。这比唯一性检查的过程更简单，
+		 * 因为我们总是先插入再检查。如果约束是可延迟的，我们仍会在此时检查，
+		 * 但不会在违反约束时抛出错误，也不会等待并发插入得出最终结果；
+		 * 相反，我们会排队一个重新检查事件。类似地，noDupErr 调用者
+		 * （投机插入者）会在稍后重新检查，并在那时等待最终结果。
 		 *
-		 * An index for an exclusion constraint can't also be UNIQUE (not an
-		 * essential property, we just don't allow it in the grammar), so no
-		 * need to preserve the prior state of satisfiesConstraint.
+		 * 排他约束的索引不能同时是 UNIQUE（这并非本质属性，只是我们在语法上
+		 * 不允许这样做），因此无需保留 satisfiesConstraint 之前的状态。
 		 */
 		if (indexInfo->ii_ExclusionOps != NULL)
 		{
@@ -504,10 +457,8 @@ ExecInsertIndexTuples(ResultRelInfo *resultRelInfo,
 			!satisfiesConstraint)
 		{
 			/*
-			 * The tuple potentially violates the uniqueness or exclusion
-			 * constraint, so make a note of the index so that we can re-check
-			 * it later.  Speculative inserters are told if there was a
-			 * speculative conflict, since that always requires a restart.
+			 * 该元组可能违反了唯一约束或排他约束，因此记下该索引以便稍后重新检查。
+			 * 如果是投机冲突，会告知投机插入者，因为投机冲突总是需要重启操作。
 			 */
 			result = lappend_oid(result, RelationGetRelid(indexRelation));
 			if (indexRelation->rd_index->indimmediate && specConflict)
@@ -519,24 +470,21 @@ ExecInsertIndexTuples(ResultRelInfo *resultRelInfo,
 }
 
 /* ----------------------------------------------------------------
- *		ExecCheckIndexConstraints
+ * 		ExecCheckIndexConstraints
  *
- *		This routine checks if a tuple violates any unique or
- *		exclusion constraints.  Returns true if there is no conflict.
- *		Otherwise returns false, and the TID of the conflicting
- *		tuple is returned in *conflictTid.
+ * 		此例程检查元组是否违反任何唯一约束或排他约束。
+ * 		若无冲突，返回 true。否则返回 false，并将冲突元组的
+ * 		TID 返回到 *conflictTid 中。
  *
- *		If 'arbiterIndexes' is given, only those indexes are checked.
- *		NIL means all indexes.
+ * 		如果给定了 'arbiterIndexes'，则只检查这些索引。
+ * 		NIL 表示检查所有索引。
  *
- *		Note that this doesn't lock the values in any way, so it's
- *		possible that a conflicting tuple is inserted immediately
- *		after this returns.  This can be used for either a pre-check
- *		before insertion or a re-check after finding a conflict.
+ * 		注意，此函数不会以任何方式锁定值，因此在返回后立即插入
+ * 		冲突元组是可能的。它可以用于插入前的预检查，也可以用于
+ * 		发现冲突后的重新检查。
  *
- *		'tupleid' should be the TID of the tuple that has been recently
- *		inserted (or can be invalid if we haven't inserted a new tuple yet).
- *		This tuple will be excluded from conflict checking.
+ * 		'tupleid' 应为刚插入元组的 TID（如果尚未插入新元组，
+ * 		则可以无效）。该元组将在冲突检查中被排除。
  * ----------------------------------------------------------------
  */
 bool
@@ -559,7 +507,7 @@ ExecCheckIndexConstraints(ResultRelInfo *resultRelInfo, TupleTableSlot *slot,
 	ItemPointerSetInvalid(&invalidItemPtr);
 
 	/*
-	 * Get information from the result relation info structure.
+	 * 从结果关系信息结构中获取信息。
 	 */
 	numIndices = resultRelInfo->ri_NumIndices;
 	relationDescs = resultRelInfo->ri_IndexRelationDescs;
@@ -567,17 +515,16 @@ ExecCheckIndexConstraints(ResultRelInfo *resultRelInfo, TupleTableSlot *slot,
 	heapRelation = resultRelInfo->ri_RelationDesc;
 
 	/*
-	 * We will use the EState's per-tuple context for evaluating predicates
-	 * and index expressions (creating it if it's not already there).
+	 * 我们将使用 EState 的每元组上下文来求值谓词和索引表达式
+	 * （如果尚不存在，则创建它）。
 	 */
 	econtext = GetPerTupleExprContext(estate);
 
-	/* Arrange for econtext's scan tuple to be the tuple under test */
+	/* 将 econtext 的扫描元组设置为待检查的元组 */
 	econtext->ecxt_scantuple = slot;
 
 	/*
-	 * For each index, form index tuple and check if it satisfies the
-	 * constraint.
+	 * 对每个索引，构造索引元组并检查是否满足约束。
 	 */
 	for (i = 0; i < numIndices; i++)
 	{
@@ -593,11 +540,11 @@ ExecCheckIndexConstraints(ResultRelInfo *resultRelInfo, TupleTableSlot *slot,
 		if (!indexInfo->ii_Unique && !indexInfo->ii_ExclusionOps)
 			continue;
 
-		/* If the index is marked as read-only, ignore it */
+		/* 如果索引被标记为只读，则忽略它 */
 		if (!indexInfo->ii_ReadyForInserts)
 			continue;
 
-		/* When specific arbiter indexes requested, only examine them */
+		/* 请求了特定的仲裁索引（arbiter index）时，仅检查它们 */
 		if (arbiterIndexes != NIL &&
 			!list_member_oid(arbiterIndexes,
 							 indexRelation->rd_index->indexrelid))
@@ -612,14 +559,13 @@ ExecCheckIndexConstraints(ResultRelInfo *resultRelInfo, TupleTableSlot *slot,
 
 		checkedIndex = true;
 
-		/* Check for partial index */
+		/* 检查部分索引 */
 		if (indexInfo->ii_Predicate != NIL)
 		{
 			ExprState  *predicate;
 
 			/*
-			 * If predicate state not set up yet, create it (in the estate's
-			 * per-query context)
+			 * 如果尚未建立谓词状态，则创建它（在 estate 的每查询上下文中）
 			 */
 			predicate = indexInfo->ii_PredicateState;
 			if (predicate == NULL)
@@ -628,14 +574,13 @@ ExecCheckIndexConstraints(ResultRelInfo *resultRelInfo, TupleTableSlot *slot,
 				indexInfo->ii_PredicateState = predicate;
 			}
 
-			/* Skip this index-update if the predicate isn't satisfied */
+			/* 如果不满足谓词条件，则跳过此索引更新 */
 			if (!ExecQual(predicate, econtext))
 				continue;
 		}
 
 		/*
-		 * FormIndexDatum fills in its values and isnull parameters with the
-		 * appropriate values for the column(s) of the index.
+		 * FormIndexDatum 会用对应于索引各列的恰当值填充其 values 和 isnull 参数。
 		 */
 		FormIndexDatum(indexInfo,
 					   slot,
@@ -660,46 +605,38 @@ ExecCheckIndexConstraints(ResultRelInfo *resultRelInfo, TupleTableSlot *slot,
 }
 
 /*
- * Check for violation of an exclusion or unique constraint
+ * 检查是否违反排他约束或唯一约束
  *
- * heap: the table containing the new tuple
- * index: the index supporting the constraint
- * indexInfo: info about the index, including the exclusion properties
- * tupleid: heap TID of the new tuple we have just inserted (invalid if we
- *		haven't inserted a new tuple yet)
- * values, isnull: the *index* column values computed for the new tuple
- * estate: an EState we can do evaluation in
- * newIndex: if true, we are trying to build a new index (this affects
- *		only the wording of error messages)
- * waitMode: whether to wait for concurrent inserters/deleters
- * violationOK: if true, don't throw error for violation
- * conflictTid: if not-NULL, the TID of the conflicting tuple is returned here
+ * heap：包含新元组的表
+ * index：支撑该约束的索引
+ * indexInfo：索引的相关信息，包括排他约束属性
+ * tupleid：刚插入的新元组的堆 TID（若尚未插入新元组则无效）
+ * values, isnull：为新元组计算的 *索引* 列值
+ * estate：可用于求值的 EState
+ * newIndex：如果为 true，表示正在尝试构建新索引（这仅影响错误消息的措辞）
+ * waitMode：是否等待并发的插入者/删除者
+ * violationOK：如果为 true，违反约束时不抛出错误
+ * conflictTid：如果非 NULL，则在此返回冲突元组的 TID
  *
- * Returns true if OK, false if actual or potential violation
+ * 若无违反返回 true；若存在实际或潜在违反则返回 false
  *
- * 'waitMode' determines what happens if a conflict is detected with a tuple
- * that was inserted or deleted by a transaction that's still running.
- * CEOUC_WAIT means that we wait for the transaction to commit, before
- * throwing an error or returning.  CEOUC_NOWAIT means that we report the
- * violation immediately; so the violation is only potential, and the caller
- * must recheck sometime later.  This behavior is convenient for deferred
- * exclusion checks; we need not bother queuing a deferred event if there is
- * definitely no conflict at insertion time.
+ * 'waitMode' 决定当检测到与仍在运行的事务插入或删除的元组冲突时会发生什么。
+ * CEOUC_WAIT 表示我们在抛出错误或返回之前，等待该事务提交。
+ * CEOUC_NOWAIT 表示我们立即报告违反；因此该违反只是潜在的，调用者必须在稍后
+ * 重新检查。这种行为适合延迟排他检查；如果在插入时肯定没有冲突，我们就无需
+ * 麻烦地排队一个延迟事件。
  *
- * CEOUC_LIVELOCK_PREVENTING_WAIT is like CEOUC_NOWAIT, but we will sometimes
- * wait anyway, to prevent livelocking if two transactions try inserting at
- * the same time.  This is used with speculative insertions, for INSERT ON
- * CONFLICT statements. (See notes in file header)
+ * CEOUC_LIVELOCK_PREVENTING_WAIT 与 CEOUC_NOWAIT 类似，但在某些情况下
+ * 我们仍会等待，以防止两个事务同时插入时发生活锁。这用于 INSERT ON CONFLICT
+ * 语句中的投机插入。（参见文件头部的说明）
  *
- * If violationOK is true, we just report the potential or actual violation to
- * the caller by returning 'false'.  Otherwise we throw a descriptive error
- * message here.  When violationOK is false, a false result is impossible.
+ * 如果 violationOK 为 true，我们只需返回 'false'，向调用者报告潜在或实际
+ * 违反。否则，我们在此抛出描述性错误消息。当 violationOK 为 false 时，
+ * 不可能返回 false。
  *
- * Note: The indexam is normally responsible for checking unique constraints,
- * so this normally only needs to be used for exclusion constraints.  But this
- * function is also called when doing a "pre-check" for conflicts on a unique
- * constraint, when doing speculative insertion.  Caller may use the returned
- * conflict TID to take further steps.
+ * 注意：索引 AM 通常负责检查唯一约束，因此此函数通常只需用于排他约束。
+ * 但在投机插入期间对唯一约束执行冲突 "预检查" 时，也会调用此函数。
+ * 调用者可以使用返回的冲突 TID 执行后续步骤。
  */
 static bool
 check_exclusion_or_unique_constraint(Relation heap, Relation index,
@@ -737,16 +674,14 @@ check_exclusion_or_unique_constraint(Relation heap, Relation index,
 	}
 
 	/*
-	 * If this is a WITHOUT OVERLAPS constraint, we must also forbid empty
-	 * ranges/multiranges. This must happen before we look for NULLs below, or
-	 * a UNIQUE constraint could insert an empty range along with a NULL
-	 * scalar part.
+	 * 如果这是一个 WITHOUT OVERLAPS 约束，我们还必须禁止空范围/多范围。
+	 * 这一步必须在下面检查 NULL 之前完成，否则 UNIQUE 约束可能会同时插入
+	 * 空范围和标量部分的 NULL。
 	 */
 	if (indexInfo->ii_WithoutOverlaps)
 	{
 		/*
-		 * Look up the type from the heap tuple, but check the Datum from the
-		 * index tuple.
+		 * 从堆元组中查找类型，但检查来自索引元组的 Datum。
 		 */
 		AttrNumber	attno = indexInfo->ii_IndexAttrNumbers[indnkeyatts - 1];
 
@@ -770,11 +705,9 @@ check_exclusion_or_unique_constraint(Relation heap, Relation index,
 	}
 
 	/*
-	 * If any of the input values are NULL, and the index uses the default
-	 * nulls-are-distinct mode, the constraint check is assumed to pass (i.e.,
-	 * we assume the operators are strict).  Otherwise, we interpret the
-	 * constraint as specifying IS NULL for each column whose input value is
-	 * NULL.
+	 * 如果任何输入值为 NULL，且索引使用默认的 NULL 互异（nulls-are-distinct）
+	 * 模式，则假定约束检查通过（即我们假定操作符是严格的）。否则，我们将约束
+	 * 解释为对输入值为 NULL 的每一列指定 IS NULL。
 	 */
 	if (!indexInfo->ii_NullsNotDistinct)
 	{
@@ -786,8 +719,7 @@ check_exclusion_or_unique_constraint(Relation heap, Relation index,
 	}
 
 	/*
-	 * Search the tuples that are in the index for any violations, including
-	 * tuples that aren't visible yet.
+	 * 在索引中的元组里搜索任何违反约束的元组，包括尚未可见的元组。
 	 */
 	InitDirtySnapshot(DirtySnapshot);
 
@@ -804,11 +736,10 @@ check_exclusion_or_unique_constraint(Relation heap, Relation index,
 	}
 
 	/*
-	 * Need a TupleTableSlot to put existing tuples in.
+	 * 需要一个 TupleTableSlot 来存放现有元组。
 	 *
-	 * To use FormIndexDatum, we have to make the econtext's scantuple point
-	 * to this slot.  Be sure to save and restore caller's value for
-	 * scantuple.
+	 * 为了使用 FormIndexDatum，我们必须让 econtext 的 scantuple 指向此槽。
+	 * 务必保存并恢复调用者原本的 scantuple 值。
 	 */
 	existing_slot = table_slot_create(heap, NULL);
 
@@ -817,8 +748,7 @@ check_exclusion_or_unique_constraint(Relation heap, Relation index,
 	econtext->ecxt_scantuple = existing_slot;
 
 	/*
-	 * May have to restart scan from this point if a potential conflict is
-	 * found.
+	 * 如果发现潜在冲突，可能需要从此处重新启动扫描。
 	 */
 retry:
 	conflict = false;
@@ -838,12 +768,12 @@ retry:
 		char	   *error_existing;
 
 		/*
-		 * Ignore the entry for the tuple we're trying to check.
+		 * 忽略我们正在检查的元组自身的索引项。
 		 */
 		if (ItemPointerIsValid(tupleid) &&
 			ItemPointerEquals(tupleid, &existing_slot->tts_tid))
 		{
-			if (found_self)		/* should not happen */
+			if (found_self)		/* 不应发生 */
 				elog(ERROR, "found self tuple multiple times in index \"%s\"",
 					 RelationGetRelationName(index));
 			found_self = true;
@@ -851,13 +781,12 @@ retry:
 		}
 
 		/*
-		 * Extract the index column values and isnull flags from the existing
-		 * tuple.
+		 * 从现有元组中提取索引列值和 isnull 标志。
 		 */
 		FormIndexDatum(indexInfo, existing_slot, estate,
 					   existing_values, existing_isnull);
 
-		/* If lossy indexscan, must recheck the condition */
+		/* 如果是损耗索引扫描（lossy indexscan），必须重新检查条件 */
 		if (index_scan->xs_recheck)
 		{
 			if (!index_recheck_constraint(index,
@@ -865,19 +794,16 @@ retry:
 										  existing_values,
 										  existing_isnull,
 										  values))
-				continue;		/* tuple doesn't actually match, so no
-								 * conflict */
+				continue;		/* 元组实际上并不匹配，因此没有冲突 */
 		}
 
 		/*
-		 * At this point we have either a conflict or a potential conflict.
+		 * 至此，我们遇到一个冲突或潜在冲突。
 		 *
-		 * If an in-progress transaction is affecting the visibility of this
-		 * tuple, we need to wait for it to complete and then recheck (unless
-		 * the caller requested not to).  For simplicity we do rechecking by
-		 * just restarting the whole scan --- this case probably doesn't
-		 * happen often enough to be worth trying harder, and anyway we don't
-		 * want to hold any index internal locks while waiting.
+		 * 如果有进行中的事务影响该元组的可见性，我们需要等待它完成再重新检查
+		 * （除非调用者要求不等待）。为简单起见，我们直接重新启动整个扫描来执行
+		 * 重新检查 --- 这种情况大概不会频繁到值得更复杂的处理，而且无论如何，
+		 * 我们不想在等待期间持有任何索引内部锁。
 		 */
 		xwait = TransactionIdIsValid(DirtySnapshot.xmin) ?
 			DirtySnapshot.xmin : DirtySnapshot.xmax;
@@ -901,8 +827,8 @@ retry:
 		}
 
 		/*
-		 * We have a definite conflict (or a potential one, but the caller
-		 * didn't want to wait).  Return it to caller, or report it.
+		 * 我们遇到了确切冲突（或者潜在冲突，但调用者不想等待）。
+		 * 将其返回给调用者，或直接报告错误。
 		 */
 		if (violationOK)
 		{
@@ -912,13 +838,10 @@ retry:
 				*conflictTid = existing_slot->tts_tid;
 
 				/*
-				 * The conflicting tuple decides the outcome of INSERT ... ON
-				 * CONFLICT, so for SSI purposes it has been read, even when
-				 * nothing gets written afterwards.  The dirty snapshot used
-				 * by the scan is not an MVCC snapshot, so SSI ignored that
-				 * read.  Read the tuple again with the query snapshot to
-				 * record it. The result is of no interest here, the caller
-				 * checks visibility itself.
+				 * 冲突元组决定了 INSERT ... ON CONFLICT 的结果，因此从 SSI 的角度来看
+				 * 它已经被读取，即便之后什么也不会写入。扫描所使用的脏快照并不是
+				 * MVCC 快照，所以 SSI 忽略了那次读取。这里用查询快照再次读取该元组
+				 * 以记录之。此处不关心读取结果，调用者会自行检查可见性。
 				 */
 				if (IsolationIsSerializable())
 				{
@@ -961,11 +884,9 @@ retry:
 	index_endscan(index_scan);
 
 	/*
-	 * Ordinarily, at this point the search should have found the originally
-	 * inserted tuple (if any), unless we exited the loop early because of
-	 * conflict.  However, it is possible to define exclusion constraints for
-	 * which that wouldn't be true --- for instance, if the operator is <>. So
-	 * we no longer complain if found_self is still false.
+	 * 通常，此时搜索应该已经找到了最初插入的元组（如果有的话），除非我们因为
+	 * 冲突而提前退出了循环。不过，也可以定义不会出现这种情况的排他约束 ---
+	 * 例如，当操作符为 <> 时。因此，如果 found_self 仍为 false，我们不再报错。
 	 */
 
 	econtext->ecxt_scantuple = save_scantuple;
@@ -981,10 +902,10 @@ retry:
 }
 
 /*
- * Check for violation of an exclusion constraint
+ * 检查是否违反排他约束
  *
- * This is a dumbed down version of check_exclusion_or_unique_constraint
- * for external callers. They don't need all the special modes.
+ * 这是 check_exclusion_or_unique_constraint 面向外部调用者的简化版本。
+ * 外部调用者不需要所有那些特殊模式。
  */
 void
 check_exclusion_constraint(Relation heap, Relation index,
@@ -1000,8 +921,8 @@ check_exclusion_constraint(Relation heap, Relation index,
 }
 
 /*
- * Check existing tuple's index values to see if it really matches the
- * exclusion condition against the new_values.  Returns true if conflict.
+ * 检查现有元组的索引值，看它针对 new_values 是否确实匹配排他条件。
+ * 如果冲突则返回 true。
  */
 static bool
 index_recheck_constraint(Relation index, const Oid *constr_procs,
@@ -1013,7 +934,7 @@ index_recheck_constraint(Relation index, const Oid *constr_procs,
 
 	for (i = 0; i < indnkeyatts; i++)
 	{
-		/* Assume the exclusion operators are strict */
+		/* 假定排他操作符是严格的（strict） */
 		if (existing_isnull[i])
 			return false;
 
@@ -1028,11 +949,10 @@ index_recheck_constraint(Relation index, const Oid *constr_procs,
 }
 
 /*
- * Check if ExecInsertIndexTuples() should pass indexUnchanged hint.
+ * 检查 ExecInsertIndexTuples() 是否应传递 indexUnchanged 提示。
  *
- * When the executor performs an UPDATE that requires a new round of index
- * tuples, determine if we should pass 'indexUnchanged' = true hint for one
- * single index.
+ * 当执行器执行需要新一轮索引元组的 UPDATE 时，确定是否应为单个索引
+ * 传递 'indexUnchanged' = true 提示。
  */
 static bool
 index_unchanged_by_update(ResultRelInfo *resultRelInfo, EState *estate,
@@ -1045,22 +965,20 @@ index_unchanged_by_update(ResultRelInfo *resultRelInfo, EState *estate,
 	List	   *idxExprs;
 
 	/*
-	 * Check cache first
+	 * 先检查缓存
 	 */
 	if (indexInfo->ii_CheckedUnchanged)
 		return indexInfo->ii_IndexUnchanged;
 	indexInfo->ii_CheckedUnchanged = true;
 
 	/*
-	 * Check for indexed attribute overlap with updated columns.
+	 * 检查已索引属性是否与已更新列重叠。
 	 *
-	 * Only do this for key columns.  A change to a non-key column within an
-	 * INCLUDE index should not be counted here.  Non-key column values are
-	 * opaque payload state to the index AM, a little like an extra table TID.
+	 * 仅对键列执行此检查。INCLUDE 索引中非键列的更改不应计入此处。
+	 * 对索引 AM 而言，非键列值是不透明的载荷状态，有点像额外的表 TID。
 	 *
-	 * Note that row-level BEFORE triggers won't affect our behavior, since
-	 * they don't affect the updatedCols bitmaps generally.  It doesn't seem
-	 * worth the trouble of checking which attributes were changed directly.
+	 * 注意，行级 BEFORE 触发器不会影响我们的行为，因为它们通常不会影响
+	 * updatedCols 位图。直接检查哪些属性被更改似乎不值得付出额外代价。
 	 */
 	updatedCols = ExecGetUpdatedCols(resultRelInfo, estate);
 	extraUpdatedCols = ExecGetExtraUpdatedCols(resultRelInfo, estate);
@@ -1071,8 +989,7 @@ index_unchanged_by_update(ResultRelInfo *resultRelInfo, EState *estate,
 		if (keycol <= 0)
 		{
 			/*
-			 * Skip expressions for now, but remember to deal with them later
-			 * on
+			 * 暂时跳过表达式，但记住稍后处理它们
 			 */
 			hasexpression = true;
 			continue;
@@ -1083,19 +1000,18 @@ index_unchanged_by_update(ResultRelInfo *resultRelInfo, EState *estate,
 			bms_is_member(keycol - FirstLowInvalidHeapAttributeNumber,
 						  extraUpdatedCols))
 		{
-			/* Changed key column -- don't hint for this index */
+			/* 键列已变更 -- 不为此索引传递提示 */
 			indexInfo->ii_IndexUnchanged = false;
 			return false;
 		}
 	}
 
 	/*
-	 * When we get this far and index has no expressions, return true so that
-	 * index_insert() call will go on to pass 'indexUnchanged' = true hint.
+	 * 如果执行到这里且索引没有表达式，则返回 true，以便 index_insert()
+	 * 调用继续传递 'indexUnchanged' = true 提示。
 	 *
-	 * The _absence_ of an indexed key attribute that overlaps with updated
-	 * attributes (in addition to the total absence of indexed expressions)
-	 * shows that the index as a whole is logically unchanged by UPDATE.
+	 * _没有_ 与已更新属性重叠的已索引键属性（再加上完全没有索引表达式）
+	 * 表明，该索引作为一个整体在逻辑上未因 UPDATE 而改变。
 	 */
 	if (!hasexpression)
 	{
@@ -1104,8 +1020,8 @@ index_unchanged_by_update(ResultRelInfo *resultRelInfo, EState *estate,
 	}
 
 	/*
-	 * Need to pass only one bms to expression_tree_walker helper function.
-	 * Avoid allocating memory in common case where there are no extra cols.
+	 * 只需要向辅助函数 expression_tree_walker 传递一个 bms。
+	 * 在没有额外列的常见情况下避免分配内存。
 	 */
 	if (!extraUpdatedCols)
 		allUpdatedCols = updatedCols;
@@ -1113,12 +1029,10 @@ index_unchanged_by_update(ResultRelInfo *resultRelInfo, EState *estate,
 		allUpdatedCols = bms_union(updatedCols, extraUpdatedCols);
 
 	/*
-	 * We have to work slightly harder in the event of indexed expressions,
-	 * but the principle is the same as before: try to find columns (Vars,
-	 * actually) that overlap with known-updated columns.
+	 * 对于存在索引表达式的情况，我们需要稍微多花点工夫，但原理与之前相同：
+	 * 尝试寻找与已知已更新列重叠的列（实际上是 Var）。
 	 *
-	 * If we find any matching Vars, don't pass hint for index.  Otherwise
-	 * pass hint.
+	 * 如果找到任何匹配的 Var，就不为该索引传递提示。否则传递提示。
 	 */
 	idxExprs = RelationGetIndexExpressions(indexRelation);
 	hasexpression = index_expression_changed_walker((Node *) idxExprs,
@@ -1134,19 +1048,17 @@ index_unchanged_by_update(ResultRelInfo *resultRelInfo, EState *estate,
 	}
 
 	/*
-	 * Deliberately don't consider index predicates.  We should even give the
-	 * hint when result rel's "updated tuple" has no corresponding index
-	 * tuple, which is possible with a partial index (provided the usual
-	 * conditions are met).
+	 * 故意不考虑索引谓词。即使结果关系的 "更新后元组" 没有对应的索引元组
+	 * （这在部分索引中是可能的，只要满足通常条件），我们也应该给出该提示。
 	 */
 	indexInfo->ii_IndexUnchanged = true;
 	return true;
 }
 
 /*
- * Indexed expression helper for index_unchanged_by_update().
+ * index_unchanged_by_update() 的索引表达式辅助函数。
  *
- * Returns true when Var that appears within allUpdatedCols located.
+ * 当找到出现在 allUpdatedCols 中的 Var 时返回 true。
  */
 static bool
 index_expression_changed_walker(Node *node, Bitmapset *allUpdatedCols)
@@ -1161,11 +1073,11 @@ index_expression_changed_walker(Node *node, Bitmapset *allUpdatedCols)
 		if (bms_is_member(var->varattno - FirstLowInvalidHeapAttributeNumber,
 						  allUpdatedCols))
 		{
-			/* Var was updated -- indicates that we should not hint */
+			/* Var 已更新 -- 表示不应传递提示 */
 			return true;
 		}
 
-		/* Still haven't found a reason to not pass the hint */
+		/* 仍未找到不传递提示的理由 */
 		return false;
 	}
 
@@ -1174,8 +1086,8 @@ index_expression_changed_walker(Node *node, Bitmapset *allUpdatedCols)
 }
 
 /*
- * ExecWithoutOverlapsNotEmpty - raise an error if the tuple has an empty
- * range or multirange in the given attribute.
+ * ExecWithoutOverlapsNotEmpty - 如果元组在给定属性上包含空范围或
+ * 空多范围，则抛出错误。
  */
 static void
 ExecWithoutOverlapsNotEmpty(Relation rel, NameData attname, Datum attval, char typtype, Oid atttypid)
@@ -1199,7 +1111,7 @@ ExecWithoutOverlapsNotEmpty(Relation rel, NameData attname, Datum attval, char t
 				 NameStr(attname));
 	}
 
-	/* Report a CHECK_VIOLATION */
+	/* 报告 CHECK_VIOLATION */
 	if (isempty)
 		ereport(ERROR,
 				(errcode(ERRCODE_CHECK_VIOLATION),

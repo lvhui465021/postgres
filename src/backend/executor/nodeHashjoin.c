@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * nodeHashjoin.c
- *	  Routines to handle hash join nodes
+ * 	  处理哈希连接节点的例程
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -177,7 +177,7 @@
 
 
 /*
- * States of the ExecHashJoin state machine
+ * ExecHashJoin 状态机的各个状态
  */
 #define HJ_BUILD_HASHTABLE		1
 #define HJ_NEED_NEW_OUTER		2
@@ -188,9 +188,9 @@
 #define HJ_FILL_INNER_NULL_TUPLES	7
 #define HJ_NEED_NEW_BATCH		8
 
-/* Returns true if doing null-fill on outer relation */
+/* 如果正在对外表关系执行 NULL 填充，则返回 true */
 #define HJ_FILL_OUTER(hjstate)	((hjstate)->hj_NullInnerTupleSlot != NULL)
-/* Returns true if doing null-fill on inner relation */
+/* 如果正在对内表关系执行 NULL 填充，则返回 true */
 #define HJ_FILL_INNER(hjstate)	((hjstate)->hj_NullOuterTupleSlot != NULL)
 
 static TupleTableSlot *ExecHashJoinOuterGetTuple(PlanState *outerNode,
@@ -209,16 +209,15 @@ static void ExecParallelHashJoinPartitionOuter(HashJoinState *hjstate);
 
 
 /* ----------------------------------------------------------------
- *		ExecHashJoinImpl
+ * 		ExecHashJoinImpl
  *
- *		This function implements the Hybrid Hashjoin algorithm.  It is marked
- *		with an always-inline attribute so that ExecHashJoin() and
- *		ExecParallelHashJoin() can inline it.  Compilers that respect the
- *		attribute should create versions specialized for parallel == true and
- *		parallel == false with unnecessary branches removed.
+ * 		本函数实现混合哈希连接算法。它标记有 always-inline 属性，以便
+ * 		ExecHashJoin() 和 ExecParallelHashJoin() 可以内联它。尊重该属性的
+ * 		编译器应该会生成针对 parallel == true 和 parallel == false 特化、
+ * 		并移除了不必要分支的版本。
  *
- *		Note: the relation we build hash table on is the "inner"
- *			  the other one is "outer".
+ * 		注意：在其上构建哈希表的关系是 "inner"（内表），
+ * 			  另一个关系是 "outer"（外表）。
  * ----------------------------------------------------------------
  */
 static pg_always_inline TupleTableSlot *
@@ -237,7 +236,7 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 	ParallelHashJoinState *parallel_state;
 
 	/*
-	 * get information from HashJoin node
+	 * 从 HashJoin 节点获取信息
 	 */
 	joinqual = node->js.joinqual;
 	otherqual = node->js.ps.qual;
@@ -248,21 +247,18 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 	parallel_state = hashNode->parallel_state;
 
 	/*
-	 * Reset per-tuple memory context to free any expression evaluation
-	 * storage allocated in the previous tuple cycle.
+	 * 重置每元组内存上下文，以释放上一个元组周期中分配的任何表达式求值存储空间。
 	 */
 	ResetExprContext(econtext);
 
 	/*
-	 * run the hash join state machine
+	 * 运行哈希连接状态机
 	 */
 	for (;;)
 	{
 		/*
-		 * It's possible to iterate this loop many times before returning a
-		 * tuple, in some pathological cases such as needing to move much of
-		 * the current batch to a later batch.  So let's check for interrupts
-		 * each time through.
+		 * 在某些病态情况下（例如需要将当前批次的大部分数据移动到后续批次），
+		 * 在返回元组之前可能会多次迭代该循环。因此每次循环都检查中断。
 		 */
 		CHECK_FOR_INTERRUPTS();
 
@@ -271,47 +267,35 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 			case HJ_BUILD_HASHTABLE:
 
 				/*
-				 * First time through: build hash table for inner relation.
+				 * 第一次进入：为内表关系构建哈希表。
 				 */
 				Assert(hashtable == NULL);
 
 				/*
-				 * If the outer relation is completely empty, and it's not
-				 * right/right-anti/full join, we can quit without building
-				 * the hash table.  However, for an inner join it is only a
-				 * win to check this when the outer relation's startup cost is
-				 * less than the projected cost of building the hash table.
-				 * Otherwise it's best to build the hash table first and see
-				 * if the inner relation is empty.  (When it's a left join, we
-				 * should always make this check, since we aren't going to be
-				 * able to skip the join on the strength of an empty inner
-				 * relation anyway.)
+				 * 如果外表关系完全为空，并且这不是右连接/右反连接/全连接，我们就可以直接
+				 * 退出而不构建哈希表。不过，对于内连接，仅当外表关系的启动代价低于构建
+				 * 哈希表的预期代价时，做此检查才划算。否则最好先构建哈希表，看看内表关系
+				 * 是否为空。（如果是左连接，我们应当始终做此检查，因为无论如何我们都无法
+				 * 仅凭内表关系为空就跳过连接。）
 				 *
-				 * If we are rescanning the join, we make use of information
-				 * gained on the previous scan: don't bother to try the
-				 * prefetch if the previous scan found the outer relation
-				 * nonempty. This is not 100% reliable since with new
-				 * parameters the outer relation might yield different
-				 * results, but it's a good heuristic.
+				 * 如果正在重新扫描该连接，我们利用上一次扫描获得的信息：如果上一次扫描
+				 * 发现外表关系非空，就不要费心尝试预取。这并非 100% 可靠，因为使用新参数
+				 * 时外表关系可能产生不同结果，但这仍是一个不错的启发式策略。
 				 *
-				 * The only way to make the check is to try to fetch a tuple
-				 * from the outer plan node.  If we succeed, we have to stash
-				 * it away for later consumption by ExecHashJoinOuterGetTuple.
+				 * 执行此检查的唯一办法是尝试从外表计划节点获取一个元组。如果成功，我们
+				 * 必须将其暂存起来，以便稍后由 ExecHashJoinOuterGetTuple 消费。
 				 */
 				if (HJ_FILL_INNER(node))
 				{
-					/* no chance to not build the hash table */
+					/* 没有机会跳过构建哈希表 */
 					node->hj_FirstOuterTupleSlot = NULL;
 				}
 				else if (parallel)
 				{
 					/*
-					 * The empty-outer optimization is not implemented for
-					 * shared hash tables, because no one participant can
-					 * determine that there are no outer tuples, and it's not
-					 * yet clear that it's worth the synchronization overhead
-					 * of reaching consensus to figure that out.  So we have
-					 * to build the hash table.
+					 * 空外表优化未在共享哈希表上实现，因为没有任何单个参与者能够确定不存在
+					 * 外表元组，而且目前尚不清楚为了达成共识而付出的同步开销是否值得。因此
+					 * 我们必须构建哈希表。
 					 */
 					node->hj_FirstOuterTupleSlot = NULL;
 				}
@@ -332,30 +316,24 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 					node->hj_FirstOuterTupleSlot = NULL;
 
 				/*
-				 * Create the hash table.  If using Parallel Hash, then
-				 * whoever gets here first will create the hash table and any
-				 * later arrivals will merely attach to it.
+				 * 创建哈希表。如果使用并行哈希，则最先到达这里的进程将创建哈希表，任何
+				 * 后到的进程只会附加到它上面。
 				 */
 				hashtable = ExecHashTableCreate(hashNode);
 				node->hj_HashTable = hashtable;
 
 				/*
-				 * Execute the Hash node, to build the hash table.  If using
-				 * Parallel Hash, then we'll try to help hashing unless we
-				 * arrived too late.
+				 * 执行 Hash 节点以构建哈希表。如果使用并行哈希，除非我们来得太晚，否则
+				 * 我们将尝试协助执行哈希构建。
 				 */
 				hashNode->hashtable = hashtable;
 				(void) MultiExecProcNode((PlanState *) hashNode);
 
 				/*
-				 * If the inner relation is completely empty, and we're not
-				 * doing a left outer join, we can quit without scanning the
-				 * outer relation.  (If the inner relation contains only
-				 * null-keyed tuples that we need to emit, we'll fall through
-				 * and do the outer-relation scan.  In principle we could go
-				 * emit those tuples then quit, but it would complicate the
-				 * state machine logic.  The case seems rare enough to not be
-				 * worth optimizing.)
+				 * 如果内表关系完全为空，且我们不是在执行左外连接，我们就可以直接退出而
+				 * 不扫描外表关系。（如果内表关系仅包含我们需要发出的空键元组，我们会继续
+				 * 执行并扫描外表关系。原则上我们可以先发出这些元组然后退出，但那会使状态
+				 * 机逻辑复杂化。这种情况似乎很少见，不值得优化。）
 				 */
 				if (hashtable->totalTuples == 0 &&
 					hashNode->null_tuple_store == NULL &&
@@ -364,8 +342,7 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 					if (parallel)
 					{
 						/*
-						 * Advance the build barrier to PHJ_BUILD_RUN before
-						 * proceeding so we can negotiate resource cleanup.
+						 * 在继续之前将构建屏障推进到 PHJ_BUILD_RUN，以便我们能够协商资源清理。
 						 */
 						Barrier    *build_barrier = &parallel_state->build_barrier;
 
@@ -376,15 +353,13 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 				}
 
 				/*
-				 * need to remember whether nbatch has increased since we
-				 * began scanning the outer relation
+				 * 需要记住自开始扫描外表关系以来 nbatch 是否有所增加
 				 */
 				hashtable->nbatch_outstart = hashtable->nbatch;
 
 				/*
-				 * Reset OuterNotEmpty for scan.  (It's OK if we fetched a
-				 * tuple above, because ExecHashJoinOuterGetTuple will
-				 * immediately set it again.)
+				 * 为扫描重置 OuterNotEmpty。（即使我们上面预取了一个元组也没关系，因为
+				 * ExecHashJoinOuterGetTuple 会立即再次将其置位。）
 				 */
 				node->hj_OuterNotEmpty = false;
 
@@ -399,8 +374,7 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 					if (BarrierPhase(build_barrier) == PHJ_BUILD_HASH_OUTER)
 					{
 						/*
-						 * If multi-batch, we need to hash the outer relation
-						 * up front.
+						 * 如果是多批次，我们需要预先对外表关系进行哈希分批。
 						 */
 						if (hashtable->nbatch > 1)
 							ExecParallelHashJoinPartitionOuter(node);
@@ -410,11 +384,9 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 					}
 
 					/*
-					 * Each backend should now select a batch to work on.
-					 * However, if we've already collected some null-keyed
-					 * tuples, dump them first.  (That is critical when we
-					 * arrive late enough that no more batches are available;
-					 * otherwise we'd fail to dump those tuples at all.)
+					 * 现在每个后端进程都应当选择一个批次来处理。不过，如果我们已经收集了一些
+					 * 空键元组，则先将它们吐出。（当我们到达太晚导致没有更多可用批次时，这
+					 * 至关重要；否则我们就根本无法吐出这些元组。）
 					 */
 					hashtable->curbatch = -1;
 
@@ -435,7 +407,7 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 			case HJ_NEED_NEW_OUTER:
 
 				/*
-				 * We don't have an outer tuple, try to get the next one
+				 * 我们没有外表元组，尝试获取下一个
 				 */
 				if (parallel)
 					outerTupleSlot =
@@ -447,17 +419,15 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 
 				if (TupIsNull(outerTupleSlot))
 				{
-					/* end of batch, or maybe whole join */
+					/* 批次结束，或者可能是整个连接结束 */
 					if (HJ_FILL_INNER(node))
 					{
-						/* set up to scan for unmatched inner tuples */
+						/* 设置为扫描未匹配的内表元组 */
 						if (parallel)
 						{
 							/*
-							 * Only one process is currently allowed to handle
-							 * each batch's unmatched tuples, in a parallel
-							 * join.  However, each process must deal with any
-							 * null-keyed tuples it found.
+							 * 在并行连接中，目前每个批次的未匹配元组只允许一个进程来处理。不过，
+							 * 每个进程都必须处理它自己发现的任何空键元组。
 							 */
 							if (ExecParallelPrepHashTableForUnmatched(node))
 								node->hj_JoinState = HJ_FILL_INNER_TUPLES;
@@ -476,7 +446,7 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 					}
 					else
 					{
-						/* might have outer null-keyed tuples to fill */
+						/* 可能有需要填充的外表空键元组 */
 						Assert(hashNode->null_tuple_store == NULL);
 						if (node->hj_NullOuterTupleStore)
 							node->hj_JoinState = HJ_FILL_OUTER_NULL_TUPLES;
@@ -490,8 +460,7 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 				node->hj_MatchedOuter = false;
 
 				/*
-				 * Find the corresponding bucket for this tuple in the main
-				 * hash table or skew hash table.
+				 * 在主哈希表或倾斜哈希表（skew hash table）中查找此元组对应的桶。
 				 */
 				node->hj_CurHashValue = hashvalue;
 				ExecHashGetBucketAndBatch(hashtable, hashvalue,
@@ -501,8 +470,7 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 				node->hj_CurTuple = NULL;
 
 				/*
-				 * The tuple might not belong to the current batch (where
-				 * "current batch" includes the skew buckets if any).
+				 * 此元组可能不属于当前批次（其中"当前批次"包括倾斜桶，如果有的话）。
 				 */
 				if (batchno != hashtable->curbatch &&
 					node->hj_CurSkewBucketNo == INVALID_SKEW_BUCKET_NO)
@@ -512,8 +480,7 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 																	  &shouldFree);
 
 					/*
-					 * Need to postpone this outer tuple to a later batch.
-					 * Save it in the corresponding outer-batch file.
+					 * 需要将该外表元组推迟到后续批次。将其保存到对应的外表批次文件中。
 					 */
 					Assert(parallel_state == NULL);
 					Assert(batchno > hashtable->curbatch);
@@ -524,11 +491,11 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 					if (shouldFree)
 						heap_free_minimal_tuple(mintuple);
 
-					/* Loop around, staying in HJ_NEED_NEW_OUTER state */
+					/* 继续循环，保持在 HJ_NEED_NEW_OUTER 状态 */
 					continue;
 				}
 
-				/* OK, let's scan the bucket for matches */
+				/* 好了，开始扫描该桶以寻找匹配项 */
 				node->hj_JoinState = HJ_SCAN_BUCKET;
 
 				pg_fallthrough;
@@ -536,13 +503,13 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 			case HJ_SCAN_BUCKET:
 
 				/*
-				 * Scan the selected hash bucket for matches to current outer
+				 * 扫描所选哈希桶以查找与当前外表元组匹配的项
 				 */
 				if (parallel)
 				{
 					if (!ExecParallelScanHashBucket(node, econtext))
 					{
-						/* out of matches; check for possible outer-join fill */
+						/* 没有更多匹配项；检查是否可能执行外连接填充 */
 						node->hj_JoinState = HJ_FILL_OUTER_TUPLE;
 						continue;
 					}
@@ -551,45 +518,41 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 				{
 					if (!ExecScanHashBucket(node, econtext))
 					{
-						/* out of matches; check for possible outer-join fill */
+						/* 没有更多匹配项；检查是否可能执行外连接填充 */
 						node->hj_JoinState = HJ_FILL_OUTER_TUPLE;
 						continue;
 					}
 				}
 
 				/*
-				 * In a right-semijoin, we only need the first match for each
-				 * inner tuple.
+				 * 在右半连接中，对于每个内表元组我们只需要第一个匹配项。
 				 */
 				if (node->js.jointype == JOIN_RIGHT_SEMI &&
 					HeapTupleHeaderHasMatch(HJTUPLE_MINTUPLE(node->hj_CurTuple)))
 					continue;
 
 				/*
-				 * We've got a match, but still need to test non-hashed quals.
-				 * ExecScanHashBucket already set up all the state needed to
-				 * call ExecQual.
+				 * 我们找到了匹配项，但仍需测试非哈希过滤条件。ExecScanHashBucket 已经
+				 * 设置好了调用 ExecQual 所需的全部状态。
 				 *
-				 * If we pass the qual, then save state for next call and have
-				 * ExecProject form the projection, store it in the tuple
-				 * table, and return the slot.
+				 * 如果通过了过滤条件，则保存状态以备下次调用，并让 ExecProject 生成投影，
+				 * 将其存入元组表并返回该槽。
 				 *
-				 * Only the joinquals determine tuple match status, but all
-				 * quals must pass to actually return the tuple.
+				 * 只有 joinqual 决定元组的匹配状态，但必须通过所有过滤条件才能实际返回
+				 * 该元组。
 				 */
 				if (joinqual == NULL || ExecQual(joinqual, econtext))
 				{
 					node->hj_MatchedOuter = true;
 
 					/*
-					 * This is really only needed if HJ_FILL_INNER(node) or if
-					 * we are in a right-semijoin, but we'll avoid the branch
-					 * and just set it always.
+					 * 实际上仅当 HJ_FILL_INNER(node) 为真或处于右半连接时才需要这样做，但我们
+					 * 为避免分支开销而总是设置它。
 					 */
 					if (!HeapTupleHeaderHasMatch(HJTUPLE_MINTUPLE(node->hj_CurTuple)))
 						HeapTupleHeaderSetMatch(HJTUPLE_MINTUPLE(node->hj_CurTuple));
 
-					/* In an antijoin, we never return a matched tuple */
+					/* 在反连接中，我们从不返回已匹配的元组 */
 					if (node->js.jointype == JOIN_ANTI)
 					{
 						node->hj_JoinState = HJ_NEED_NEW_OUTER;
@@ -597,18 +560,15 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 					}
 
 					/*
-					 * If we only need to consider the first matching inner
-					 * tuple, then advance to next outer tuple after we've
-					 * processed this one.
+					 * 如果只需考虑第一个匹配的内表元组，那么在处理完当前元组后就推进到下一个
+					 * 外表元组。
 					 */
 					if (node->js.single_match)
 						node->hj_JoinState = HJ_NEED_NEW_OUTER;
 
 					/*
-					 * In a right-antijoin, we never return a matched tuple.
-					 * If it's not an inner_unique join, we need to stay on
-					 * the current outer tuple to continue scanning the inner
-					 * side for matches.
+					 * 在右反连接中，我们从不返回已匹配的元组。如果它不是 inner_unique 连接，
+					 * 我们需要停留在当前外表元组上，继续扫描内表一侧以查找匹配项。
 					 */
 					if (node->js.jointype == JOIN_RIGHT_ANTI)
 						continue;
@@ -625,9 +585,8 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 			case HJ_FILL_OUTER_TUPLE:
 
 				/*
-				 * The current outer tuple has run out of matches, so check
-				 * whether to emit a dummy outer-join tuple.  Whether we emit
-				 * one or not, the next state is NEED_NEW_OUTER.
+				 * 当前外表元组已无更多匹配项，因此检查是否要发出虚拟的外连接元组。无论
+				 * 是否发出，下一个状态都是 NEED_NEW_OUTER。
 				 */
 				node->hj_JoinState = HJ_NEED_NEW_OUTER;
 
@@ -635,8 +594,8 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 					HJ_FILL_OUTER(node))
 				{
 					/*
-					 * Generate a fake join tuple with nulls for the inner
-					 * tuple, and return it if it passes the non-join quals.
+					 * 生成一个内表元组为 NULL 的虚拟连接元组，如果它通过了非连接过滤条件，
+					 * 则返回它。
 					 */
 					econtext->ecxt_innertuple = node->hj_NullInnerTupleSlot;
 
@@ -650,15 +609,13 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 			case HJ_FILL_INNER_TUPLES:
 
 				/*
-				 * We have finished a batch, but we are doing
-				 * right/right-anti/full join, so any unmatched inner tuples
-				 * in the hashtable have to be emitted before we continue to
-				 * the next batch.
+				 * 我们已经完成了一个批次，但由于正在执行右连接/右反连接/全连接，因此在
+				 * 继续下一批次之前，必须先发出哈希表中所有未匹配的内表元组。
 				 */
 				if (!(parallel ? ExecParallelScanHashTableForUnmatched(node, econtext)
 					  : ExecScanHashTableForUnmatched(node, econtext)))
 				{
-					/* no more unmatched tuples, but maybe there are nulls */
+					/* 没有更多未匹配元组了，但也许有空键元组 */
 					if (node->hj_NullOuterTupleStore)
 						node->hj_JoinState = HJ_FILL_OUTER_NULL_TUPLES;
 					else if (hashNode->null_tuple_store)
@@ -669,8 +626,8 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 				}
 
 				/*
-				 * Generate a fake join tuple with nulls for the outer tuple,
-				 * and return it if it passes the non-join quals.
+				 * 生成一个外表元组为 NULL 的虚拟连接元组，如果它通过了非连接过滤条件，
+				 * 则返回它。
 				 */
 				econtext->ecxt_outertuple = node->hj_NullOuterTupleSlot;
 
@@ -683,23 +640,21 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 			case HJ_FILL_OUTER_NULL_TUPLES:
 
 				/*
-				 * We have finished a batch, but we are doing left/full join,
-				 * so any null-keyed outer tuples have to be emitted before we
-				 * continue to the next batch.
+				 * 我们已经完成了一个批次，但由于正在执行左连接/全连接，因此在继续下一
+				 * 批次之前，必须先发出所有具有空连接键的外表元组。
 				 *
-				 * (We could delay this till the end of the join, but there
-				 * seems little percentage in that.)
+				 * （我们本可以将此推迟到连接结束，但似乎没什么好处。）
 				 *
-				 * We have to use tuplestore_gettupleslot_force because
-				 * hj_OuterTupleSlot may not be able to store a MinimalTuple.
+				 * 我们必须使用 tuplestore_gettupleslot_force，因为 hj_OuterTupleSlot
+				 * 可能无法存储 MinimalTuple。
 				 */
 				while (tuplestore_gettupleslot_force(node->hj_NullOuterTupleStore,
 													 true, false,
 													 node->hj_OuterTupleSlot))
 				{
 					/*
-					 * Generate a fake join tuple with nulls for the inner
-					 * tuple, and return it if it passes the non-join quals.
+					 * 生成一个内表元组为 NULL 的虚拟连接元组，如果它通过了非连接过滤条件，
+					 * 则返回它。
 					 */
 					econtext->ecxt_outertuple = node->hj_OuterTupleSlot;
 					econtext->ecxt_innertuple = node->hj_NullInnerTupleSlot;
@@ -711,15 +666,15 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 
 					ResetExprContext(econtext);
 
-					/* allow this loop to be cancellable */
+					/* 允许此循环可被取消 */
 					CHECK_FOR_INTERRUPTS();
 				}
 
-				/* We don't need the tuplestore any more, so discard it. */
+				/* 我们不再需要该 tuplestore，因此将其丢弃。 */
 				tuplestore_end(node->hj_NullOuterTupleStore);
 				node->hj_NullOuterTupleStore = NULL;
 
-				/* Fill inner tuples too if it's a full join, else advance. */
+				/* 如果是全连接，也填充内表元组，否则继续推进。 */
 				if (hashNode->null_tuple_store)
 					node->hj_JoinState = HJ_FILL_INNER_NULL_TUPLES;
 				else
@@ -729,20 +684,18 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 			case HJ_FILL_INNER_NULL_TUPLES:
 
 				/*
-				 * We have finished a batch, but we are doing
-				 * right/right-anti/full join, so any null-keyed inner tuples
-				 * have to be emitted before we continue to the next batch.
+				 * 我们已经完成了一个批次，但由于正在执行右连接/右反连接/全连接，因此在
+				 * 继续下一批次之前，必须先发出所有具有空连接键的内表元组。
 				 *
-				 * (We could delay this till the end of the join, but there
-				 * seems little percentage in that.)
+				 * （我们本可以将此推迟到连接结束，但似乎没什么好处。）
 				 */
 				while (tuplestore_gettupleslot(hashNode->null_tuple_store,
 											   true, false,
 											   node->hj_HashTupleSlot))
 				{
 					/*
-					 * Generate a fake join tuple with nulls for the outer
-					 * tuple, and return it if it passes the non-join quals.
+					 * 生成一个外表元组为 NULL 的虚拟连接元组，如果它通过了非连接过滤条件，
+					 * 则返回它。
 					 */
 					econtext->ecxt_outertuple = node->hj_NullOuterTupleSlot;
 					econtext->ecxt_innertuple = node->hj_HashTupleSlot;
@@ -754,33 +707,33 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 
 					ResetExprContext(econtext);
 
-					/* allow this loop to be cancellable */
+					/* 允许此循环可被取消 */
 					CHECK_FOR_INTERRUPTS();
 				}
 
 				/*
-				 * Ideally we'd discard the tuplestore now, but we can't
-				 * because we might need it for rescans.
+				 * 理想情况下我们现在就丢弃该 tuplestore，但不能这样做，因为重新扫描时
+				 * 可能会需要它。
 				 */
 
-				/* Now we can advance to the next batch. */
+				/* 现在可以推进到下一批次。 */
 				node->hj_JoinState = HJ_NEED_NEW_BATCH;
 				break;
 
 			case HJ_NEED_NEW_BATCH:
 
 				/*
-				 * Try to advance to next batch.  Done if there are no more.
+				 * 尝试推进到下一批次。如果没有更多批次，则完成。
 				 */
 				if (parallel)
 				{
 					if (!ExecParallelHashJoinNewBatch(node))
-						return NULL;	/* end of parallel-aware join */
+						return NULL;	/* 并行感知连接结束 */
 				}
 				else
 				{
 					if (!ExecHashJoinNewBatch(node))
-						return NULL;	/* end of parallel-oblivious join */
+						return NULL;	/* 非并行感知连接结束 */
 				}
 				node->hj_JoinState = HJ_NEED_NEW_OUTER;
 				break;
@@ -793,41 +746,39 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 }
 
 /* ----------------------------------------------------------------
- *		ExecHashJoin
+ * 		ExecHashJoin
  *
- *		Parallel-oblivious version.
+ * 		非并行感知版本。
  * ----------------------------------------------------------------
  */
-static TupleTableSlot *			/* return: a tuple or NULL */
+static TupleTableSlot *			/* 返回：元组或 NULL */
 ExecHashJoin(PlanState *pstate)
 {
 	/*
-	 * On sufficiently smart compilers this should be inlined with the
-	 * parallel-aware branches removed.
+	 * 在足够智能的编译器上，此调用应被内联，且并行感知分支会被移除。
 	 */
 	return ExecHashJoinImpl(pstate, false);
 }
 
 /* ----------------------------------------------------------------
- *		ExecParallelHashJoin
+ * 		ExecParallelHashJoin
  *
- *		Parallel-aware version.
+ * 		并行感知版本。
  * ----------------------------------------------------------------
  */
-static TupleTableSlot *			/* return: a tuple or NULL */
+static TupleTableSlot *			/* 返回：元组或 NULL */
 ExecParallelHashJoin(PlanState *pstate)
 {
 	/*
-	 * On sufficiently smart compilers this should be inlined with the
-	 * parallel-oblivious branches removed.
+	 * 在足够智能的编译器上，此调用应被内联，且非并行感知分支会被移除。
 	 */
 	return ExecHashJoinImpl(pstate, true);
 }
 
 /* ----------------------------------------------------------------
- *		ExecInitHashJoin
+ * 		ExecInitHashJoin
  *
- *		Init routine for HashJoin node.
+ * 		HashJoin 节点的初始化例程。
  * ----------------------------------------------------------------
  */
 HashJoinState *
@@ -840,37 +791,35 @@ ExecInitHashJoin(HashJoin *node, EState *estate, int eflags)
 				innerDesc;
 	const TupleTableSlotOps *ops;
 
-	/* check for unsupported flags */
+	/* 检查不支持的标志 */
 	Assert(!(eflags & (EXEC_FLAG_BACKWARD | EXEC_FLAG_MARK)));
 
 	/*
-	 * create state structure
+	 * 创建状态结构
 	 */
 	hjstate = makeNode(HashJoinState);
 	hjstate->js.ps.plan = (Plan *) node;
 	hjstate->js.ps.state = estate;
 
 	/*
-	 * See ExecHashJoinInitializeDSM() and ExecHashJoinInitializeWorker()
-	 * where this function may be replaced with a parallel version, if we
-	 * managed to launch a parallel query.
+	 * 参见 ExecHashJoinInitializeDSM() 和 ExecHashJoinInitializeWorker()，
+	 * 如果我们成功启动了并行查询，该函数可能会在那里被替换为并行版本。
 	 */
 	hjstate->js.ps.ExecProcNode = ExecHashJoin;
 	hjstate->js.jointype = node->join.jointype;
 
 	/*
-	 * Miscellaneous initialization
+	 * 杂项初始化
 	 *
-	 * create expression context for node
+	 * 为节点创建表达式上下文
 	 */
 	ExecAssignExprContext(estate, &hjstate->js.ps);
 
 	/*
-	 * initialize child nodes
+	 * 初始化子节点
 	 *
-	 * Note: we could suppress the REWIND flag for the inner input, which
-	 * would amount to betting that the hash will be a single batch.  Not
-	 * clear if this would be a win or not.
+	 * 注意：我们本可以抑制内表输入的 REWIND 标志，这相当于赌哈希表将是单批次。
+	 * 目前不清楚这是否会带来收益。
 	 */
 	outerNode = outerPlan(node);
 	hashNode = (Hash *) innerPlan(node);
@@ -881,25 +830,25 @@ ExecInitHashJoin(HashJoin *node, EState *estate, int eflags)
 	innerDesc = ExecGetResultType(innerPlanState(hjstate));
 
 	/*
-	 * Initialize result slot, type and projection.
+	 * 初始化结果槽、类型和投影。
 	 */
 	ExecInitResultTupleSlotTL(&hjstate->js.ps, &TTSOpsVirtual);
 	ExecAssignProjectionInfo(&hjstate->js.ps, NULL);
 
 	/*
-	 * tuple table initialization
+	 * 元组表初始化
 	 */
 	ops = ExecGetResultSlotOps(outerPlanState(hjstate), NULL);
 	hjstate->hj_OuterTupleSlot = ExecInitExtraTupleSlot(estate, outerDesc,
 														ops);
 
 	/*
-	 * detect whether we need only consider the first matching inner tuple
+	 * 检测是否只需考虑第一个匹配的内表元组
 	 */
 	hjstate->js.single_match = (node->join.inner_unique ||
 								node->join.jointype == JOIN_SEMI);
 
-	/* set up null tuples for outer joins, if needed */
+	/* 如果需要，为外连接设置空元组 */
 	switch (node->join.jointype)
 	{
 		case JOIN_INNER:
@@ -928,11 +877,10 @@ ExecInitHashJoin(HashJoin *node, EState *estate, int eflags)
 	}
 
 	/*
-	 * now for some voodoo.  our temporary tuple slot is actually the result
-	 * tuple slot of the Hash node (which is our inner plan).  we can do this
-	 * because Hash nodes don't return tuples via ExecProcNode() -- instead
-	 * the hash join node uses ExecScanHashBucket() to get at the contents of
-	 * the hash table.  -cim 6/9/91
+	 * 现在来点黑魔法。我们的临时元组槽实际上就是 Hash 节点（即我们的内表计划）
+	 * 的结果元组槽。我们之所以能这样做，是因为 Hash 节点不通过 ExecProcNode()
+	 * 返回元组——相反，哈希连接节点使用 ExecScanHashBucket() 来访问哈希表的内容。
+	 * -cim 6/9/91
 	 */
 	{
 		HashState  *hashstate = (HashState *) innerPlanState(hjstate);
@@ -948,10 +896,9 @@ ExecInitHashJoin(HashJoin *node, EState *estate, int eflags)
 		hjstate->hj_HashTupleSlot = slot;
 
 		/*
-		 * Build ExprStates to obtain hash values for either side of the join.
-		 * Note: must build the ExprStates before ExecHashTableCreate() so we
-		 * properly attribute any SubPlans that exist in the hash expressions
-		 * to the correct PlanState.
+		 * 构建 ExprState 以获取连接两侧的哈希值。注意：必须在 ExecHashTableCreate()
+		 * 之前构建 ExprState，以便将哈希表达式中存在的任何 SubPlan 正确归属到对应
+		 * 的 PlanState。
 		 */
 		nkeys = list_length(node->hashoperators);
 
@@ -960,8 +907,8 @@ ExecInitHashJoin(HashJoin *node, EState *estate, int eflags)
 		hash_strict = palloc_array(bool, nkeys);
 
 		/*
-		 * Determine the hash function for each side of the join for the given
-		 * join operator, and detect whether the join operator is strict.
+		 * 为给定的连接操作符确定连接每一侧的哈希函数，并检测该连接操作符是否是
+		 * 严格的。
 		 */
 		foreach(lc, node->hashoperators)
 		{
@@ -978,8 +925,7 @@ ExecInitHashJoin(HashJoin *node, EState *estate, int eflags)
 		}
 
 		/*
-		 * Build an ExprState to generate the hash value for the expressions
-		 * on the outer side of the join.
+		 * 构建一个 ExprState，用于为连接外表一侧的表达式生成哈希值。
 		 */
 		hjstate->hj_OuterHash =
 			ExecBuildHash32Expr(hjstate->js.ps.ps_ResultTupleDesc,
@@ -991,7 +937,7 @@ ExecInitHashJoin(HashJoin *node, EState *estate, int eflags)
 								&hjstate->js.ps,
 								0);
 
-		/* As above, but for the inner side of the join */
+		/* 同上，但针对连接的内表一侧 */
 		hashstate->hash_expr =
 			ExecBuildHash32Expr(hashstate->ps.ps_ResultTupleDesc,
 								hashstate->ps.resultops,
@@ -1002,13 +948,12 @@ ExecInitHashJoin(HashJoin *node, EState *estate, int eflags)
 								&hashstate->ps,
 								0);
 
-		/* Remember whether we need to save tuples with null join keys */
+		/* 记住是否需要保存连接键为空的元组 */
 		hjstate->hj_KeepNullTuples = HJ_FILL_OUTER(hjstate);
 		hashstate->keep_null_tuples = HJ_FILL_INNER(hjstate);
 
 		/*
-		 * Set up the skew table hash function while we have a record of the
-		 * first key's hash function Oid.
+		 * 趁着我们还有第一个键的哈希函数 Oid 的记录，设置倾斜表哈希函数。
 		 */
 		if (OidIsValid(hash->skewTable))
 		{
@@ -1017,14 +962,14 @@ ExecInitHashJoin(HashJoin *node, EState *estate, int eflags)
 			fmgr_info(outer_hashfuncid[0], hashstate->skew_hashfunction);
 		}
 
-		/* no need to keep these */
+		/* 无需保留这些 */
 		pfree(outer_hashfuncid);
 		pfree(inner_hashfuncid);
 		pfree(hash_strict);
 	}
 
 	/*
-	 * initialize child expressions
+	 * 初始化子表达式
 	 */
 	hjstate->js.ps.qual =
 		ExecInitQual(node->join.plan.qual, (PlanState *) hjstate);
@@ -1034,7 +979,7 @@ ExecInitHashJoin(HashJoin *node, EState *estate, int eflags)
 		ExecInitQual(node->hashclauses, (PlanState *) hjstate);
 
 	/*
-	 * initialize hash-specific info
+	 * 初始化哈希特有信息
 	 */
 	hjstate->hj_HashTable = NULL;
 	hjstate->hj_NullOuterTupleStore = NULL;
@@ -1053,9 +998,9 @@ ExecInitHashJoin(HashJoin *node, EState *estate, int eflags)
 }
 
 /* ----------------------------------------------------------------
- *		ExecEndHashJoin
+ * 		ExecEndHashJoin
  *
- *		clean up routine for HashJoin node
+ * 		HashJoin 节点的清理例程
  * ----------------------------------------------------------------
  */
 void
@@ -1064,8 +1009,8 @@ ExecEndHashJoin(HashJoinState *node)
 	HashState  *hashNode = castNode(HashState, innerPlanState(node));
 
 	/*
-	 * Free tuple stores if we made them (must do this before
-	 * ExecHashTableDestroy deletes hashCxt)
+	 * 如果我们创建了 tuplestore，则将其释放（必须在 ExecHashTableDestroy 删除
+	 * hashCxt 之前执行）
 	 */
 	if (node->hj_NullOuterTupleStore)
 	{
@@ -1079,7 +1024,7 @@ ExecEndHashJoin(HashJoinState *node)
 	}
 
 	/*
-	 * Free hash table
+	 * 释放哈希表
 	 */
 	if (node->hj_HashTable)
 	{
@@ -1088,7 +1033,7 @@ ExecEndHashJoin(HashJoinState *node)
 	}
 
 	/*
-	 * clean up subtrees
+	 * 清理子树
 	 */
 	ExecEndNode(outerPlanState(node));
 	ExecEndNode(innerPlanState(node));
@@ -1097,14 +1042,13 @@ ExecEndHashJoin(HashJoinState *node)
 /*
  * ExecHashJoinOuterGetTuple
  *
- *		get the next outer tuple for a parallel oblivious hashjoin: either by
- *		executing the outer plan node in the first pass, or from the temp
- *		files for the hashjoin batches.
+ * 		获取非并行感知哈希连接的下一个外表元组：第一遍通过执行外表计划节点
+ * 		获取，后续批次则从哈希连接批次的临时文件中读取。
  *
- * Returns a null slot if no more outer tuples (within the current batch).
+ * 如果没有更多外表元组（在当前批次内），则返回空槽。
  *
- * On success, the tuple's hash value is stored at *hashvalue --- this is
- * either originally computed, or re-read from the temp file.
+ * 成功时，元组的哈希值存储在 *hashvalue 中——它要么是最初计算的，要么是
+ * 从临时文件中重新读取的。
  */
 static TupleTableSlot *
 ExecHashJoinOuterGetTuple(PlanState *outerNode,
@@ -1115,11 +1059,10 @@ ExecHashJoinOuterGetTuple(PlanState *outerNode,
 	int			curbatch = hashtable->curbatch;
 	TupleTableSlot *slot;
 
-	if (curbatch == 0)			/* if it is the first pass */
+	if (curbatch == 0)			/* 如果是第一遍 */
 	{
 		/*
-		 * Check to see if first outer tuple was already fetched by
-		 * ExecHashJoin() and not used yet.
+		 * 检查第一个外表元组是否已经被 ExecHashJoin() 获取且尚未使用。
 		 */
 		slot = hjstate->hj_FirstOuterTupleSlot;
 		if (!TupIsNull(slot))
@@ -1132,7 +1075,7 @@ ExecHashJoinOuterGetTuple(PlanState *outerNode,
 			bool		isnull;
 
 			/*
-			 * We have to compute the tuple's hash value.
+			 * 我们必须计算该元组的哈希值。
 			 */
 			ExprContext *econtext = hjstate->js.ps.ps_ExprContext;
 
@@ -1146,23 +1089,22 @@ ExecHashJoinOuterGetTuple(PlanState *outerNode,
 
 			if (!isnull)
 			{
-				/* normal case with a non-null join key */
-				/* remember outer relation is not empty for possible rescan */
+				/* 具有非空连接键的正常情况 */
+				/* 记住外表关系非空，以备可能的重新扫描 */
 				hjstate->hj_OuterNotEmpty = true;
 
 				return slot;
 			}
 			else if (hjstate->hj_KeepNullTuples)
 			{
-				/* null join key, but we must save tuple to be emitted later */
+				/* 连接键为空，但我们必须保存元组以便稍后发出 */
 				if (hjstate->hj_NullOuterTupleStore == NULL)
 					hjstate->hj_NullOuterTupleStore = ExecHashBuildNullTupleStore(hashtable);
 				tuplestore_puttupleslot(hjstate->hj_NullOuterTupleStore, slot);
 			}
 
 			/*
-			 * That tuple couldn't match because of a NULL, so discard it and
-			 * continue with the next one.
+			 * 由于存在 NULL，该元组不可能匹配，因此丢弃它并继续处理下一个。
 			 */
 			slot = ExecProcNode(outerNode);
 		}
@@ -1172,8 +1114,7 @@ ExecHashJoinOuterGetTuple(PlanState *outerNode,
 		BufFile    *file = hashtable->outerBatchFile[curbatch];
 
 		/*
-		 * In outer-join cases, we could get here even though the batch file
-		 * is empty.
+		 * 在外连接情况下，即使批次文件为空，我们也可能到达这里。
 		 */
 		if (file == NULL)
 			return NULL;
@@ -1186,12 +1127,12 @@ ExecHashJoinOuterGetTuple(PlanState *outerNode,
 			return slot;
 	}
 
-	/* End of this batch */
+	/* 本批次结束 */
 	return NULL;
 }
 
 /*
- * ExecHashJoinOuterGetTuple variant for the parallel case.
+ * 并行场景下的 ExecHashJoinOuterGetTuple 变体。
  */
 static TupleTableSlot *
 ExecParallelHashJoinOuterGetTuple(PlanState *outerNode,
@@ -1203,9 +1144,8 @@ ExecParallelHashJoinOuterGetTuple(PlanState *outerNode,
 	TupleTableSlot *slot;
 
 	/*
-	 * In the Parallel Hash case we only run the outer plan directly for
-	 * single-batch hash joins.  Otherwise we have to go to batch files, even
-	 * for batch 0.
+	 * 在并行哈希情况下，我们仅对单批次哈希连接直接运行外表计划。否则，即使是
+	 * 批次 0，我们也必须使用批次文件。
 	 */
 	if (curbatch == 0 && hashtable->nbatch == 1)
 	{
@@ -1227,20 +1167,19 @@ ExecParallelHashJoinOuterGetTuple(PlanState *outerNode,
 
 			if (!isnull)
 			{
-				/* normal case with a non-null join key */
+				/* 具有非空连接键的正常情况 */
 				return slot;
 			}
 			else if (hjstate->hj_KeepNullTuples)
 			{
-				/* null join key, but we must save tuple to be emitted later */
+				/* 连接键为空，但我们必须保存元组以便稍后发出 */
 				if (hjstate->hj_NullOuterTupleStore == NULL)
 					hjstate->hj_NullOuterTupleStore = ExecHashBuildNullTupleStore(hashtable);
 				tuplestore_puttupleslot(hjstate->hj_NullOuterTupleStore, slot);
 			}
 
 			/*
-			 * That tuple couldn't match because of a NULL, so discard it and
-			 * continue with the next one.
+			 * 由于存在 NULL，该元组不可能匹配，因此丢弃它并继续处理下一个。
 			 */
 			slot = ExecProcNode(outerNode);
 		}
@@ -1263,7 +1202,7 @@ ExecParallelHashJoinOuterGetTuple(PlanState *outerNode,
 			ExecClearTuple(hjstate->hj_OuterTupleSlot);
 	}
 
-	/* End of this batch */
+	/* 本批次结束 */
 	hashtable->batches[curbatch].outer_eof = true;
 
 	return NULL;
@@ -1271,9 +1210,9 @@ ExecParallelHashJoinOuterGetTuple(PlanState *outerNode,
 
 /*
  * ExecHashJoinNewBatch
- *		switch to a new hashjoin batch
+ * 		切换到新的哈希连接批次
  *
- * Returns true if successful, false if there are no more batches.
+ * 如果成功则返回 true，如果没有更多批次则返回 false。
  */
 static bool
 ExecHashJoinNewBatch(HashJoinState *hjstate)
@@ -1291,20 +1230,17 @@ ExecHashJoinNewBatch(HashJoinState *hjstate)
 	if (curbatch > 0)
 	{
 		/*
-		 * We no longer need the previous outer batch file; close it right
-		 * away to free disk space.
+		 * 我们不再需要上一个外表批次文件；立即关闭它以释放磁盘空间。
 		 */
 		if (hashtable->outerBatchFile[curbatch])
 			BufFileClose(hashtable->outerBatchFile[curbatch]);
 		hashtable->outerBatchFile[curbatch] = NULL;
 	}
-	else						/* we just finished the first batch */
+	else						/* 我们刚刚完成第一个批次 */
 	{
 		/*
-		 * Reset some of the skew optimization state variables, since we no
-		 * longer need to consider skew tuples after the first batch. The
-		 * memory context reset we are about to do will release the skew
-		 * hashtable itself.
+		 * 重置部分倾斜优化状态变量，因为在第一批次之后我们不再需要考虑倾斜元组。
+		 * 即将执行的内存上下文重置将释放倾斜哈希表本身。
 		 */
 		hashtable->skewEnabled = false;
 		hashtable->skewBucket = NULL;
@@ -1314,22 +1250,18 @@ ExecHashJoinNewBatch(HashJoinState *hjstate)
 	}
 
 	/*
-	 * We can always skip over any batches that are completely empty on both
-	 * sides.  We can sometimes skip over batches that are empty on only one
-	 * side, but there are exceptions:
+	 * 我们总是可以跳过两侧都完全为空的任何批次。有时我们也可以跳过仅有一侧
+	 * 为空的批次，但存在以下例外：
 	 *
-	 * 1. In a left/full outer join, we have to process outer batches even if
-	 * the inner batch is empty.  Similarly, in a right/right-anti/full outer
-	 * join, we have to process inner batches even if the outer batch is
-	 * empty.
+	 * 1. 在左外连接/全外连接中，即使内表批次为空，我们也必须处理外表批次。
+	 * 同样，在右外连接/右反连接/全外连接中，即使外表批次为空，我们也必须处理
+	 * 内表批次。
 	 *
-	 * 2. If we have increased nbatch since the initial estimate, we have to
-	 * scan inner batches since they might contain tuples that need to be
-	 * reassigned to later inner batches.
+	 * 2. 如果自初始估算以来我们增加了 nbatch，就必须扫描内表批次，因为它们
+	 * 可能包含需要重新分配到后续内表批次的元组。
 	 *
-	 * 3. Similarly, if we have increased nbatch since starting the outer
-	 * scan, we have to rescan outer batches in case they contain tuples that
-	 * need to be reassigned.
+	 * 3. 同样，如果自开始扫描外表以来我们增加了 nbatch，就必须重新扫描外表
+	 * 批次，以防它们包含需要重新分配的元组。
 	 */
 	curbatch++;
 	while (curbatch < nbatch &&
@@ -1338,18 +1270,18 @@ ExecHashJoinNewBatch(HashJoinState *hjstate)
 	{
 		if (hashtable->outerBatchFile[curbatch] &&
 			HJ_FILL_OUTER(hjstate))
-			break;				/* must process due to rule 1 */
+			break;				/* 由于规则 1 必须处理 */
 		if (hashtable->innerBatchFile[curbatch] &&
 			HJ_FILL_INNER(hjstate))
-			break;				/* must process due to rule 1 */
+			break;				/* 由于规则 1 必须处理 */
 		if (hashtable->innerBatchFile[curbatch] &&
 			nbatch != hashtable->nbatch_original)
-			break;				/* must process due to rule 2 */
+			break;				/* 由于规则 2 必须处理 */
 		if (hashtable->outerBatchFile[curbatch] &&
 			nbatch != hashtable->nbatch_outstart)
-			break;				/* must process due to rule 3 */
-		/* We can ignore this batch. */
-		/* Release associated temp files right away. */
+			break;				/* 由于规则 3 必须处理 */
+		/* 我们可以忽略此批次。 */
+		/* 立即释放关联的临时文件。 */
 		if (hashtable->innerBatchFile[curbatch])
 			BufFileClose(hashtable->innerBatchFile[curbatch]);
 		hashtable->innerBatchFile[curbatch] = NULL;
@@ -1360,12 +1292,12 @@ ExecHashJoinNewBatch(HashJoinState *hjstate)
 	}
 
 	if (curbatch >= nbatch)
-		return false;			/* no more batches */
+		return false;			/* 没有更多批次了 */
 
 	hashtable->curbatch = curbatch;
 
 	/*
-	 * Reload the hash table with the new inner batch (which could be empty)
+	 * 用新的内表批次重新加载哈希表（可能为空）
 	 */
 	ExecHashTableReset(hashtable);
 
@@ -1384,22 +1316,21 @@ ExecHashJoinNewBatch(HashJoinState *hjstate)
 												 hjstate->hj_HashTupleSlot)))
 		{
 			/*
-			 * NOTE: some tuples may be sent to future batches.  Also, it is
-			 * possible for hashtable->nbatch to be increased here!
+			 * 注意：某些元组可能会被发送到未来的批次。此外，这里还有可能增加
+			 * hashtable->nbatch！
 			 */
 			ExecHashTableInsert(hashtable, slot, hashvalue);
 		}
 
 		/*
-		 * after we build the hash table, the inner batch file is no longer
-		 * needed
+		 * 在构建好哈希表之后，就不再需要内表批次文件了
 		 */
 		BufFileClose(innerFile);
 		hashtable->innerBatchFile[curbatch] = NULL;
 	}
 
 	/*
-	 * Rewind outer batch file (if present), so that we can start reading it.
+	 * 倒回外表批次文件（如果存在），以便开始读取。
 	 */
 	if (hashtable->outerBatchFile[curbatch] != NULL)
 	{
@@ -1413,8 +1344,8 @@ ExecHashJoinNewBatch(HashJoinState *hjstate)
 }
 
 /*
- * Choose a batch to work on, and attach to it.  Returns true if successful,
- * false if there are no more batches.
+ * 选择一个批次来处理并附加到它。如果成功则返回 true，如果没有更多批次
+ * 则返回 false。
  */
 static bool
 ExecParallelHashJoinNewBatch(HashJoinState *hjstate)
@@ -1424,17 +1355,16 @@ ExecParallelHashJoinNewBatch(HashJoinState *hjstate)
 	int			batchno;
 
 	/*
-	 * If we are a very slow worker, MultiExecParallelHash could have observed
-	 * build_barrier phase PHJ_BUILD_FREE and not bothered to set up batch
-	 * accessors.  In that case we must be done.
+	 * 如果我们是一个非常慢的工作进程，MultiExecParallelHash 可能已经观察到
+	 * build_barrier 处于 PHJ_BUILD_FREE 阶段而没有费心设置批次访问器。在那种
+	 * 情况下，我们一定已经完成了。
 	 */
 	if (hashtable->batches == NULL)
 		return false;
 
 	/*
-	 * If we were already attached to a batch, remember not to bother checking
-	 * it again, and detach from it (possibly freeing the hash table if we are
-	 * last to detach).
+	 * 如果我们已经附加到某个批次，记住不要再去检查它，并与其分离（如果我们是
+	 * 最后一个分离的，可能会释放哈希表）。
 	 */
 	if (hashtable->curbatch >= 0)
 	{
@@ -1443,9 +1373,8 @@ ExecParallelHashJoinNewBatch(HashJoinState *hjstate)
 	}
 
 	/*
-	 * Search for a batch that isn't done.  We use an atomic counter to start
-	 * our search at a different batch in every participant when there are
-	 * more batches than participants.
+	 * 搜索尚未完成的批次。当批次数量多于参与者数量时，我们使用原子计数器让
+	 * 每个参与者从不同的批次开始搜索。
 	 */
 	batchno = start_batchno =
 		pg_atomic_fetch_add_u32(&hashtable->parallel_state->distributor, 1) %
@@ -1466,20 +1395,20 @@ ExecParallelHashJoinNewBatch(HashJoinState *hjstate)
 			{
 				case PHJ_BATCH_ELECT:
 
-					/* One backend allocates the hash table. */
+					/* 由一个后端进程分配哈希表。 */
 					if (BarrierArriveAndWait(batch_barrier,
 											 WAIT_EVENT_HASH_BATCH_ELECT))
 						ExecParallelHashTableAlloc(hashtable, batchno);
 					pg_fallthrough;
 
 				case PHJ_BATCH_ALLOCATE:
-					/* Wait for allocation to complete. */
+					/* 等待分配完成。 */
 					BarrierArriveAndWait(batch_barrier,
 										 WAIT_EVENT_HASH_BATCH_ALLOCATE);
 					pg_fallthrough;
 
 				case PHJ_BATCH_LOAD:
-					/* Start (or join in) loading tuples. */
+					/* 开始（或加入）加载元组。 */
 					ExecParallelHashTableSetCurrentBatch(hashtable, batchno);
 					inner_tuples = hashtable->batches[batchno].inner_tuples;
 					sts_begin_parallel_scan(inner_tuples);
@@ -1501,14 +1430,10 @@ ExecParallelHashJoinNewBatch(HashJoinState *hjstate)
 				case PHJ_BATCH_PROBE:
 
 					/*
-					 * This batch is ready to probe.  Return control to
-					 * caller. We stay attached to batch_barrier so that the
-					 * hash table stays alive until everyone's finished
-					 * probing it, but no participant is allowed to wait at
-					 * this barrier again (or else a deadlock could occur).
-					 * All attached participants must eventually detach from
-					 * the barrier and one worker must advance the phase so
-					 * that the final phase is reached.
+					 * 此批次已准备好探测。将控制权返回给调用方。我们保持附加到 batch_barrier，
+					 * 以便哈希表在所有人都完成探测之前保持存活，但不允许任何参与者再次在此
+					 * 屏障上等待（否则可能发生死锁）。所有已附加的参与者最终都必须从该屏障
+					 * 分离，并且必须有一个工作进程推进阶段以达到最终阶段。
 					 */
 					ExecParallelHashTableSetCurrentBatch(hashtable, batchno);
 					sts_begin_parallel_scan(hashtable->batches[batchno].outer_tuples);
@@ -1517,16 +1442,12 @@ ExecParallelHashJoinNewBatch(HashJoinState *hjstate)
 				case PHJ_BATCH_SCAN:
 
 					/*
-					 * In principle, we could help scan for unmatched tuples,
-					 * since that phase is already underway (the thing we
-					 * can't do under current deadlock-avoidance rules is wait
-					 * for others to arrive at PHJ_BATCH_SCAN, because
-					 * PHJ_BATCH_PROBE emits tuples, but in this case we just
-					 * got here without waiting).  That is not yet done.  For
-					 * now, we just detach and go around again.  We have to
-					 * use ExecHashTableDetachBatch() because there's a small
-					 * chance we'll be the last to detach, and then we're
-					 * responsible for freeing memory.
+					 * 原则上，我们可以协助扫描未匹配的元组，因为该阶段已经在进行中（按照
+					 * 当前的死锁避免规则，我们不能做的是等待其他进程到达 PHJ_BATCH_SCAN，
+					 * 因为 PHJ_BATCH_PROBE 会发出元组，但在这种情况下我们无需等待就到了这里）。
+					 * 目前尚未实现这一点。现在我们只是分离并继续下一轮循环。我们必须使用
+					 * ExecHashTableDetachBatch()，因为有很小的概率我们会是最后一个分离的
+					 * 进程，到那时我们将负责释放内存。
 					 */
 					ExecParallelHashTableSetCurrentBatch(hashtable, batchno);
 					hashtable->batches[batchno].done = true;
@@ -1536,8 +1457,7 @@ ExecParallelHashJoinNewBatch(HashJoinState *hjstate)
 				case PHJ_BATCH_FREE:
 
 					/*
-					 * Already done.  Detach and go around again (if any
-					 * remain).
+					 * 已完成。分离并继续下一轮循环（如果还有剩余批次）。
 					 */
 					BarrierDetach(batch_barrier);
 					hashtable->batches[batchno].done = true;
@@ -1557,15 +1477,13 @@ ExecParallelHashJoinNewBatch(HashJoinState *hjstate)
 
 /*
  * ExecHashJoinSaveTuple
- *		save a tuple to a batch file.
+ * 		将元组保存到批次文件中。
  *
- * The data recorded in the file for each tuple is its hash value,
- * then the tuple in MinimalTuple format.
+ * 每个元组在文件中记录的数据先是其哈希值，然后是 MinimalTuple 格式的元组。
  *
- * fileptr points to a batch file in one of the hashtable arrays.
+ * fileptr 指向其中一个哈希表数组中的批次文件。
  *
- * The batch files (and their buffers) are allocated in the spill context
- * created for the hashtable.
+ * 批次文件（及其缓冲区）在为哈希表创建的溢出上下文（spill context）中分配。
  */
 void
 ExecHashJoinSaveTuple(MinimalTuple tuple, uint32 hashvalue,
@@ -1574,18 +1492,14 @@ ExecHashJoinSaveTuple(MinimalTuple tuple, uint32 hashvalue,
 	BufFile    *file = *fileptr;
 
 	/*
-	 * The batch file is lazily created. If this is the first tuple written to
-	 * this batch, the batch file is created and its buffer is allocated in
-	 * the spillCxt context, NOT in the batchCxt.
+	 * 批次文件是延迟创建的。如果这是写入此批次的第一个元组，则创建批次文件
+	 * 并在 spillCxt 上下文中（而不是 batchCxt 中）分配其缓冲区。
 	 *
-	 * During the build phase, buffered files are created for inner batches.
-	 * Each batch's buffered file is closed (and its buffer freed) after the
-	 * batch is loaded into memory during the outer side scan. Therefore, it
-	 * is necessary to allocate the batch file buffer in a memory context
-	 * which outlives the batch itself.
+	 * 在构建阶段，会为内表批次创建缓冲文件。每个批次的缓冲文件在扫描外表一侧
+	 * 期间将该批次加载到内存后就会关闭（并释放其缓冲区）。因此，有必要在比
+	 * 批次本身生命周期更长的内存上下文中分配批次文件缓冲区。
 	 *
-	 * Also, we use spillCxt instead of hashCxt for a better accounting of the
-	 * spilling memory consumption.
+	 * 此外，我们使用 spillCxt 而不是 hashCxt，以便更好地统计溢出内存消耗。
 	 */
 	if (file == NULL)
 	{
@@ -1603,10 +1517,9 @@ ExecHashJoinSaveTuple(MinimalTuple tuple, uint32 hashvalue,
 
 /*
  * ExecHashJoinGetSavedTuple
- *		read the next tuple from a batch file.  Return NULL if no more.
+ * 		从批次文件中读取下一个元组。如果没有更多元组，则返回 NULL。
  *
- * On success, *hashvalue is set to the tuple's hash value, and the tuple
- * itself is stored in the given slot.
+ * 成功时，*hashvalue 被设为该元组的哈希值，元组本身被存入指定的槽中。
  */
 static TupleTableSlot *
 ExecHashJoinGetSavedTuple(HashJoinState *hjstate,
@@ -1619,19 +1532,17 @@ ExecHashJoinGetSavedTuple(HashJoinState *hjstate,
 	MinimalTuple tuple;
 
 	/*
-	 * We check for interrupts here because this is typically taken as an
-	 * alternative code path to an ExecProcNode() call, which would include
-	 * such a check.
+	 * 我们在此检查中断，因为这通常是 ExecProcNode() 调用的替代代码路径，而
+	 * 后者会包含此类检查。
 	 */
 	CHECK_FOR_INTERRUPTS();
 
 	/*
-	 * Since both the hash value and the MinimalTuple length word are uint32,
-	 * we can read them both in one BufFileRead() call without any type
-	 * cheating.
+	 * 由于哈希值和 MinimalTuple 长度字都是 uint32，我们可以用一次
+	 * BufFileRead() 调用同时读取两者，无需任何类型技巧。
 	 */
 	nread = BufFileReadMaybeEOF(file, header, sizeof(header), true);
-	if (nread == 0)				/* end of file */
+	if (nread == 0)				/* 文件末尾 */
 	{
 		ExecClearTuple(tupleSlot);
 		return NULL;
@@ -1654,9 +1565,9 @@ ExecReScanHashJoin(HashJoinState *node)
 	PlanState  *innerPlan = innerPlanState(node);
 
 	/*
-	 * We're always going to rescan the outer rel, so drop the associated
-	 * null-keys tuplestore; we'll rebuild it during the rescan.  (Must do
-	 * this before ExecHashTableDestroy deletes hashCxt.)
+	 * 我们总是要重新扫描外表关系，因此丢弃关联的空键 tuplestore；我们将在
+	 * 重新扫描期间重建它。（必须在 ExecHashTableDestroy 删除 hashCxt 之前
+	 * 执行此操作。）
 	 */
 	if (node->hj_NullOuterTupleStore)
 	{
@@ -1665,11 +1576,9 @@ ExecReScanHashJoin(HashJoinState *node)
 	}
 
 	/*
-	 * In a multi-batch join, we currently have to do rescans the hard way,
-	 * primarily because batch temp files may have already been released. But
-	 * if it's a single-batch join, and there is no parameter change for the
-	 * inner subnode, then we can just re-use the existing hash table without
-	 * rebuilding it.
+	 * 在多批次连接中，目前我们必须以常规方式执行重新扫描，主要是因为批次临时
+	 * 文件可能已经被释放。但如果它是单批次连接，且内表子节点没有参数变化，
+	 * 那么我们就可以直接复用现有的哈希表，而无需重建它。
 	 */
 	if (node->hj_HashTable != NULL)
 	{
@@ -1681,56 +1590,51 @@ ExecReScanHashJoin(HashJoinState *node)
 			innerPlan->chgParam == NULL)
 		{
 			/*
-			 * Okay to reuse the hash table; needn't rescan inner, either.
+			 * 可以复用哈希表；也不需要重新扫描内表。
 			 *
-			 * However, if it's a right/right-anti/right-semi/full join, we'd
-			 * better reset the inner-tuple match flags contained in the
-			 * table.
+			 * 不过，如果它是右连接/右反连接/右半连接/全连接，我们最好重置表中包含的
+			 * 内表元组匹配标志。
 			 */
 			if (HJ_FILL_INNER(node) || node->js.jointype == JOIN_RIGHT_SEMI)
 				ExecHashTableResetMatchFlags(node->hj_HashTable);
 
 			/*
-			 * Also, we need to reset our state about the emptiness of the
-			 * outer relation, so that the new scan of the outer will update
-			 * it correctly if it turns out to be empty this time. (There's no
-			 * harm in clearing it now because ExecHashJoin won't need the
-			 * info.  In the other cases, where the hash table doesn't exist
-			 * or we are destroying it, we leave this state alone because
-			 * ExecHashJoin will need it the first time through.)
+			 * 此外，我们需要重置关于外表关系是否为空的状态，以便对外部的新扫描在这次
+			 * 发现为空时能够正确更新它。（现在清除它没有害处，因为 ExecHashJoin
+			 * 不需要该信息。在哈希表不存在或我们正在销毁它的其他情况下，我们保留该
+			 * 状态不变，因为 ExecHashJoin 在第一次进入时需要它。）
 			 */
 			node->hj_OuterNotEmpty = false;
 
 			/*
-			 * Also, rewind inner null-key tuplestore so that we can return
-			 * those tuples again.
+			 * 此外，倒回内表空键 tuplestore，以便我们能够再次返回那些元组。
 			 */
 			if (hashNode->null_tuple_store)
 				tuplestore_rescan(hashNode->null_tuple_store);
 
-			/* ExecHashJoin can skip the BUILD_HASHTABLE step */
+			/* ExecHashJoin 可以跳过 BUILD_HASHTABLE 步骤 */
 			node->hj_JoinState = HJ_NEED_NEW_OUTER;
 		}
 		else
 		{
-			/* must destroy and rebuild hash table */
+			/* 必须销毁并重建哈希表 */
 
-			/* accumulate stats from old hash table, if wanted */
-			/* (this should match ExecShutdownHash) */
+			/* 如果需要，从旧哈希表累积统计信息 */
+			/* （这应当与 ExecShutdownHash 一致） */
 			if (hashNode->ps.instrument && !hashNode->hinstrument)
 				hashNode->hinstrument = palloc0_object(HashInstrumentation);
 			if (hashNode->hinstrument)
 				ExecHashAccumInstrumentation(hashNode->hinstrument,
 											 hashNode->hashtable);
 
-			/* free inner null-key tuplestore before ExecHashTableDestroy */
+			/* 在 ExecHashTableDestroy 之前释放内表空键 tuplestore */
 			if (hashNode->null_tuple_store)
 			{
 				tuplestore_end(hashNode->null_tuple_store);
 				hashNode->null_tuple_store = NULL;
 			}
 
-			/* for safety, be sure to clear child plan node's pointer too */
+			/* 为安全起见，务必也清空子计划节点的指针 */
 			hashNode->hashtable = NULL;
 
 			ExecHashTableDestroy(node->hj_HashTable);
@@ -1738,15 +1642,14 @@ ExecReScanHashJoin(HashJoinState *node)
 			node->hj_JoinState = HJ_BUILD_HASHTABLE;
 
 			/*
-			 * if chgParam of subnode is not null then plan will be re-scanned
-			 * by first ExecProcNode.
+			 * 如果子节点的 chgParam 不为空，则首次 ExecProcNode 会重新扫描该计划。
 			 */
 			if (innerPlan->chgParam == NULL)
 				ExecReScan(innerPlan);
 		}
 	}
 
-	/* Always reset intra-tuple state */
+	/* 始终重置元组内状态 */
 	node->hj_CurHashValue = 0;
 	node->hj_CurBucketNo = 0;
 	node->hj_CurSkewBucketNo = INVALID_SKEW_BUCKET_NO;
@@ -1756,8 +1659,7 @@ ExecReScanHashJoin(HashJoinState *node)
 	node->hj_FirstOuterTupleSlot = NULL;
 
 	/*
-	 * if chgParam of subnode is not null then plan will be re-scanned by
-	 * first ExecProcNode.
+	 * 如果子节点的 chgParam 不为空，则首次 ExecProcNode 会重新扫描该计划。
 	 */
 	if (outerPlan->chgParam == NULL)
 		ExecReScan(outerPlan);
@@ -1769,9 +1671,8 @@ ExecShutdownHashJoin(HashJoinState *node)
 	if (node->hj_HashTable)
 	{
 		/*
-		 * Detach from shared state before DSM memory goes away.  This makes
-		 * sure that we don't have any pointers into DSM memory by the time
-		 * ExecEndHashJoin runs.
+		 * 在 DSM 内存消失之前与共享状态分离。这确保在 ExecEndHashJoin 运行时，
+		 * 我们不再持有任何指向 DSM 内存的指针。
 		 */
 		ExecHashTableDetachBatch(node->hj_HashTable);
 		ExecHashTableDetach(node->hj_HashTable);
@@ -1789,7 +1690,7 @@ ExecParallelHashJoinPartitionOuter(HashJoinState *hjstate)
 
 	Assert(hjstate->hj_FirstOuterTupleSlot == NULL);
 
-	/* Execute outer plan, writing all tuples to shared tuplestores. */
+	/* 执行外表计划，将所有元组写入共享 tuplestore。 */
 	for (;;)
 	{
 		bool		isnull;
@@ -1808,7 +1709,7 @@ ExecParallelHashJoinPartitionOuter(HashJoinState *hjstate)
 
 		if (!isnull)
 		{
-			/* normal case with a non-null join key */
+			/* 具有非空连接键的正常情况 */
 			int			batchno;
 			int			bucketno;
 			bool		shouldFree;
@@ -1824,17 +1725,17 @@ ExecParallelHashJoinPartitionOuter(HashJoinState *hjstate)
 		}
 		else if (hjstate->hj_KeepNullTuples)
 		{
-			/* null join key, but we must save tuple to be emitted later */
+			/* 连接键为空，但我们必须保存元组以便稍后发出 */
 			if (hjstate->hj_NullOuterTupleStore == NULL)
 				hjstate->hj_NullOuterTupleStore = ExecHashBuildNullTupleStore(hashtable);
 			tuplestore_puttupleslot(hjstate->hj_NullOuterTupleStore, slot);
 		}
-		/* else we can just discard the tuple immediately */
+		/* 否则我们可以直接立即丢弃该元组 */
 
 		CHECK_FOR_INTERRUPTS();
 	}
 
-	/* Make sure all outer partitions are readable by any backend. */
+	/* 确保所有外表分区都可由任意后端进程读取。 */
 	for (i = 0; i < hashtable->nbatch; ++i)
 		sts_end_write(hashtable->batches[i].outer_tuples);
 }
@@ -1854,8 +1755,8 @@ ExecHashJoinInitializeDSM(HashJoinState *state, ParallelContext *pcxt)
 	ParallelHashJoinState *pstate;
 
 	/*
-	 * Disable shared hash table mode if we failed to create a real DSM
-	 * segment, because that means that we don't have a DSA area to work with.
+	 * 如果无法创建真正的 DSM 段，则禁用共享哈希表模式，因为那意味着我们没有
+	 * 可用的 DSA 区域。
 	 */
 	if (pcxt->seg == NULL)
 		return;
@@ -1863,16 +1764,14 @@ ExecHashJoinInitializeDSM(HashJoinState *state, ParallelContext *pcxt)
 	ExecSetExecProcNode(&state->js.ps, ExecParallelHashJoin);
 
 	/*
-	 * Set up the state needed to coordinate access to the shared hash
-	 * table(s), using the plan node ID as the toc key.
+	 * 使用计划节点 ID 作为 toc 键，设置协调访问共享哈希表所需的状态。
 	 */
 	pstate = shm_toc_allocate(pcxt->toc, sizeof(ParallelHashJoinState));
 	shm_toc_insert(pcxt->toc, plan_node_id, pstate);
 
 	/*
-	 * Set up the shared hash join state with no batches initially.
-	 * ExecHashTableCreate() will prepare at least one later and set nbatch
-	 * and space_allowed.
+	 * 将共享哈希连接状态初始化为最初没有批次。ExecHashTableCreate() 稍后会
+	 * 至少准备一个批次，并设置 nbatch 和 space_allowed。
 	 */
 	pstate->nbatch = 0;
 	pstate->space_allowed = 0;
@@ -1890,18 +1789,18 @@ ExecHashJoinInitializeDSM(HashJoinState *state, ParallelContext *pcxt)
 	BarrierInit(&pstate->grow_batches_barrier, 0);
 	BarrierInit(&pstate->grow_buckets_barrier, 0);
 
-	/* Set up the space we'll use for shared temporary files. */
+	/* 设置用于共享临时文件的空间。 */
 	SharedFileSetInit(&pstate->fileset, pcxt->seg);
 
-	/* Initialize the shared state in the hash node. */
+	/* 初始化 Hash 节点中的共享状态。 */
 	hashNode = (HashState *) innerPlanState(state);
 	hashNode->parallel_state = pstate;
 }
 
 /* ----------------------------------------------------------------
- *		ExecHashJoinReInitializeDSM
+ * 		ExecHashJoinReInitializeDSM
  *
- *		Reset shared state before beginning a fresh scan.
+ * 		在开始新一轮扫描之前重置共享状态。
  * ----------------------------------------------------------------
  */
 void
@@ -1911,35 +1810,32 @@ ExecHashJoinReInitializeDSM(HashJoinState *state, ParallelContext *pcxt)
 	ParallelHashJoinState *pstate;
 	HashState  *hashNode;
 
-	/* Nothing to do if we failed to create a DSM segment. */
+	/* 如果无法创建 DSM 段，则无事可做。 */
 	if (pcxt->seg == NULL)
 		return;
 
 	pstate = shm_toc_lookup(pcxt->toc, plan_node_id, false);
 
 	/*
-	 * It would be possible to reuse the shared hash table in single-batch
-	 * cases by resetting and then fast-forwarding build_barrier to
-	 * PHJ_BUILD_FREE and batch 0's batch_barrier to PHJ_BATCH_PROBE, but
-	 * currently shared hash tables are already freed by now (by the last
-	 * participant to detach from the batch).  We could consider keeping it
-	 * around for single-batch joins.  We'd also need to adjust
-	 * finalize_plan() so that it doesn't record a dummy dependency for
-	 * Parallel Hash nodes, preventing the rescan optimization.  For now we
-	 * don't try.
+	 * 在单批次情况下，通过重置并快进 build_barrier 到 PHJ_BUILD_FREE、快进
+	 * 批次 0 的 batch_barrier 到 PHJ_BATCH_PROBE，是有可能复用共享哈希表的，
+	 * 但目前共享哈希表到现在已经被释放了（由最后一个从该批次分离的参与者释放）。
+	 * 我们可以考虑在单批次连接中保留它。我们还需要调整 finalize_plan()，使其
+	 * 不要为并行 Hash 节点记录虚拟依赖项，以免阻止重新扫描优化。目前我们暂不
+	 * 尝试。
 	 */
 
-	/* Detach, freeing any remaining shared memory. */
+	/* 分离，释放任何剩余的共享内存。 */
 	if (state->hj_HashTable != NULL)
 	{
 		ExecHashTableDetachBatch(state->hj_HashTable);
 		ExecHashTableDetach(state->hj_HashTable);
 	}
 
-	/* Clear any shared batch files. */
+	/* 清除任何共享批次文件。 */
 	SharedFileSetDeleteAll(&pstate->fileset);
 
-	/* We'd better clear our local null-key tuplestores, too. */
+	/* 我们最好也清除本地的空键 tuplestore。 */
 	if (state->hj_NullOuterTupleStore)
 	{
 		tuplestore_end(state->hj_NullOuterTupleStore);
@@ -1953,7 +1849,7 @@ ExecHashJoinReInitializeDSM(HashJoinState *state, ParallelContext *pcxt)
 	}
 
 
-	/* Reset build_barrier to PHJ_BUILD_ELECT so we can go around again. */
+	/* 将 build_barrier 重置为 PHJ_BUILD_ELECT，以便我们可以重新开始。 */
 	BarrierInit(&pstate->build_barrier, 0);
 }
 
@@ -1966,10 +1862,10 @@ ExecHashJoinInitializeWorker(HashJoinState *state,
 	ParallelHashJoinState *pstate =
 		shm_toc_lookup(pwcxt->toc, plan_node_id, false);
 
-	/* Attach to the space for shared temporary files. */
+	/* 附加到共享临时文件的空间。 */
 	SharedFileSetAttach(&pstate->fileset, pwcxt->seg);
 
-	/* Attach to the shared state in the hash node. */
+	/* 附加到 Hash 节点中的共享状态。 */
 	hashNode = (HashState *) innerPlanState(state);
 	hashNode->parallel_state = pstate;
 

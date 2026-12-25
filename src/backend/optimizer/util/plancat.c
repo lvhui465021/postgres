@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * plancat.c
- *	   routines for accessing the system catalogs
+ * 	   用于访问系统目录的例程
  *
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
@@ -54,13 +54,13 @@
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
 
-/* GUC parameter */
+/* GUC 参数 */
 int			constraint_exclusion = CONSTRAINT_EXCLUSION_PARTITION;
 
 typedef struct NotnullHashEntry
 {
-	Oid			relid;			/* OID of the relation */
-	Bitmapset  *notnullattnums; /* attnums of NOT NULL columns */
+	Oid			relid;			/* 关系的 OID */
+	Bitmapset  *notnullattnums; /* NOT NULL 列的 attnum */
 } NotnullHashEntry;
 
 
@@ -89,33 +89,30 @@ static void set_baserel_partition_constraint(Relation relation,
 
 /*
  * get_relation_info -
- *	  Retrieves catalog information for a given relation.
+ * 	  检索给定关系的系统目录信息。
  *
- * Given the Oid of the relation, return the following info into fields
- * of the RelOptInfo struct:
+ * 给定关系的 OID，将以下信息返回到 RelOptInfo 结构体的字段中：
  *
- *	min_attr	lowest valid AttrNumber
- *	max_attr	highest valid AttrNumber
- *	indexlist	list of IndexOptInfos for relation's indexes
- *	statlist	list of StatisticExtInfo for relation's statistic objects
- *	serverid	if it's a foreign table, the server OID
- *	fdwroutine	if it's a foreign table, the FDW function pointers
- *	pages		number of pages
- *	tuples		number of tuples
- *	rel_parallel_workers user-defined number of parallel workers
+ * 	min_attr	最小有效 AttrNumber
+ * 	max_attr	最大有效 AttrNumber
+ * 	indexlist	关系索引的 IndexOptInfo 列表
+ * 	statlist	关系统计对象的 StatisticExtInfo 列表
+ * 	serverid	如果是外部表，则为服务器 OID
+ * 	fdwroutine	如果是外部表，则为 FDW 函数指针
+ * 	pages		页数
+ * 	tuples		元组数
+ * 	rel_parallel_workers 用户定义的并行工作进程数
  *
- * Also, add information about the relation's foreign keys to root->fkey_list.
+ * 此外，将有关该关系外键的信息添加到 root->fkey_list。
  *
- * Also, initialize the attr_needed[] and attr_widths[] arrays.  In most
- * cases these are left as zeroes, but sometimes we need to compute attr
- * widths here, and we may as well cache the results for costsize.c.
+ * 此外，初始化 attr_needed[] 和 attr_widths[] 数组。在大多数情况下它们
+ * 保留为零，但有时需要在此处计算属性宽度，我们不妨将结果缓存供 costsize.c
+ * 使用。
  *
- * If inhparent is true, all we need to do is set up the attr arrays:
- * the RelOptInfo actually represents the appendrel formed by an inheritance
- * tree, and so the parent rel's physical size and index information isn't
- * important for it, however, for partitioned tables, we do populate the
- * indexlist as the planner uses unique indexes as unique proofs for certain
- * optimizations.
+ * 如果 inhparent 为 true，只需设置属性数组即可：RelOptInfo 实际上表示由
+ * 继承树形成的 appendrel，因此父关系自身的物理大小和索引信息对它并不重要；
+ * 不过，对于分区表，我们确实会填充 indexlist，因为规划器会将唯一索引作为
+ * 某些优化的唯一性证明。
  */
 void
 get_relation_info(PlannerInfo *root, Oid relationObjectId, bool inhparent,
@@ -127,18 +124,15 @@ get_relation_info(PlannerInfo *root, Oid relationObjectId, bool inhparent,
 	List	   *indexinfos = NIL;
 
 	/*
-	 * We need not lock the relation since it was already locked, either by
-	 * the rewriter or when expand_inherited_rtentry() added it to the query's
-	 * rangetable.
+	 * 无需锁定该关系，因为它已由重写器锁定，或在 expand_inherited_rtentry()
+	 * 将其添加到查询的范围表时已锁定。
 	 */
 	relation = table_open(relationObjectId, NoLock);
 
 	/*
-	 * Relations without a table AM can be used in a query only if they are of
-	 * special-cased relkinds.  This check prevents us from crashing later if,
-	 * for example, a view's ON SELECT rule has gone missing.  Note that
-	 * table_open() already rejected indexes and composite types; spell the
-	 * error the same way it does.
+	 * 没有表 AM 的关系只有在属于特殊处理的 relkind 时才可用于查询。此检查
+	 * 防止我们稍后崩溃（例如当视图的 ON SELECT 规则丢失时）。注意，
+	 * table_open() 已经拒绝了索引和复合类型；此处采用与它相同的错误表述。
 	 */
 	if (!relation->rd_tableam)
 	{
@@ -151,7 +145,7 @@ get_relation_info(PlannerInfo *root, Oid relationObjectId, bool inhparent,
 					 errdetail_relkind_not_supported(relation->rd_rel->relkind)));
 	}
 
-	/* Temporary and unlogged relations are inaccessible during recovery. */
+	/* 临时关系和未记录日志的关系在恢复期间不可访问。 */
 	if (!RelationIsPermanent(relation) && RecoveryInProgress())
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
@@ -168,36 +162,30 @@ get_relation_info(PlannerInfo *root, Oid relationObjectId, bool inhparent,
 		palloc0((rel->max_attr - rel->min_attr + 1) * sizeof(int32));
 
 	/*
-	 * Record which columns are defined as NOT NULL.  We leave this
-	 * unpopulated for non-partitioned inheritance parent relations as it's
-	 * ambiguous as to what it means.  Some child tables may have a NOT NULL
-	 * constraint for a column while others may not.  We could work harder and
-	 * build a unioned set of all child relations notnullattnums, but there's
-	 * currently no need.  The RelOptInfo corresponding to the !inh
-	 * RangeTblEntry does get populated.
+	 * 记录哪些列定义为 NOT NULL。对于非分区继承父关系，我们不填充此字段，因为
+	 * 其含义存在歧义：某些子表可能对某列有 NOT NULL 约束，而其他子表可能没有。
+	 * 我们可以更进一步构建所有子关系 notnullattnums 的并集，但目前没有这个需要。
+	 * 对应 !inh RangeTblEntry 的 RelOptInfo 会被填充。
 	 */
 	if (!inhparent || relation->rd_rel->relkind == RELKIND_PARTITIONED_TABLE)
 		rel->notnullattnums = find_relation_notnullatts(root, relationObjectId);
 
 	/*
-	 * Estimate relation size --- unless it's an inheritance parent, in which
-	 * case the size we want is not the rel's own size but the size of its
-	 * inheritance tree.  That will be computed in set_append_rel_size().
+	 * 估算关系大小 --- 除非它是继承父关系，在那种情况下我们想要的大小不是该
+	 * 关系自身的大小，而是其继承树的大小。那将在 set_append_rel_size() 中计算。
 	 */
 	if (!inhparent)
 		estimate_rel_size(relation, rel->attr_widths - rel->min_attr,
 						  &rel->pages, &rel->tuples, &rel->allvisfrac);
 
-	/* Retrieve the parallel_workers reloption, or -1 if not set. */
+	/* 获取 parallel_workers reloption，如果未设置则为 -1。 */
 	rel->rel_parallel_workers = RelationGetParallelWorkers(relation, -1);
 
 	/*
-	 * Make list of indexes.  Ignore indexes on system catalogs if told to.
-	 * Don't bother with indexes from traditional inheritance parents.  For
-	 * partitioned tables, we need a list of at least unique indexes as these
-	 * serve as unique proofs for certain planner optimizations.  However,
-	 * let's not discriminate here and just record all partitioned indexes
-	 * whether they're unique indexes or not.
+	 * 构建索引列表。如果收到指示，则忽略系统目录上的索引。不要理会传统继承
+	 * 父表上的索引。对于分区表，至少需要一个唯一索引列表，因为它们用作某些
+	 * 规划器优化的唯一性证明。不过，此处不做区分，直接记录所有分区索引，无论
+	 * 是否为唯一索引。
 	 */
 	if ((inhparent && relation->rd_rel->relkind != RELKIND_PARTITIONED_TABLE)
 		|| (IgnoreSystemIndexes && IsSystemRelation(relation)))
@@ -214,12 +202,10 @@ get_relation_info(PlannerInfo *root, Oid relationObjectId, bool inhparent,
 		indexoidlist = RelationGetIndexList(relation);
 
 		/*
-		 * For each index, we get the same type of lock that the executor will
-		 * need, and do not release it.  This saves a couple of trips to the
-		 * shared lock manager while not creating any real loss of
-		 * concurrency, because no schema changes could be happening on the
-		 * index while we hold lock on the parent rel, and no lock type used
-		 * for queries blocks any other kind of index operation.
+		 * 对于每个索引，获取与执行器所需相同的锁类型，并且不释放它。这省去了几趟
+		 * 访问共享锁管理器的开销，同时不会造成真正的并发性损失，因为在我们持有父
+		 * 关系上的锁期间，索引上不可能发生任何模式更改，而且用于查询的锁类型都不
+		 * 会阻塞任何其他类型的索引操作。
 		 */
 		lmode = root->simple_rte_array[varno]->rellockmode;
 
@@ -235,17 +221,15 @@ get_relation_info(PlannerInfo *root, Oid relationObjectId, bool inhparent,
 			int			i;
 
 			/*
-			 * Extract info from the relation descriptor for the index.
+			 * 从索引的关系描述符中提取信息。
 			 */
 			indexRelation = index_open(indexoid, lmode);
 			index = indexRelation->rd_index;
 
 			/*
-			 * Ignore invalid indexes, since they can't safely be used for
-			 * queries.  Note that this is OK because the data structure we
-			 * are constructing is only used by the planner --- the executor
-			 * still needs to insert into "invalid" indexes, if they're marked
-			 * indisready.
+			 * 忽略无效索引，因为无法安全地将它们用于查询。注意，这是可以接受的，
+			 * 因为我们正在构建的数据结构仅由规划器使用 --- 如果索引被标记为
+			 * indisready，执行器仍需要向"无效"索引中插入数据。
 			 */
 			if (!index->indisvalid)
 			{
@@ -254,9 +238,8 @@ get_relation_info(PlannerInfo *root, Oid relationObjectId, bool inhparent,
 			}
 
 			/*
-			 * If the index is valid, but cannot yet be used, ignore it; but
-			 * mark the plan we are generating as transient. See
-			 * src/backend/access/heap/README.HOT for discussion.
+			 * 如果索引有效但尚不能使用，则忽略它；但将正在生成的计划标记为瞬态计划。
+			 * 相关讨论见 src/backend/access/heap/README.HOT。
 			 */
 			if (index->indcheckxmin &&
 				!TransactionIdPrecedes(HeapTupleHeaderGetXmin(indexRelation->rd_indextuple->t_data),
@@ -298,12 +281,11 @@ get_relation_info(PlannerInfo *root, Oid relationObjectId, bool inhparent,
 			info->relam = indexRelation->rd_rel->relam;
 
 			/*
-			 * We don't have an AM for partitioned indexes, so we'll just
-			 * NULLify the AM related fields for those.
+			 * 分区索引没有访问方法（AM），因此将其 AM 相关字段置为 NULL。
 			 */
 			if (indexRelation->rd_rel->relkind != RELKIND_PARTITIONED_INDEX)
 			{
-				/* We copy just the fields we need, not all of rd_indam */
+				/* 仅复制所需字段，而非整个 rd_indam */
 				amroutine = indexRelation->rd_indam;
 				info->amcanorderbyop = amroutine->amcanorderbyop;
 				info->amoptionalkey = amroutine->amoptionalkey;
@@ -318,17 +300,16 @@ get_relation_info(PlannerInfo *root, Oid relationObjectId, bool inhparent,
 				info->amcostestimate = amroutine->amcostestimate;
 				Assert(info->amcostestimate != NULL);
 
-				/* Fetch index opclass options */
+				/* 获取索引操作符类选项 */
 				info->opclassoptions = RelationGetIndexAttOptions(indexRelation, true);
 
 				/*
-				 * Fetch the ordering information for the index, if any.
+				 * 获取索引的排序信息（如果有）。
 				 */
 				if (info->relam == BTREE_AM_OID)
 				{
 					/*
-					 * If it's a btree index, we can use its opfamily OIDs
-					 * directly as the sort ordering opfamily OIDs.
+					 * 如果是 B-树索引，可以直接将其操作符族 OID 用作排序操作符族 OID。
 					 */
 					Assert(amroutine->amcanorder);
 
@@ -347,15 +328,11 @@ get_relation_info(PlannerInfo *root, Oid relationObjectId, bool inhparent,
 				else if (amroutine->amcanorder)
 				{
 					/*
-					 * Otherwise, identify the corresponding btree opfamilies
-					 * by trying to map this index's "<" operators into btree.
-					 * Since "<" uniquely defines the behavior of a sort
-					 * order, this is a sufficient test.
+					 * 否则，通过尝试将此索引的 "<" 操作符映射到 B-树来识别对应的 B-树
+					 * 操作符族。由于 "<" 唯一定义了排序顺序的行为，这是一个充分的测试。
 					 *
-					 * XXX This method is rather slow and complicated.  It'd
-					 * be better to have a way to explicitly declare the
-					 * corresponding btree opfamily for each opfamily of the
-					 * other index type.
+					 * XXX 此方法相当慢且复杂。如果能有一种方法为其他索引类型的每个操作符族
+					 * 显式声明对应的 B-树操作符族，会更好。
 					 */
 					info->sortopfamily = palloc_array(Oid, nkeycolumns);
 					info->reverse_sort = palloc_array(bool, nkeycolumns);
@@ -384,12 +361,12 @@ get_relation_info(PlannerInfo *root, Oid relationObjectId, bool inhparent,
 							opcintype == info->opcintype[i] &&
 							cmptype == COMPARE_LT)
 						{
-							/* Successful mapping */
+							/* 映射成功 */
 							info->sortopfamily[i] = opfamily;
 						}
 						else
 						{
-							/* Fail ... quietly treat index as unordered */
+							/* 失败... 静默地将该索引视为无序 */
 							info->sortopfamily = NULL;
 							info->reverse_sort = NULL;
 							info->nulls_first = NULL;
@@ -422,15 +399,11 @@ get_relation_info(PlannerInfo *root, Oid relationObjectId, bool inhparent,
 			}
 
 			/*
-			 * Fetch the index expressions and predicate, if any.  We must
-			 * modify the copies we obtain from the relcache to have the
-			 * correct varno for the parent relation, so that they match up
-			 * correctly against qual clauses.
+			 * 获取索引表达式和谓词（如果有）。必须修改从 relcache 获取的副本，使其
+			 * 具有父关系的正确 varno，以便与 qual 子句正确匹配。
 			 *
-			 * After fixing the varnos, we need to run the index expressions
-			 * and predicate through const-simplification again, using a valid
-			 * "root".  This ensures that NullTest quals for Vars can be
-			 * properly reduced.
+			 * 修正 varno 后，需要使用有效的 "root" 再次对索引表达式和谓词运行
+			 * 常量化简。这可确保 Var 的 NullTest qual 能正确化简。
 			 */
 			info->indexprs = RelationGetIndexExpressions(indexRelation);
 			info->indpred = RelationGetIndexPredicate(indexRelation);
@@ -453,23 +426,20 @@ get_relation_info(PlannerInfo *root, Oid relationObjectId, bool inhparent,
 				info->indpred = make_ands_implicit((Expr *) info->indpred);
 			}
 
-			/* Build targetlist using the completed indexprs data */
+			/* 使用已完成的 indexprs 数据构建目标列表 */
 			info->indextlist = build_index_tlist(root, info, relation);
 
-			info->indrestrictinfo = NIL;	/* set later, in indxpath.c */
-			info->predOK = false;	/* set later, in indxpath.c */
+			info->indrestrictinfo = NIL;	/* 稍后在 indxpath.c 中设置 */
+			info->predOK = false;	/* 稍后在 indxpath.c 中设置 */
 			info->unique = index->indisunique;
 			info->nullsnotdistinct = index->indnullsnotdistinct;
 			info->immediate = index->indimmediate;
 			info->hypothetical = false;
 
 			/*
-			 * Estimate the index size.  If it's not a partial index, we lock
-			 * the number-of-tuples estimate to equal the parent table; if it
-			 * is partial then we have to use the same methods as we would for
-			 * a table, except we can be sure that the index is not larger
-			 * than the table.  We must ignore partitioned indexes here as
-			 * there are not physical indexes.
+			 * 估算索引大小。如果不是部分索引，则将元组数估算值锁定为等于父表；如果
+			 * 是部分索引，则必须使用与表相同的方法，但可以确定索引不大于表。此处必须
+			 * 忽略分区索引，因为它们不是物理索引。
 			 */
 			if (indexRelation->rd_rel->relkind != RELKIND_PARTITIONED_INDEX)
 			{
@@ -489,7 +459,7 @@ get_relation_info(PlannerInfo *root, Oid relationObjectId, bool inhparent,
 				}
 
 				/*
-				 * Get tree height while we have the index open
+				 * 在索引处于打开状态时获取树高度
 				 */
 				if (amroutine->amgettreeheight)
 				{
@@ -497,13 +467,13 @@ get_relation_info(PlannerInfo *root, Oid relationObjectId, bool inhparent,
 				}
 				else
 				{
-					/* For other index types, just set it to "unknown" for now */
+					/* 对于其他索引类型，目前直接设为 "unknown" */
 					info->tree_height = -1;
 				}
 			}
 			else
 			{
-				/* Zero these out for partitioned indexes */
+				/* 对于分区索引将这些字段清零 */
 				info->pages = 0;
 				info->tuples = 0.0;
 				info->tree_height = -1;
@@ -512,11 +482,10 @@ get_relation_info(PlannerInfo *root, Oid relationObjectId, bool inhparent,
 			index_close(indexRelation, NoLock);
 
 			/*
-			 * We've historically used lcons() here.  It'd make more sense to
-			 * use lappend(), but that causes the planner to change behavior
-			 * in cases where two indexes seem equally attractive.  For now,
-			 * stick with lcons() --- few tables should have so many indexes
-			 * that the O(N^2) behavior of lcons() is really a problem.
+			 * 历史上此处一直使用 lcons()。使用 lappend() 会更合理，但在两个索引看
+			 * 起来同样有吸引力的情况下，那会导致规划器行为发生变化。目前继续保留
+			 * lcons() --- 极少有表拥有多到使 lcons() 的 O(N^2) 行为真正成为问题的
+			 * 索引数量。
 			 */
 			indexinfos = lcons(info, indexinfos);
 		}
@@ -528,13 +497,13 @@ get_relation_info(PlannerInfo *root, Oid relationObjectId, bool inhparent,
 
 	rel->statlist = get_relation_statistics(root, rel, relation);
 
-	/* Grab foreign-table info using the relcache, while we have it */
+	/* 在 relcache 条目仍打开时，从中获取外部表信息 */
 	if (relation->rd_rel->relkind == RELKIND_FOREIGN_TABLE)
 	{
-		/* Check if the access to foreign tables is restricted */
+		/* 检查对外部表的访问是否受限 */
 		if (unlikely((restrict_nonsystem_relation_kind & RESTRICT_RELKIND_FOREIGN_TABLE) != 0))
 		{
-			/* there must not be built-in foreign tables */
+			/* 不得存在内置外部表 */
 			Assert(RelationGetRelid(relation) >= FirstNormalObjectId);
 
 			ereport(ERROR,
@@ -551,18 +520,17 @@ get_relation_info(PlannerInfo *root, Oid relationObjectId, bool inhparent,
 		rel->fdwroutine = NULL;
 	}
 
-	/* Collect info about relation's foreign keys, if relevant */
+	/* 收集有关关系外键的信息（如果相关） */
 	get_relation_foreign_keys(root, rel, relation, inhparent);
 
-	/* Collect info about functions implemented by the rel's table AM. */
+	/* 收集有关该关系表 AM 所实现函数的信息。 */
 	if (relation->rd_tableam &&
 		relation->rd_tableam->scan_set_tidrange != NULL &&
 		relation->rd_tableam->scan_getnextslot_tidrange != NULL)
 		rel->amflags |= AMFLAG_HAS_TID_RANGE;
 
 	/*
-	 * Collect info about relation's partitioning scheme, if any. Only
-	 * inheritance parents may be partitioned.
+	 * 收集有关关系分区方案的信息（如果有）。只有继承父关系才能是分区表。
 	 */
 	if (inhparent && relation->rd_rel->relkind == RELKIND_PARTITIONED_TABLE)
 		set_relation_partition_info(root, rel, relation);
@@ -572,13 +540,12 @@ get_relation_info(PlannerInfo *root, Oid relationObjectId, bool inhparent,
 
 /*
  * get_relation_foreign_keys -
- *	  Retrieves foreign key information for a given relation.
+ * 	  检索给定关系的外键信息。
  *
- * ForeignKeyOptInfos for relevant foreign keys are created and added to
- * root->fkey_list.  We do this now while we have the relcache entry open.
- * We could sometimes avoid making useless ForeignKeyOptInfos if we waited
- * until all RelOptInfos have been built, but the cost of re-opening the
- * relcache entries would probably exceed any savings.
+ * 为相关外键创建 ForeignKeyOptInfo 并添加到 root->fkey_list。我们在仍持有
+ * 打开的 relcache 条目时完成此事。如果等到所有 RelOptInfo 都构建完毕，
+ * 有时可以避免创建无用的 ForeignKeyOptInfo，但重新打开 relcache 条目的
+ * 代价可能会超过任何节省。
  */
 static void
 get_relation_foreign_keys(PlannerInfo *root, RelOptInfo *rel,
@@ -589,41 +556,35 @@ get_relation_foreign_keys(PlannerInfo *root, RelOptInfo *rel,
 	ListCell   *lc;
 
 	/*
-	 * If it's not a baserel, we don't care about its FKs.  Also, if the query
-	 * references only a single relation, we can skip the lookup since no FKs
-	 * could satisfy the requirements below.
+	 * 如果它不是基关系，就不关心其外键。此外，如果查询仅引用单个关系，可以
+	 * 跳过查找，因为没有任何外键能满足下方的要求。
 	 */
 	if (rel->reloptkind != RELOPT_BASEREL ||
 		list_length(rtable) < 2)
 		return;
 
 	/*
-	 * If it's the parent of an inheritance tree, ignore its FKs.  We could
-	 * make useful FK-based deductions if we found that all members of the
-	 * inheritance tree have equivalent FK constraints, but detecting that
-	 * would require code that hasn't been written.
+	 * 如果它是继承树的父关系，则忽略其外键。如果我们发现继承树的所有成员都
+	 * 具有等价的外键约束，本可以做出基于外键的有用推导，但检测这一点所需的
+	 * 代码尚未编写。
 	 */
 	if (inhparent)
 		return;
 
 	/*
-	 * Extract data about relation's FKs from the relcache.  Note that this
-	 * list belongs to the relcache and might disappear in a cache flush, so
-	 * we must not do any further catalog access within this function.
+	 * 从 relcache 中提取有关关系外键的数据。注意，该列表属于 relcache，可能
+	 * 会在缓存刷新时消失，因此在本函数内不得执行任何进一步的目录访问。
 	 */
 	cachedfkeys = RelationGetFKeyList(relation);
 
 	/*
-	 * Figure out which FKs are of interest for this query, and create
-	 * ForeignKeyOptInfos for them.  We want only FKs that reference some
-	 * other RTE of the current query.  In queries containing self-joins,
-	 * there might be more than one other RTE for a referenced table, and we
-	 * should make a ForeignKeyOptInfo for each occurrence.
+	 * 找出此查询所关注的外键，并为它们创建 ForeignKeyOptInfo。我们仅需要引用
+	 * 当前查询中其他某个 RTE 的外键。在包含自连接的查询中，被引用表可能对应
+	 * 多个其他 RTE，应为每次出现都创建一个 ForeignKeyOptInfo。
 	 *
-	 * Ideally, we would ignore RTEs that correspond to non-baserels, but it's
-	 * too hard to identify those here, so we might end up making some useless
-	 * ForeignKeyOptInfos.  If so, match_foreign_keys_to_quals() will remove
-	 * them again.
+	 * 理想情况下，会忽略对应于非基关系的 RTE，但在这里识别它们太困难，因此
+	 * 最终可能会创建一些无用的 ForeignKeyOptInfo。果真如此，
+	 * match_foreign_keys_to_quals() 会再次移除它们。
 	 */
 	foreach(lc, cachedfkeys)
 	{
@@ -631,14 +592,14 @@ get_relation_foreign_keys(PlannerInfo *root, RelOptInfo *rel,
 		Index		rti;
 		ListCell   *lc2;
 
-		/* conrelid should always be that of the table we're considering */
+		/* conrelid 应始终等于正在考虑的表的 OID */
 		Assert(cachedfk->conrelid == RelationGetRelid(relation));
 
-		/* skip constraints currently not enforced */
+		/* 跳过当前未强制执行的约束 */
 		if (!cachedfk->conenforced)
 			continue;
 
-		/* Scan to find other RTEs matching confrelid */
+		/* 扫描以查找与 confrelid 匹配的其他 RTE */
 		rti = 0;
 		foreach(lc2, rtable)
 		{
@@ -646,18 +607,18 @@ get_relation_foreign_keys(PlannerInfo *root, RelOptInfo *rel,
 			ForeignKeyOptInfo *info;
 
 			rti++;
-			/* Ignore if not the correct table */
+			/* 如果不是正确的表则忽略 */
 			if (rte->rtekind != RTE_RELATION ||
 				rte->relid != cachedfk->confrelid)
 				continue;
-			/* Ignore if it's an inheritance parent; doesn't really match */
+			/* 如果是继承父关系则忽略；它并不真正匹配 */
 			if (rte->inh)
 				continue;
-			/* Ignore self-referential FKs; we only care about joins */
+			/* 忽略自引用外键；我们只关心连接 */
 			if (rti == rel->relid)
 				continue;
 
-			/* OK, let's make an entry */
+			/* 确定，创建一个条目 */
 			info = makeNode(ForeignKeyOptInfo);
 			info->con_relid = rel->relid;
 			info->ref_relid = rti;
@@ -665,7 +626,7 @@ get_relation_foreign_keys(PlannerInfo *root, RelOptInfo *rel,
 			memcpy(info->conkey, cachedfk->conkey, sizeof(info->conkey));
 			memcpy(info->confkey, cachedfk->confkey, sizeof(info->confkey));
 			memcpy(info->conpfeqop, cachedfk->conpfeqop, sizeof(info->conpfeqop));
-			/* zero out fields to be filled by match_foreign_keys_to_quals */
+			/* 将待由 match_foreign_keys_to_quals 填充的字段清零 */
 			info->nmatched_ec = 0;
 			info->nconst_ec = 0;
 			info->nmatched_rcols = 0;
@@ -681,10 +642,10 @@ get_relation_foreign_keys(PlannerInfo *root, RelOptInfo *rel,
 
 /*
  * get_relation_notnullatts -
- *	  Retrieves column not-null constraint information for a given relation.
+ * 	  检索给定关系的列 NOT NULL 约束信息。
  *
- * We do this while we have the relcache entry open, and store the column
- * not-null constraint information in a hash table based on the relation OID.
+ * 我们在 relcache 条目仍打开时完成此事，并将列 NOT NULL 约束信息存储在
+ * 按关系 OID 索引的哈希表中。
  */
 void
 get_relation_notnullatts(PlannerInfo *root, Relation relation)
@@ -694,12 +655,12 @@ get_relation_notnullatts(PlannerInfo *root, Relation relation)
 	bool		found;
 	Bitmapset  *notnullattnums = NULL;
 
-	/* bail out if the relation has no not-null constraints */
+	/* 如果该关系没有 NOT NULL 约束则提前退出 */
 	if (relation->rd_att->constr == NULL ||
 		!relation->rd_att->constr->has_not_null)
 		return;
 
-	/* create the hash table if it hasn't been created yet */
+	/* 如果哈希表尚未创建，则创建它 */
 	if (root->glob->rel_notnullatts_hash == NULL)
 	{
 		HTAB	   *hashtab;
@@ -710,7 +671,7 @@ get_relation_notnullatts(PlannerInfo *root, Relation relation)
 		hash_ctl.hcxt = CurrentMemoryContext;
 
 		hashtab = hash_create("Relation NOT NULL attnums",
-							  64L,	/* arbitrary initial size */
+							  64L,	/* 任意初始大小 */
 							  &hash_ctl,
 							  HASH_ELEM | HASH_BLOBS | HASH_CONTEXT);
 
@@ -718,19 +679,18 @@ get_relation_notnullatts(PlannerInfo *root, Relation relation)
 	}
 
 	/*
-	 * Create a hash entry for this relation OID, if we don't have one
-	 * already.
+	 * 如果尚无该关系 OID 的哈希条目，则创建一个。
 	 */
 	hentry = (NotnullHashEntry *) hash_search(root->glob->rel_notnullatts_hash,
 											  &relid,
 											  HASH_ENTER,
 											  &found);
 
-	/* bail out if a hash entry already exists for this relation OID */
+	/* 如果该关系 OID 的哈希条目已存在，则提前退出 */
 	if (found)
 		return;
 
-	/* collect the column not-null constraint information for this relation */
+	/* 收集此关系的列 NOT NULL 约束信息 */
 	for (int i = 0; i < relation->rd_att->natts; i++)
 	{
 		CompactAttribute *attr = TupleDescCompactAttr(relation->rd_att, i);
@@ -742,22 +702,20 @@ get_relation_notnullatts(PlannerInfo *root, Relation relation)
 			notnullattnums = bms_add_member(notnullattnums, i + 1);
 
 			/*
-			 * Per RemoveAttributeById(), dropped columns will have their
-			 * attnotnull unset, so we needn't check for dropped columns in
-			 * the above condition.
+			 * 根据 RemoveAttributeById()，已删除列的 attnotnull 会被清除，因此无需
+			 * 在上方条件中检查已删除列。
 			 */
 			Assert(!attr->attisdropped);
 		}
 	}
 
-	/* ... and initialize the new hash entry */
+	/* ... 并初始化新的哈希条目 */
 	hentry->notnullattnums = notnullattnums;
 }
 
 /*
  * find_relation_notnullatts -
- *	  Searches the hash table and returns the column not-null constraint
- *	  information for a given relation.
+ * 	  搜索哈希表并返回给定关系的列 NOT NULL 约束信息。
  */
 Bitmapset *
 find_relation_notnullatts(PlannerInfo *root, Oid relid)
@@ -780,30 +738,24 @@ find_relation_notnullatts(PlannerInfo *root, Oid relid)
 
 /*
  * infer_arbiter_indexes -
- *	  Determine the unique indexes used to arbitrate speculative insertion.
+ * 	  确定用于仲裁推测性插入的唯一索引。
  *
- * Uses user-supplied inference clause expressions and predicate to match a
- * unique index from those defined and ready on the heap relation (target).
- * An exact match is required on columns/expressions (although they can appear
- * in any order).  However, the predicate given by the user need only restrict
- * insertion to a subset of some part of the table covered by some particular
- * unique index (in particular, a partial unique index) in order to be
- * inferred.
+ * 使用用户提供的推断子句表达式和谓词，在堆关系（目标表）上已定义且就绪的
+ * 索引中匹配一个唯一索引。列/表达式必须精确匹配（尽管它们可以按任意顺序
+ * 出现）。不过，用户给出的谓词只需要将插入限制到某个特定唯一索引（尤其是
+ * 部分唯一索引）所覆盖的表区域的子集即可被推断出来。
  *
- * The implementation does not consider which B-Tree operator class any
- * particular available unique index attribute uses, unless one was specified
- * in the inference specification. The same is true of collations.  In
- * particular, there is no system dependency on the default operator class for
- * the purposes of inference.  If no opclass (or collation) is specified, then
- * all matching indexes (that may or may not match the default in terms of
- * each attribute opclass/collation) are used for inference.
+ * 此实现不考虑任何特定可用唯一索引属性使用哪个 B-树操作符类，除非推断规范
+ * 中指定了操作符类。排序规则也是如此。特别是，推断过程在系统层面不依赖于
+ * 默认操作符类。如果未指定操作符类（或排序规则），则所有匹配的索引（无论
+ * 各属性的操作符类/排序规则是否与默认值匹配）都会用于推断。
  */
 List *
 infer_arbiter_indexes(PlannerInfo *root)
 {
 	OnConflictExpr *onconflict = root->parse->onConflict;
 
-	/* Iteration state */
+	/* 迭代状态 */
 	Index		varno;
 	RangeTblEntry *rte;
 	Relation	relation;
@@ -812,10 +764,9 @@ infer_arbiter_indexes(PlannerInfo *root)
 	List	   *indexRelList = NIL;
 
 	/*
-	 * Required attributes and expressions used to match indexes to the clause
-	 * given by the user.  In the ON CONFLICT ON CONSTRAINT case, we compute
-	 * these from that constraint's index to match all other indexes, to
-	 * account for the case where that index is being concurrently reindexed.
+	 * 用于将索引与用户给出的子句进行匹配的必需属性和表达式。在 ON CONFLICT
+	 * ON CONSTRAINT 情况下，我们从该约束的索引计算这些信息以匹配所有其他索引，
+	 * 从而顾及该索引可能正在被并发重建的情况。
 	 */
 	List	   *inferIndexExprs = (List *) onconflict->arbiterWhere;
 	Bitmapset  *inferAttrs = NULL;
@@ -826,19 +777,17 @@ infer_arbiter_indexes(PlannerInfo *root)
 	bool		foundValid = false;
 
 	/*
-	 * Quickly return NIL for ON CONFLICT DO NOTHING without an inference
-	 * specification or named constraint.  ON CONFLICT DO SELECT/UPDATE
-	 * statements must always provide one or the other (but parser ought to
-	 * have caught that already).
+	 * 对于没有推断规范或命名约束的 ON CONFLICT DO NOTHING，快速返回 NIL。
+	 * ON CONFLICT DO SELECT/UPDATE 语句必须始终提供两者之一（但解析器应当
+	 * 已经捕获了该错误）。
 	 */
 	if (onconflict->arbiterElems == NIL &&
 		onconflict->constraint == InvalidOid)
 		return NIL;
 
 	/*
-	 * We need not lock the relation since it was already locked, either by
-	 * the rewriter or when expand_inherited_rtentry() added it to the query's
-	 * rangetable.
+	 * 无需锁定该关系，因为它已由重写器锁定，或在 expand_inherited_rtentry()
+	 * 将其添加到查询的范围表时已锁定。
 	 */
 	varno = root->parse->resultRelation;
 	rte = rt_fetch(varno, root->parse->rtable);
@@ -846,21 +795,20 @@ infer_arbiter_indexes(PlannerInfo *root)
 	relation = table_open(rte->relid, NoLock);
 
 	/*
-	 * Build normalized/BMS representation of plain indexed attributes, as
-	 * well as a separate list of expression items.  This simplifies matching
-	 * the cataloged definition of indexes.
+	 * 构建普通索引属性的规范化/BMS 表示，以及独立的表达式项列表。这简化了
+	 * 与目录中索引定义的匹配。
 	 */
 	foreach_ptr(InferenceElem, elem, onconflict->arbiterElems)
 	{
 		Var		   *var;
 		int			attno;
 
-		/* we cannot also have a constraint name, per grammar */
+		/* 根据语法，不能同时指定约束名 */
 		Assert(!OidIsValid(onconflict->constraint));
 
 		if (!IsA(elem->expr, Var))
 		{
-			/* If not a plain Var, just shove it in inferElems for now */
+			/* 如果不是普通 Var，暂时直接放入 inferElems */
 			inferElems = lappend(inferElems, elem->expr);
 			continue;
 		}
@@ -878,32 +826,29 @@ infer_arbiter_indexes(PlannerInfo *root)
 	}
 
 	/*
-	 * Next, open all the indexes.  We need this list for two things: first,
-	 * if an ON CONSTRAINT clause was given, and that constraint's index is
-	 * undergoing REINDEX CONCURRENTLY, then we need to consider all matches
-	 * for that index.  Second, if an attribute list was specified in the ON
-	 * CONFLICT clause, we use the list to find the indexes whose attributes
-	 * match that list.
+	 * 接下来，打开所有索引。需要此列表用于两个目的：第一，如果给出了
+	 * ON CONSTRAINT 子句且该约束的索引正在执行 REINDEX CONCURRENTLY，则需要
+	 * 考虑该索引的所有匹配项。第二，如果 ON CONFLICT 子句中指定了属性列表，
+	 * 则使用该列表查找属性与之匹配的索引。
 	 */
 	indexList = RelationGetIndexList(relation);
 	foreach_oid(indexoid, indexList)
 	{
 		Relation	idxRel;
 
-		/* obtain the same lock type that the executor will ultimately use */
+		/* 获取执行器最终将使用的相同锁类型 */
 		idxRel = index_open(indexoid, rte->rellockmode);
 		indexRelList = lappend(indexRelList, idxRel);
 	}
 
 	/*
-	 * If a constraint was named in the command, look up its index.  We don't
-	 * return it immediately because we need some additional sanity checks,
-	 * and also because we need to include other indexes as arbiters to
-	 * account for REINDEX CONCURRENTLY processing it.
+	 * 如果命令中指定了约束名，则查找其索引。我们不立即返回它，因为需要执行
+	 * 一些额外的理智性检查，而且还需要将其他索引包含为仲裁索引，以顾及
+	 * REINDEX CONCURRENTLY 正在处理它的情况。
 	 */
 	if (onconflict->constraint != InvalidOid)
 	{
-		/* we cannot also have an explicit list of elements, per grammar */
+		/* 根据语法，不能同时提供显式元素列表 */
 		Assert(onconflict->arbiterElems == NIL);
 
 		indexOidFromConstraint = get_constraint_index(onconflict->constraint);
@@ -913,8 +858,7 @@ infer_arbiter_indexes(PlannerInfo *root)
 					 errmsg("constraint in ON CONFLICT clause has no associated index")));
 
 		/*
-		 * Find the named constraint index to extract its attributes and
-		 * predicates.
+		 * 查找命名约束对应的索引，以提取其属性和谓词。
 		 */
 		foreach_ptr(RelationData, idxRel, indexRelList)
 		{
@@ -922,13 +866,12 @@ infer_arbiter_indexes(PlannerInfo *root)
 
 			if (indexOidFromConstraint == idxForm->indexrelid)
 			{
-				/* Found it. */
+				/* 已找到。 */
 				Assert(idxForm->indisready);
 
 				/*
-				 * Set up inferElems and inferIndexExprs to match the
-				 * constraint index, so that we can match them in the loop
-				 * below.
+				 * 设置 inferElems 和 inferIndexExprs 以匹配约束索引，以便在下面的循环中
+				 * 匹配它们。
 				 */
 				for (int natt = 0; natt < idxForm->indnkeyatts; natt++)
 				{
@@ -949,8 +892,7 @@ infer_arbiter_indexes(PlannerInfo *root)
 	}
 
 	/*
-	 * Using that representation, iterate through the list of indexes on the
-	 * target relation to find matches.
+	 * 使用该表示遍历目标关系上的索引列表以查找匹配项。
 	 */
 	foreach_ptr(RelationData, idxRel, indexRelList)
 	{
@@ -962,57 +904,47 @@ infer_arbiter_indexes(PlannerInfo *root)
 		bool		match;
 
 		/*
-		 * Extract info from the relation descriptor for the index.
+		 * 从索引的关系描述符中提取信息。
 		 *
-		 * Let executor complain about !indimmediate case directly, because
-		 * enforcement needs to occur there anyway when an inference clause is
-		 * omitted.
+		 * 让执行器直接针对 !indimmediate 情况报错，因为省略推断子句时无论如何都
+		 * 需要在那里强制检查。
 		 */
 		idxForm = idxRel->rd_index;
 
 		/*
-		 * Ignore indexes that aren't indisready, because we cannot trust
-		 * their catalog structure yet.  However, if any indexes are marked
-		 * indisready but not yet indisvalid, we still consider them, because
-		 * they might turn valid while we're running.  Doing it this way
-		 * allows a concurrent transaction with a slightly later catalog
-		 * snapshot infer the same set of indexes, which is critical to
-		 * prevent spurious 'duplicate key' errors.
+		 * 忽略未标记为 indisready 的索引，因为尚不能信任其目录结构。不过，如果
+		 * 任何索引标记为 indisready 但尚未标记为 indisvalid，仍会考虑它们，因为
+		 * 它们可能在运行期间变为有效。这样做允许持有稍晚目录快照的并发事务推断
+		 * 出同一组索引，这对于防止虚假的 "duplicate key" 错误至关重要。
 		 *
-		 * However, another critical aspect is that a unique index that isn't
-		 * yet marked indisvalid=true might not be complete yet, meaning it
-		 * wouldn't detect possible duplicate rows.  In order to prevent false
-		 * negatives, we require that we include in the set of inferred
-		 * indexes at least one index that is marked valid.
+		 * 然而，另一个关键方面是，尚未标记为 indisvalid=true 的唯一索引可能尚未
+		 * 完整，这意味着它可能无法检测到重复行。为了防止假阴性，我们要求在推断
+		 * 出的索引集合中至少包含一个标记为有效的索引。
 		 */
 		if (!idxForm->indisready)
 			continue;
 
 		/*
-		 * Ignore invalid indexes for partitioned tables.  It's possible that
-		 * some partitions don't have the index (yet), and then we would not
-		 * find a match during ExecInitPartitionInfo.
+		 * 对于分区表，忽略无效索引。某些分区可能（尚）没有该索引，那样在
+		 * ExecInitPartitionInfo 期间就找不到匹配项。
 		 */
 		if (relation->rd_rel->relkind == RELKIND_PARTITIONED_TABLE &&
 			!idxForm->indisvalid)
 			continue;
 
 		/*
-		 * Note that we do not perform a check against indcheckxmin (like e.g.
-		 * get_relation_info()) here to eliminate candidates, because
-		 * uniqueness checking only cares about the most recently committed
-		 * tuple versions.
+		 * 注意，此处不执行类似 get_relation_info() 的 indcheckxmin 检查来剔除候选
+		 * 索引，因为唯一性检查只关心最近已提交的元组版本。
 		 */
 
 		/*
-		 * Look for match for "ON constraint_name" variant, which may not be a
-		 * unique constraint.  This can only be a constraint name.
+		 * 查找 "ON constraint_name" 变体的匹配项，它可能不是唯一约束。这只能是
+		 * 约束名。
 		 */
 		if (indexOidFromConstraint == idxForm->indexrelid)
 		{
 			/*
-			 * ON CONFLICT DO UPDATE and ON CONFLICT DO SELECT are not
-			 * supported with exclusion constraints.
+			 * 排除约束不支持 ON CONFLICT DO UPDATE 和 ON CONFLICT DO SELECT。
 			 */
 			if (idxForm->indisexclusion &&
 				(onconflict->action == ONCONFLICT_UPDATE ||
@@ -1022,7 +954,7 @@ infer_arbiter_indexes(PlannerInfo *root)
 						errmsg("ON CONFLICT DO %s not supported with exclusion constraints",
 							   onconflict->action == ONCONFLICT_UPDATE ? "UPDATE" : "SELECT"));
 
-			/* Consider this one a match already */
+			/* 直接将此项视为匹配 */
 			results = lappend_oid(results, idxForm->indexrelid);
 			foundValid |= idxForm->indisvalid;
 			continue;
@@ -1030,8 +962,7 @@ infer_arbiter_indexes(PlannerInfo *root)
 		else if (indexOidFromConstraint != InvalidOid)
 		{
 			/*
-			 * In the case of "ON constraint_name DO SELECT/UPDATE" we need to
-			 * skip non-unique candidates.
+			 * 在 "ON constraint_name DO SELECT/UPDATE" 情况下，需要跳过非唯一候选项。
 			 */
 			if (!idxForm->indisunique &&
 				(onconflict->action == ONCONFLICT_UPDATE ||
@@ -1041,22 +972,20 @@ infer_arbiter_indexes(PlannerInfo *root)
 		else
 		{
 			/*
-			 * Only considering conventional inference at this point (not
-			 * named constraints), so index under consideration can be
-			 * immediately skipped if it's not unique.
+			 * 此时仅考虑常规推断（非命名约束），因此如果所考虑的索引不是唯一索引，
+			 * 可直接跳过。
 			 */
 			if (!idxForm->indisunique)
 				continue;
 		}
 
 		/*
-		 * So-called unique constraints with WITHOUT OVERLAPS are really
-		 * exclusion constraints, so skip those too.
+		 * 带 WITHOUT OVERLAPS 的所谓唯一约束实际上是排除约束，因此也跳过它们。
 		 */
 		if (idxForm->indisexclusion)
 			continue;
 
-		/* Build BMS representation of plain (non expression) index attrs */
+		/* 构建普通（非表达式）索引属性的 BMS 表示 */
 		indexedAttrs = NULL;
 		for (natt = 0; natt < idxForm->indnkeyatts; natt++)
 		{
@@ -1067,11 +996,11 @@ infer_arbiter_indexes(PlannerInfo *root)
 											  attno - FirstLowInvalidHeapAttributeNumber);
 		}
 
-		/* Non-expression attributes (if any) must match */
+		/* 非表达式属性（如果有）必须匹配 */
 		if (!bms_equal(indexedAttrs, inferAttrs))
 			continue;
 
-		/* Expression attributes (if any) must match */
+		/* 表达式属性（如果有）必须匹配 */
 		idxExprs = RelationGetIndexExpressions(idxRel);
 		if (idxExprs)
 		{
@@ -1082,18 +1011,16 @@ infer_arbiter_indexes(PlannerInfo *root)
 		}
 
 		/*
-		 * If arbiterElems are present, check them.  (Note that if a
-		 * constraint name was given in the command line, this list is NIL.)
+		 * 如果存在 arbiterElems，则检查它们。（注意，如果命令行中给出了约束名，
+		 * 此列表为 NIL。）
 		 */
 		match = true;
 		foreach_ptr(InferenceElem, elem, onconflict->arbiterElems)
 		{
 			/*
-			 * Ensure that collation/opclass aspects of inference expression
-			 * element match.  Even though this loop is primarily concerned
-			 * with matching expressions, it is a convenient point to check
-			 * this for both expressions and ordinary (non-expression)
-			 * attributes appearing as inference elements.
+			 * 确保推断表达式元素的排序规则/操作符类方面匹配。尽管此循环主要关注匹配
+			 * 表达式，但这里是同时检查作为推断元素出现的表达式和普通（非表达式）属性
+			 * 的便捷位置。
 			 */
 			if (!infer_collation_opclass_match(elem, idxRel, idxExprs))
 			{
@@ -1102,18 +1029,15 @@ infer_arbiter_indexes(PlannerInfo *root)
 			}
 
 			/*
-			 * Plain Vars don't factor into count of expression elements, and
-			 * the question of whether or not they satisfy the index
-			 * definition has already been considered (they must).
+			 * 普通 Var 不计入表达式元素数量，且其是否满足索引定义的问题已经考虑过
+			 * （必须满足）。
 			 */
 			if (IsA(elem->expr, Var))
 				continue;
 
 			/*
-			 * Might as well avoid redundant check in the rare cases where
-			 * infer_collation_opclass_match() is required to do real work.
-			 * Otherwise, check that element expression appears in cataloged
-			 * index definition.
+			 * 在少数需要 infer_collation_opclass_match() 执行实际工作的情况下，不妨
+			 * 避免冗余检查。否则，检查元素表达式是否出现在目录中的索引定义中。
 			 */
 			if (elem->infercollid != InvalidOid ||
 				elem->inferopclass != InvalidOid ||
@@ -1127,14 +1051,11 @@ infer_arbiter_indexes(PlannerInfo *root)
 			continue;
 
 		/*
-		 * In case of inference from an attribute list, ensure that the
-		 * expression elements from inference clause are not missing any
-		 * cataloged expressions.  This does the right thing when unique
-		 * indexes redundantly repeat the same attribute, or if attributes
-		 * redundantly appear multiple times within an inference clause.
+		 * 在从属性列表进行推断的情况下，确保推断子句中的表达式元素没有遗漏任何
+		 * 目录中的表达式。当唯一索引冗余重复同一属性，或属性在推断子句中冗余出现
+		 * 多次时，这会正确处理。
 		 *
-		 * In case a constraint was named, ensure the candidate has an equal
-		 * set of expressions as the named constraint's index.
+		 * 在指定了约束名的情况下，确保候选项具有与命名约束的索引相同的表达式集合。
 		 */
 		if (list_difference(idxExprs, inferElems) != NIL)
 			continue;
@@ -1152,10 +1073,8 @@ infer_arbiter_indexes(PlannerInfo *root)
 		}
 
 		/*
-		 * Partial indexes affect each form of ON CONFLICT differently: if a
-		 * constraint was named, then the predicates must be identical.  In
-		 * conventional inference, the index's predicate must be implied by
-		 * the WHERE clause.
+		 * 部分索引对每种 ON CONFLICT 形式的影响不同：如果指定了约束名，则谓词必须
+		 * 完全相同。在常规推断中，索引的谓词必须由 WHERE 子句所蕴含。
 		 */
 		if (OidIsValid(indexOidFromConstraint))
 		{
@@ -1168,12 +1087,12 @@ infer_arbiter_indexes(PlannerInfo *root)
 				continue;
 		}
 
-		/* All good -- consider this index a match */
+		/* 全部通过 -- 将此索引视为匹配 */
 		results = lappend_oid(results, idxForm->indexrelid);
 		foundValid |= idxForm->indisvalid;
 	}
 
-	/* Close all indexes */
+	/* 关闭所有索引 */
 	foreach_ptr(RelationData, idxRel, indexRelList)
 	{
 		index_close(idxRel, NoLock);
@@ -1183,7 +1102,7 @@ infer_arbiter_indexes(PlannerInfo *root)
 	list_free(indexRelList);
 	table_close(relation, NoLock);
 
-	/* We require at least one indisvalid index */
+	/* 要求至少有一个 indisvalid 索引 */
 	if (results == NIL || !foundValid)
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_COLUMN_REFERENCE),
@@ -1193,50 +1112,42 @@ infer_arbiter_indexes(PlannerInfo *root)
 }
 
 /*
- * infer_collation_opclass_match - ensure infer element opclass/collation match
+ * infer_collation_opclass_match - 确保推断元素的操作符类/排序规则匹配
  *
- * Given unique index inference element from inference specification, if
- * collation was specified, or if opclass was specified, verify that there is
- * at least one matching indexed attribute (occasionally, there may be more).
- * Skip this in the common case where inference specification does not include
- * collation or opclass (instead matching everything, regardless of cataloged
- * collation/opclass of indexed attribute).
+ * 给定推断规范中的唯一索引推断元素，如果指定了排序规则或操作符类，则验证
+ * 至少存在一个匹配的索引属性（偶尔可能不止一个）。在推断规范不包含排序
+ * 规则或操作符类的常见情况下跳过此检查（而是匹配所有项，不考虑索引属性在
+ * 目录中记录的排序规则/操作符类）。
  *
- * At least historically, Postgres has not offered collations or opclasses
- * with alternative-to-default notions of equality, so these additional
- * criteria should only be required infrequently.
+ * 至少在历史上，Postgres 未提供与默认相等概念不同的排序规则或操作符类，
+ * 因此这些附加条件应仅在少数情况下才需要。
  *
- * Don't give up immediately when an inference element matches some attribute
- * cataloged as indexed but not matching additional opclass/collation
- * criteria.  This is done so that the implementation is as forgiving as
- * possible of redundancy within cataloged index attributes (or, less
- * usefully, within inference specification elements).  If collations actually
- * differ between apparently redundantly indexed attributes (redundant within
- * or across indexes), then there really is no redundancy as such.
+ * 当推断元素匹配某个在目录中记录为已索引但不满足额外操作符类/排序规则
+ * 条件的属性时，不要立即放弃。这样做是为了使实现尽可能宽容目录中索引
+ * 属性内部的冗余（或者用处稍小的推断规范元素内部的冗余）。如果看似冗余
+ * 索引的属性之间排序规则实际不同（无论在同一索引内还是跨索引），那么就
+ * 不存在真正的冗余。
  *
- * Note that if an inference element specifies an opclass and a collation at
- * once, both must match in at least one particular attribute within index
- * catalog definition in order for that inference element to be considered
- * inferred/satisfied.
+ * 注意，如果某个推断元素同时指定了操作符类和排序规则，则两者必须在索引
+ * 目录定义中的至少某个特定属性上同时匹配，该推断元素才被视为已推断/已满足。
  */
 static bool
 infer_collation_opclass_match(InferenceElem *elem, Relation idxRel,
 							  List *idxExprs)
 {
 	AttrNumber	natt;
-	Oid			inferopfamily = InvalidOid; /* OID of opclass opfamily */
-	Oid			inferopcinputtype = InvalidOid; /* OID of opclass input type */
-	int			nplain = 0;		/* # plain attrs observed */
+	Oid			inferopfamily = InvalidOid; /* opclass opfamily 的 OID */
+	Oid			inferopcinputtype = InvalidOid; /* opclass 输入类型的 OID */
+	int			nplain = 0;		/* 观察到的普通属性数量 */
 
 	/*
-	 * If inference specification element lacks collation/opclass, then no
-	 * need to check for exact match.
+	 * 如果推断规范元素缺少排序规则/操作符类，则无需检查精确匹配。
 	 */
 	if (elem->infercollid == InvalidOid && elem->inferopclass == InvalidOid)
 		return true;
 
 	/*
-	 * Lookup opfamily and input type, for matching indexes
+	 * 查找操作符族和输入类型，用于匹配索引
 	 */
 	if (elem->inferopclass)
 	{
@@ -1257,18 +1168,18 @@ infer_collation_opclass_match(InferenceElem *elem, Relation idxRel,
 		if (elem->inferopclass != InvalidOid &&
 			(inferopfamily != opfamily || inferopcinputtype != opcinputtype))
 		{
-			/* Attribute needed to match opclass, but didn't */
+			/* 属性需要匹配操作符类，但未匹配 */
 			continue;
 		}
 
 		if (elem->infercollid != InvalidOid &&
 			elem->infercollid != collation)
 		{
-			/* Attribute needed to match collation, but didn't */
+			/* 属性需要匹配排序规则，但未匹配 */
 			continue;
 		}
 
-		/* If one matching index att found, good enough -- return true */
+		/* 如果找到一个匹配的索引属性，就足够了 -- 返回 true */
 		if (IsA(elem->expr, Var))
 		{
 			if (((Var *) elem->expr)->varattno == attno)
@@ -1279,9 +1190,8 @@ infer_collation_opclass_match(InferenceElem *elem, Relation idxRel,
 			Node	   *nattExpr = list_nth(idxExprs, (natt - 1) - nplain);
 
 			/*
-			 * Note that unlike routines like match_index_to_operand() we
-			 * don't need to care about RelabelType.  Neither the index
-			 * definition nor the inference clause should contain them.
+			 * 注意，与 match_index_to_operand() 等例程不同，这里无需关心
+			 * RelabelType。索引定义和推断子句中都不应包含它们。
 			 */
 			if (equal(elem->expr, nattExpr))
 				return true;
@@ -1292,14 +1202,12 @@ infer_collation_opclass_match(InferenceElem *elem, Relation idxRel,
 }
 
 /*
- * estimate_rel_size - estimate # pages and # tuples in a table or index
+ * estimate_rel_size - 估算表或索引中的页数和元组数
  *
- * We also estimate the fraction of the pages that are marked all-visible in
- * the visibility map, for use in estimation of index-only scans.
+ * 同时估算在可见性映射中标记为全部可见的页面比例，供仅索引扫描估算使用。
  *
- * If attr_widths isn't NULL, it points to the zero-index entry of the
- * relation's attr_widths[] cache; we fill this in if we have need to compute
- * the attribute widths for estimation purposes.
+ * 如果 attr_widths 不为 NULL，它指向关系的 attr_widths[] 缓存的零号索引项；
+ * 如果出于估算目的需要计算属性宽度，则在此填充它。
  */
 void
 estimate_rel_size(Relation rel, int32 *attr_widths,
@@ -1319,16 +1227,15 @@ estimate_rel_size(Relation rel, int32 *attr_widths,
 	else if (rel->rd_rel->relkind == RELKIND_INDEX)
 	{
 		/*
-		 * XXX: It'd probably be good to move this into a callback, individual
-		 * index types e.g. know if they have a metapage.
+		 * XXX：将其移入回调函数可能会更好，例如各索引类型知道自己是否有元页。
 		 */
 
-		/* it has storage, ok to call the smgr */
+		/* 它拥有存储，可以调用 smgr */
 		curpages = RelationGetNumberOfBlocks(rel);
 
-		/* report estimated # pages */
+		/* 报告估算页数 */
 		*pages = curpages;
-		/* quick exit if rel is clearly empty */
+		/* 如果关系明显为空则快速退出 */
 		if (curpages == 0)
 		{
 			*tuples = 0;
@@ -1336,16 +1243,14 @@ estimate_rel_size(Relation rel, int32 *attr_widths,
 			return;
 		}
 
-		/* coerce values in pg_class to more desirable types */
+		/* 将 pg_class 中的值强制转换为更合适的类型 */
 		relpages = (BlockNumber) rel->rd_rel->relpages;
 		reltuples = (double) rel->rd_rel->reltuples;
 		relallvisible = (BlockNumber) rel->rd_rel->relallvisible;
 
 		/*
-		 * Discount the metapage while estimating the number of tuples. This
-		 * is a kluge because it assumes more than it ought to about index
-		 * structure.  Currently it's OK for btree, hash, and GIN indexes but
-		 * suspect for GiST indexes.
+		 * 估算元组数时扣除元页。这是权宜之计，因为它对索引结构的假设超出了应有的
+		 * 程度。目前对 B-树、哈希和 GIN 索引没问题，但对 GiST 索引存疑。
 		 */
 		if (relpages > 0)
 		{
@@ -1353,43 +1258,37 @@ estimate_rel_size(Relation rel, int32 *attr_widths,
 			relpages--;
 		}
 
-		/* estimate number of tuples from previous tuple density */
+		/* 根据先前的元组密度估算元组数 */
 		if (reltuples >= 0 && relpages > 0)
 			density = reltuples / (double) relpages;
 		else
 		{
 			/*
-			 * If we have no data because the relation was never vacuumed,
-			 * estimate tuple width from attribute datatypes.  We assume here
-			 * that the pages are completely full, which is OK for tables
-			 * (since they've presumably not been VACUUMed yet) but is
-			 * probably an overestimate for indexes.  Fortunately
-			 * get_relation_info() can clamp the overestimate to the parent
-			 * table's size.
+			 * 如果因为该关系从未执行过清理而没有数据，则根据属性数据类型估算元组
+			 * 宽度。此处假设页面完全填满，这对表是可以的（因为推测它们尚未执行过
+			 * VACUUM），但对索引来说可能是高估。幸运的是，get_relation_info() 可以
+			 * 将该高估钳制在父表的大小以内。
 			 *
-			 * Note: this code intentionally disregards alignment
-			 * considerations, because (a) that would be gilding the lily
-			 * considering how crude the estimate is, and (b) it creates
-			 * platform dependencies in the default plans which are kind of a
-			 * headache for regression testing.
+			 * 注意：本代码有意忽略对齐考量，因为 (a) 考虑到估算有多粗糙，那样做属于
+			 * 画蛇添足，并且 (b) 它会在默认计划中造成平台相关性，这给回归测试带来
+			 * 不小的麻烦。
 			 *
-			 * XXX: Should this logic be more index specific?
+			 * XXX：此逻辑是否应该更特定于索引类型？
 			 */
 			int32		tuple_width;
 
 			tuple_width = get_rel_data_width(rel, attr_widths);
 			tuple_width += MAXALIGN(SizeofHeapTupleHeader);
 			tuple_width += sizeof(ItemIdData);
-			/* note: integer division is intentional here */
+			/* 注意：此处的整数除法是有意为之 */
 			density = (BLCKSZ - SizeOfPageHeaderData) / tuple_width;
 		}
 		*tuples = rint(density * (double) curpages);
 
 		/*
-		 * We use relallvisible as-is, rather than scaling it up like we do
-		 * for the pages and tuples counts, on the theory that any pages added
-		 * since the last VACUUM are most likely not marked all-visible.  But
-		 * costsize.c wants it converted to a fraction.
+		 * 我们按原样使用 relallvisible，而不像对页数和元组数那样按比例放大，理由
+		 * 是自上次 VACUUM 以来新增的任何页面极有可能未标记为全部可见。但
+		 * costsize.c 需要将其转换为比例。
 		 */
 		if (relallvisible == 0 || curpages <= 0)
 			*allvisfrac = 0;
@@ -1401,10 +1300,9 @@ estimate_rel_size(Relation rel, int32 *attr_widths,
 	else
 	{
 		/*
-		 * Just use whatever's in pg_class.  This covers foreign tables,
-		 * sequences, and also relkinds without storage (shouldn't get here?);
-		 * see initializations in AddNewRelationTuple().  Note that FDW must
-		 * cope if reltuples is -1!
+		 * 直接使用 pg_class 中的值。这涵盖外部表、序列以及无存储的 relkind
+		 * （不应到达此处？）；参见 AddNewRelationTuple() 中的初始化。注意，如果
+		 * reltuples 为 -1，FDW 必须能够应对！
 		 */
 		*pages = rel->rd_rel->relpages;
 		*tuples = rel->rd_rel->reltuples;
@@ -1416,15 +1314,14 @@ estimate_rel_size(Relation rel, int32 *attr_widths,
 /*
  * get_rel_data_width
  *
- * Estimate the average width of (the data part of) the relation's tuples.
+ * 估算关系元组（数据部分）的平均宽度。
  *
- * If attr_widths isn't NULL, it points to the zero-index entry of the
- * relation's attr_widths[] cache; use and update that cache as appropriate.
+ * 如果 attr_widths 不为 NULL，它指向关系的 attr_widths[] 缓存的零号索引项；
+ * 请酌情使用并更新该缓存。
  *
- * Currently we ignore dropped columns.  Ideally those should be included
- * in the result, but we haven't got any way to get info about them; and
- * since they might be mostly NULLs, treating them as zero-width is not
- * necessarily the wrong thing anyway.
+ * 目前我们忽略已删除列。理想情况下应将它们包含在结果中，但我们无法获取
+ * 有关它们的信息；而且由于它们可能大多为 NULL，将其视为零宽度也未必是
+ * 错误的处理。
  */
 int32
 get_rel_data_width(Relation rel, int32 *attr_widths)
@@ -1440,14 +1337,14 @@ get_rel_data_width(Relation rel, int32 *attr_widths)
 		if (att->attisdropped)
 			continue;
 
-		/* use previously cached data, if any */
+		/* 使用先前缓存的数据（如果有） */
 		if (attr_widths != NULL && attr_widths[i] > 0)
 		{
 			tuple_width += attr_widths[i];
 			continue;
 		}
 
-		/* This should match set_rel_width() in costsize.c */
+		/* 这应与 costsize.c 中的 set_rel_width() 匹配 */
 		item_width = get_attavgwidth(RelationGetRelid(rel), i);
 		if (item_width <= 0)
 		{
@@ -1465,8 +1362,8 @@ get_rel_data_width(Relation rel, int32 *attr_widths)
 /*
  * get_relation_data_width
  *
- * External API for get_rel_data_width: same behavior except we have to
- * open the relcache entry.
+ * get_rel_data_width 的外部 API：行为相同，只是必须自行打开 relcache
+ * 条目。
  */
 int32
 get_relation_data_width(Oid relid, int32 *attr_widths)
@@ -1474,7 +1371,7 @@ get_relation_data_width(Oid relid, int32 *attr_widths)
 	int32		result;
 	Relation	relation;
 
-	/* As above, assume relation is already locked */
+	/* 如上所述，假设关系已锁定 */
 	relation = table_open(relid, NoLock);
 
 	result = get_rel_data_width(relation, attr_widths);
@@ -1488,26 +1385,21 @@ get_relation_data_width(Oid relid, int32 *attr_widths)
 /*
  * get_relation_constraints
  *
- * Retrieve the applicable constraint expressions of the given relation.
- * Only constraints that have been validated are considered.
+ * 检索给定关系的适用约束表达式。仅考虑已验证的约束。
  *
- * Returns a List (possibly empty) of constraint expressions.  Each one
- * has been canonicalized, and its Vars are changed to have the varno
- * indicated by rel->relid.  This allows the expressions to be easily
- * compared to expressions taken from WHERE.
+ * 返回一个约束表达式的 List（可能为空）。每个表达式都已规范化，且其 Var
+ * 已修改为具有由 rel->relid 指示的 varno。这使得表达式易于与取自 WHERE
+ * 的表达式进行比较。
  *
- * If include_noinherit is true, it's okay to include constraints that
- * are marked NO INHERIT.
+ * 如果 include_noinherit 为 true，则可以包含标记为 NO INHERIT 的约束。
  *
- * If include_notnull is true, "col IS NOT NULL" expressions are generated
- * and added to the result for each column that's marked attnotnull.
+ * 如果 include_notnull 为 true，则为每个标记为 attnotnull 的列生成
+ * "col IS NOT NULL" 表达式并添加到结果中。
  *
- * If include_partition is true, and the relation is a partition,
- * also include the partitioning constraints.
+ * 如果 include_partition 为 true 且关系是分区，则同时包含分区约束。
  *
- * Note: at present this is invoked at most once per relation per planner
- * run, and in many cases it won't be invoked at all, so there seems no
- * point in caching the data in RelOptInfo.
+ * 注意：目前每次规划器运行对每个关系最多调用此函数一次，且在许多情况下
+ * 根本不会调用，因此似乎没有必要在 RelOptInfo 中缓存该数据。
  */
 static List *
 get_relation_constraints(PlannerInfo *root,
@@ -1522,7 +1414,7 @@ get_relation_constraints(PlannerInfo *root,
 	TupleConstr *constr;
 
 	/*
-	 * We assume the relation has already been safely locked.
+	 * 假设关系已安全锁定。
 	 */
 	relation = table_open(relationObjectId, NoLock);
 
@@ -1537,20 +1429,18 @@ get_relation_constraints(PlannerInfo *root,
 			Node	   *cexpr;
 
 			/*
-			 * If this constraint hasn't been fully validated yet, we must
-			 * ignore it here.
+			 * 如果此约束尚未完全验证，则此处必须忽略它。
 			 */
 			if (!constr->check[i].ccvalid)
 				continue;
 
 			/*
-			 * NOT ENFORCED constraints are always marked as invalid, which
-			 * should have been ignored.
+			 * NOT ENFORCED 约束始终标记为无效，本应已被忽略。
 			 */
 			Assert(constr->check[i].ccenforced);
 
 			/*
-			 * Also ignore if NO INHERIT and we weren't told that that's safe.
+			 * 如果是 NO INHERIT 且未告知我们这样是安全的，也忽略它。
 			 */
 			if (constr->check[i].ccnoinherit && !include_noinherit)
 				continue;
@@ -1558,36 +1448,30 @@ get_relation_constraints(PlannerInfo *root,
 			cexpr = stringToNode(constr->check[i].ccbin);
 
 			/*
-			 * Fix Vars to have the desired varno.  This must be done before
-			 * const-simplification because eval_const_expressions reduces
-			 * NullTest for Vars based on varno.
+			 * 将 Var 修正为所需的 varno。这必须在常量化简之前完成，因为
+			 * eval_const_expressions 会基于 varno 化简 Var 的 NullTest。
 			 */
 			if (varno != 1)
 				ChangeVarNodes(cexpr, 1, varno, 0);
 
 			/*
-			 * Run each expression through const-simplification and
-			 * canonicalization.  This is not just an optimization, but is
-			 * necessary, because we will be comparing it to
-			 * similarly-processed qual clauses, and may fail to detect valid
-			 * matches without this.  This must match the processing done to
-			 * qual clauses in preprocess_expression()!  (We can skip the
-			 * stuff involving subqueries, however, since we don't allow any
-			 * in check constraints.)
+			 * 对每个表达式运行常量化简和规范化。这不仅是一项优化，而且是必需的，因为
+			 * 我们将把它与经类似处理的 qual 子句进行比较，否则可能无法检测到有效匹配。
+			 * 这必须与 preprocess_expression() 中对 qual 子句的处理匹配！（不过，
+			 * 可以跳过涉及子查询的处理，因为 CHECK 约束中不允许包含子查询。）
 			 */
 			cexpr = eval_const_expressions(root, cexpr);
 
 			cexpr = (Node *) canonicalize_qual((Expr *) cexpr, true);
 
 			/*
-			 * Finally, convert to implicit-AND format (that is, a List) and
-			 * append the resulting item(s) to our output list.
+			 * 最后，转换为隐式 AND 格式（即 List），并将结果项追加到输出列表中。
 			 */
 			result = list_concat(result,
 								 make_ands_implicit((Expr *) cexpr));
 		}
 
-		/* Add NOT NULL constraints in expression form, if requested */
+		/* 如果请求，则以表达式形式添加 NOT NULL 约束 */
 		if (include_notnull && constr->has_not_null)
 		{
 			int			natts = relation->rd_att->natts;
@@ -1610,9 +1494,8 @@ get_relation_constraints(PlannerInfo *root,
 					ntest->nulltesttype = IS_NOT_NULL;
 
 					/*
-					 * argisrow=false is correct even for a composite column,
-					 * because attnotnull does not represent a SQL-spec IS NOT
-					 * NULL test in such a case, just IS DISTINCT FROM NULL.
+					 * 即使对于复合列，argisrow=false 也是正确的，因为在这种情况下 attnotnull
+					 * 并不代表 SQL 规范的 IS NOT NULL 测试，而只是 IS DISTINCT FROM NULL。
 					 */
 					ntest->argisrow = false;
 					ntest->location = -1;
@@ -1623,17 +1506,17 @@ get_relation_constraints(PlannerInfo *root,
 	}
 
 	/*
-	 * Add partitioning constraints, if requested.
+	 * 如果请求，则添加分区约束。
 	 */
 	if (include_partition && relation->rd_rel->relispartition)
 	{
-		/* make sure rel->partition_qual is set */
+		/* 确保已设置 rel->partition_qual */
 		set_baserel_partition_constraint(relation, rel);
 		result = list_concat(result, rel->partition_qual);
 	}
 
 	/*
-	 * Expand virtual generated columns in the constraint expressions.
+	 * 展开约束表达式中的虚拟生成列。
 	 */
 	if (result)
 		result = (List *) expand_generated_columns_in_expr((Node *) result,
@@ -1646,10 +1529,10 @@ get_relation_constraints(PlannerInfo *root,
 }
 
 /*
- * Try loading data for the statistics object.
+ * 尝试加载统计对象的数据。
  *
- * We don't know if the data (specified by statOid and inh value) exist.
- * The result is stored in stainfos list.
+ * 我们不知道（由 statOid 和 inh 值指定的）数据是否存在。结果存储在
+ * stainfos 列表中。
  */
 static void
 get_relation_statistics_worker(List **stainfos, RelOptInfo *rel,
@@ -1666,7 +1549,7 @@ get_relation_statistics_worker(List **stainfos, RelOptInfo *rel,
 
 	dataForm = (Form_pg_statistic_ext_data) GETSTRUCT(dtup);
 
-	/* add one StatisticExtInfo for each kind built */
+	/* 为每种已构建的类型添加一个 StatisticExtInfo */
 	if (statext_is_kind_built(dtup, STATS_EXT_NDISTINCT))
 	{
 		StatisticExtInfo *info = makeNode(StatisticExtInfo);
@@ -1728,11 +1611,11 @@ get_relation_statistics_worker(List **stainfos, RelOptInfo *rel,
 
 /*
  * get_relation_statistics
- *		Retrieve extended statistics defined on the table.
+ * 		检索表上定义的扩展统计信息。
  *
- * Returns a List (possibly empty) of StatisticExtInfo objects describing
- * the statistics.  Note that this doesn't load the actual statistics data,
- * just the identifying metadata.  Only stats actually built are considered.
+ * 返回描述这些统计信息的 StatisticExtInfo 对象 List（可能为空）。注意，
+ * 这不会加载实际的统计数据，仅加载标识性元数据。仅考虑实际已构建的统计
+ * 信息。
  */
 static List *
 get_relation_statistics(PlannerInfo *root, RelOptInfo *rel,
@@ -1760,27 +1643,24 @@ get_relation_statistics(PlannerInfo *root, RelOptInfo *rel,
 		staForm = (Form_pg_statistic_ext) GETSTRUCT(htup);
 
 		/*
-		 * First, build the array of columns covered.  This is ultimately
-		 * wasted if no stats within the object have actually been built, but
-		 * it doesn't seem worth troubling over that case.
+		 * 首先，构建所覆盖列的数组。如果该对象内没有任何统计信息实际已构建，这些
+		 * 工作最终会被浪费，但似乎不值得为那种情况费心。
 		 */
 		for (i = 0; i < staForm->stxkeys.dim1; i++)
 			keys = bms_add_member(keys, staForm->stxkeys.values[i]);
 
 		/*
-		 * Preprocess expressions (if any). We read the expressions, fix the
-		 * varnos, and run them through eval_const_expressions.
+		 * 预处理表达式（如果有）。读取表达式，修正 varno，并通过
+		 * eval_const_expressions 运行它们。
 		 *
-		 * XXX We don't know yet if there are any data for this stats object,
-		 * with either stxdinherit value. But it's reasonable to assume there
-		 * is at least one of those, possibly both. So it's better to process
-		 * keys and expressions here.
+		 * XXX 目前还不知道此统计对象在任一 stxdinherit 值下是否存在任何数据。但
+		 * 合理假设至少存在其中之一，甚至两者都有。因此在此处处理键和表达式更好。
 		 */
 		{
 			bool		isnull;
 			Datum		datum;
 
-			/* decode expression (if any) */
+			/* 解码表达式（如果有） */
 			datum = SysCacheGetAttr(STATEXTOID, htup,
 									Anum_pg_statistic_ext_stxexprs, &isnull);
 
@@ -1792,37 +1672,32 @@ get_relation_statistics(PlannerInfo *root, RelOptInfo *rel,
 				exprs = (List *) stringToNode(exprsString);
 				pfree(exprsString);
 
-				/* Expand virtual generated columns in the expressions */
+				/* 展开表达式中的虚拟生成列 */
 				exprs = (List *) expand_generated_columns_in_expr((Node *) exprs, relation, 1);
 
 				/*
-				 * Modify the copies we obtain from the relcache to have the
-				 * correct varno for the parent relation, so that they match
-				 * up correctly against qual clauses.
+				 * 修改从 relcache 获取的副本，使其具有父关系的正确 varno，以便与 qual
+				 * 子句正确匹配。
 				 *
-				 * This must be done before const-simplification because
-				 * eval_const_expressions reduces NullTest for Vars based on
-				 * varno.
+				 * 这必须在常量化简之前完成，因为 eval_const_expressions 会基于 varno
+				 * 化简 Var 的 NullTest。
 				 */
 				if (varno != 1)
 					ChangeVarNodes((Node *) exprs, 1, varno, 0);
 
 				/*
-				 * Run the expressions through eval_const_expressions. This is
-				 * not just an optimization, but is necessary, because the
-				 * planner will be comparing them to similarly-processed qual
-				 * clauses, and may fail to detect valid matches without this.
-				 * We must not use canonicalize_qual, however, since these
-				 * aren't qual expressions.
+				 * 通过 eval_const_expressions 运行表达式。这不仅是一项优化，而且是必需的，
+				 * 因为规划器会将它们与经类似处理的 qual 子句进行比较，否则可能无法检测到
+				 * 有效匹配。不过不得使用 canonicalize_qual，因为它们不是 qual 表达式。
 				 */
 				exprs = (List *) eval_const_expressions(root, (Node *) exprs);
 
-				/* May as well fix opfuncids too */
+				/* 不妨也修正 opfuncids */
 				fix_opfuncids((Node *) exprs);
 			}
 		}
 
-		/* extract statistics for possible values of stxdinherit flag */
+		/* 针对可能的 stxdinherit 标志值提取统计信息 */
 
 		get_relation_statistics_worker(&stainfos, rel, statOid, true, keys, exprs);
 
@@ -1840,13 +1715,11 @@ get_relation_statistics(PlannerInfo *root, RelOptInfo *rel,
 /*
  * relation_excluded_by_constraints
  *
- * Detect whether the relation need not be scanned because it has either
- * self-inconsistent restrictions, or restrictions inconsistent with the
- * relation's applicable constraints.
+ * 检测关系是否无需扫描，因为其约束条件要么自相矛盾，要么与该关系的适用
+ * 约束不一致。
  *
- * Note: this examines only rel->relid, rel->reloptkind, and
- * rel->baserestrictinfo; therefore it can be called before filling in
- * other fields of the RelOptInfo.
+ * 注意：此函数仅检查 rel->relid、rel->reloptkind 和 rel->baserestrictinfo；
+ * 因此它可以在填充 RelOptInfo 的其他字段之前调用。
  */
 bool
 relation_excluded_by_constraints(PlannerInfo *root,
@@ -1860,25 +1733,22 @@ relation_excluded_by_constraints(PlannerInfo *root,
 	List	   *safe_constraints;
 	ListCell   *lc;
 
-	/* As of now, constraint exclusion works only with simple relations. */
+	/* 截至目前，约束排除仅适用于简单关系。 */
 	Assert(IS_SIMPLE_REL(rel));
 
 	/*
-	 * If there are no base restriction clauses, we have no hope of proving
-	 * anything below, so fall out quickly.
+	 * 如果没有基本约束子句，就不可能在下文证明任何东西，因此快速退出。
 	 */
 	if (rel->baserestrictinfo == NIL)
 		return false;
 
 	/*
-	 * Regardless of the setting of constraint_exclusion, detect
-	 * constant-FALSE-or-NULL restriction clauses.  Although const-folding
-	 * will reduce "anything AND FALSE" to just "FALSE", the baserestrictinfo
-	 * list can still have other members besides the FALSE constant, due to
-	 * qual pushdown and other mechanisms; so check them all.  This doesn't
-	 * fire very often, but it seems cheap enough to be worth doing anyway.
-	 * (Without this, we'd miss some optimizations that 9.5 and earlier found
-	 * via much more roundabout methods.)
+	 * 无论 constraint_exclusion 如何设置，都检测常量 FALSE 或 NULL 的约束子句。
+	 * 尽管常量折叠会将 "anything AND FALSE" 化简为仅 "FALSE"，但由于 qual
+	 * 下推和其他机制，baserestrictinfo 列表仍可能包含除 FALSE 常量外的其他
+	 * 成员；因此检查所有成员。这不会很常触发，但代价似乎足够低，无论如何都
+	 * 值得去做。（没有它，我们将错过 9.5 及更早版本通过迂回得多的方法找到的
+	 * 一些优化。）
 	 */
 	foreach(lc, rel->baserestrictinfo)
 	{
@@ -1892,47 +1762,42 @@ relation_excluded_by_constraints(PlannerInfo *root,
 	}
 
 	/*
-	 * Skip further tests, depending on constraint_exclusion.
+	 * 根据 constraint_exclusion 跳过进一步测试。
 	 */
 	switch (constraint_exclusion)
 	{
 		case CONSTRAINT_EXCLUSION_OFF:
-			/* In 'off' mode, never make any further tests */
+			/* 在 'off' 模式下，绝不执行任何进一步测试 */
 			return false;
 
 		case CONSTRAINT_EXCLUSION_PARTITION:
 
 			/*
-			 * When constraint_exclusion is set to 'partition' we only handle
-			 * appendrel members.  Partition pruning has already been applied,
-			 * so there is no need to consider the rel's partition constraints
-			 * here.
+			 * 当 constraint_exclusion 设为 'partition' 时，仅处理 appendrel 成员。
+			 * 分区剪枝已经应用，因此此处无需考虑该关系的分区约束。
 			 */
 			if (rel->reloptkind == RELOPT_OTHER_MEMBER_REL)
-				break;			/* appendrel member, so process it */
+				break;			/* appendrel 成员，因此处理它 */
 			return false;
 
 		case CONSTRAINT_EXCLUSION_ON:
 
 			/*
-			 * In 'on' mode, always apply constraint exclusion.  If we are
-			 * considering a baserel that is a partition (i.e., it was
-			 * directly named rather than expanded from a parent table), then
-			 * its partition constraints haven't been considered yet, so
-			 * include them in the processing here.
+			 * 在 'on' 模式下，始终应用约束排除。如果正在考虑一个身为分区的基关系
+			 * （即它是直接命名的，而非从父表展开得到的），则其分区约束尚未考虑，因此
+			 * 在此处的处理中包含它们。
 			 */
 			if (rel->reloptkind == RELOPT_BASEREL)
 				include_partition = true;
-			break;				/* always try to exclude */
+			break;				/* 始终尝试排除 */
 	}
 
 	/*
-	 * Check for self-contradictory restriction clauses.  We dare not make
-	 * deductions with non-immutable functions, but any immutable clauses that
-	 * are self-contradictory allow us to conclude the scan is unnecessary.
+	 * 检查自相矛盾的约束子句。我们不敢对非不可变函数进行推导，但任何自相矛盾
+	 * 的不可变子句都允许我们得出无需扫描的结论。
 	 *
-	 * Note: strip off RestrictInfo because predicate_refuted_by() isn't
-	 * expecting to see any in its predicate argument.
+	 * 注意：剥离 RestrictInfo，因为 predicate_refuted_by() 不期望在其谓词参数
+	 * 中看到 RestrictInfo。
 	 */
 	safe_restrictions = NIL;
 	foreach(lc, rel->baserestrictinfo)
@@ -1944,37 +1809,33 @@ relation_excluded_by_constraints(PlannerInfo *root,
 	}
 
 	/*
-	 * We can use weak refutation here, since we're comparing restriction
-	 * clauses with restriction clauses.
+	 * 此处可以使用弱反驳，因为正在将约束子句与约束子句进行比较。
 	 */
 	if (predicate_refuted_by(safe_restrictions, safe_restrictions, true))
 		return true;
 
 	/*
-	 * Only plain relations have constraints, so stop here for other rtekinds.
+	 * 只有普通关系才有约束，因此对于其他 rtekind 在此处停止。
 	 */
 	if (rte->rtekind != RTE_RELATION)
 		return false;
 
 	/*
-	 * If we are scanning just this table, we can use NO INHERIT constraints,
-	 * but not if we're scanning its children too.  (Note that partitioned
-	 * tables should never have NO INHERIT constraints; but it's not necessary
-	 * for us to assume that here.)
+	 * 如果仅扫描此表，可以使用 NO INHERIT 约束；如果还要扫描其子表，则不能。
+	 * （注意，分区表不应有 NO INHERIT 约束；但此处没必要做此假设。）
 	 */
 	include_noinherit = !rte->inh;
 
 	/*
-	 * Currently, attnotnull constraints must be treated as NO INHERIT unless
-	 * this is a partitioned table.  In future we might track their
-	 * inheritance status more accurately, allowing this to be refined.
+	 * 目前，除非这是分区表，否则必须将 attnotnull 约束视为 NO INHERIT。将来
+	 * 可能会更准确地跟踪它们的继承状态，从而允许改进此处。
 	 *
-	 * XXX do we need/want to change this?
+	 * XXX 是否需要/想要修改这一点？
 	 */
 	include_notnull = (!rte->inh || rte->relkind == RELKIND_PARTITIONED_TABLE);
 
 	/*
-	 * Fetch the appropriate set of constraint expressions.
+	 * 获取适当的约束表达式集合。
 	 */
 	constraint_pred = get_relation_constraints(root, rte->relid, rel,
 											   include_noinherit,
@@ -1982,11 +1843,9 @@ relation_excluded_by_constraints(PlannerInfo *root,
 											   include_partition);
 
 	/*
-	 * We do not currently enforce that CHECK constraints contain only
-	 * immutable functions, so it's necessary to check here. We daren't draw
-	 * conclusions from plan-time evaluation of non-immutable functions. Since
-	 * they're ANDed, we can just ignore any mutable constraints in the list,
-	 * and reason about the rest.
+	 * 目前不强制要求 CHECK 约束仅包含不可变函数，因此必须在此检查。我们不敢
+	 * 从非不可变函数的规划期求值得出结论。由于它们是 AND 连接的，可以直接忽略
+	 * 列表中的任何易变约束，仅对其余约束进行推理。
 	 */
 	safe_constraints = NIL;
 	foreach(lc, constraint_pred)
@@ -1998,17 +1857,14 @@ relation_excluded_by_constraints(PlannerInfo *root,
 	}
 
 	/*
-	 * The constraints are effectively ANDed together, so we can just try to
-	 * refute the entire collection at once.  This may allow us to make proofs
-	 * that would fail if we took them individually.
+	 * 这些约束实际上是 AND 连接在一起的，因此可以直接尝试一次性反驳整个集合。
+	 * 这可能使我们做出逐个考虑时会失败的证明。
 	 *
-	 * Note: we use rel->baserestrictinfo, not safe_restrictions as might seem
-	 * an obvious optimization.  Some of the clauses might be OR clauses that
-	 * have volatile and nonvolatile subclauses, and it's OK to make
-	 * deductions with the nonvolatile parts.
+	 * 注意：使用 rel->baserestrictinfo，而不是看似明显优化的
+	 * safe_restrictions。某些子句可能是同时包含易变和非易变子子句的 OR 子句，
+	 * 利用非易变部分进行推导是可以的。
 	 *
-	 * We need strong refutation because we have to prove that the constraints
-	 * would yield false, not just NULL.
+	 * 我们需要强反驳，因为必须证明约束会产生 false，而不仅仅是 NULL。
 	 */
 	if (predicate_refuted_by(safe_constraints, rel->baserestrictinfo, false))
 		return true;
@@ -2020,23 +1876,18 @@ relation_excluded_by_constraints(PlannerInfo *root,
 /*
  * build_physical_tlist
  *
- * Build a targetlist consisting of exactly the relation's user attributes,
- * in order.  The executor can special-case such tlists to avoid a projection
- * step at runtime, so we use such tlists preferentially for scan nodes.
+ * 构建一个按顺序精确包含该关系用户属性的目标列表。执行器可以特殊处理此类
+ * tlist 以避免运行时的投影步骤，因此我们优先为扫描节点使用此类 tlist。
  *
- * Exception: if there are any dropped or missing columns, we punt and return
- * NIL.  Ideally we would like to handle these cases too.  However this
- * creates problems for ExecTypeFromTL, which may be asked to build a tupdesc
- * for a tlist that includes vars of no-longer-existent types.  In theory we
- * could dig out the required info from the pg_attribute entries of the
- * relation, but that data is not readily available to ExecTypeFromTL.
- * For now, we don't apply the physical-tlist optimization when there are
- * dropped cols.
+ * 例外：如果存在任何已删除或缺少的列，则放弃并返回 NIL。理想情况下也希望
+ * 处理这些情况。不过这会给 ExecTypeFromTL 带来问题，它可能被要求为一个包含
+ * 已不存在类型 Var 的 tlist 构建 tupdesc。理论上可以从关系的 pg_attribute
+ * 条目中挖出所需信息，但该数据对 ExecTypeFromTL 并非唾手可得。目前，当存在
+ * 已删除列时，不应用物理 tlist 优化。
  *
- * We also support building a "physical" tlist for subqueries, functions,
- * values lists, table expressions, and CTEs, since the same optimization can
- * occur in SubqueryScan, FunctionScan, ValuesScan, CteScan, TableFunc,
- * NamedTuplestoreScan, and WorkTableScan nodes.
+ * 我们也支持为子查询、函数、值列表、表表达式和 CTE 构建"物理" tlist，因为
+ * 同样的优化也可能发生在 SubqueryScan、FunctionScan、ValuesScan、CteScan、
+ * TableFunc、NamedTuplestoreScan 和 WorkTableScan 节点中。
  */
 List *
 build_physical_tlist(PlannerInfo *root, RelOptInfo *rel)
@@ -2055,7 +1906,7 @@ build_physical_tlist(PlannerInfo *root, RelOptInfo *rel)
 	switch (rte->rtekind)
 	{
 		case RTE_RELATION:
-			/* Assume we already have adequate lock */
+			/* 假设已持有足够的锁 */
 			relation = table_open(rte->relid, NoLock);
 
 			numattrs = RelationGetNumberOfAttributes(relation);
@@ -2066,7 +1917,7 @@ build_physical_tlist(PlannerInfo *root, RelOptInfo *rel)
 
 				if (att_tup->attisdropped || att_tup->atthasmissing)
 				{
-					/* found a dropped or missing col, so punt */
+					/* 发现已删除或缺少的列，因此放弃 */
 					tlist = NIL;
 					break;
 				}
@@ -2095,8 +1946,7 @@ build_physical_tlist(PlannerInfo *root, RelOptInfo *rel)
 				TargetEntry *tle = (TargetEntry *) lfirst(l);
 
 				/*
-				 * A resjunk column of the subquery can be reflected as
-				 * resjunk in the physical tlist; we need not punt.
+				 * 子查询的 resjunk 列可以在物理 tlist 中反映为 resjunk；无需放弃。
 				 */
 				var = makeVarFromTargetEntry(varno, tle);
 
@@ -2114,16 +1964,15 @@ build_physical_tlist(PlannerInfo *root, RelOptInfo *rel)
 		case RTE_CTE:
 		case RTE_NAMEDTUPLESTORE:
 		case RTE_RESULT:
-			/* Not all of these can have dropped cols, but share code anyway */
+			/* 并非所有这些都可能有已删除列，但无论如何共享代码 */
 			expandRTE(rte, varno, 0, VAR_RETURNING_DEFAULT, -1,
-					  true /* include dropped */ , NULL, &colvars);
+					  true /* 包含已删除列 */ , NULL, &colvars);
 			foreach(l, colvars)
 			{
 				var = (Var *) lfirst(l);
 
 				/*
-				 * A non-Var in expandRTE's output means a dropped column;
-				 * must punt.
+				 * expandRTE 输出中的非 Var 表示已删除列；必须放弃。
 				 */
 				if (!IsA(var, Var))
 				{
@@ -2140,7 +1989,7 @@ build_physical_tlist(PlannerInfo *root, RelOptInfo *rel)
 			break;
 
 		default:
-			/* caller error */
+			/* 调用方错误 */
 			elog(ERROR, "unsupported RTE kind %d in build_physical_tlist",
 				 (int) rte->rtekind);
 			break;
@@ -2152,12 +2001,11 @@ build_physical_tlist(PlannerInfo *root, RelOptInfo *rel)
 /*
  * build_index_tlist
  *
- * Build a targetlist representing the columns of the specified index.
- * Each column is represented by a Var for the corresponding base-relation
- * column, or an expression in base-relation Vars, as appropriate.
+ * 构建一个代表指定索引各列的目标列表。每一列酌情由对应基关系列的 Var 或
+ * 基关系 Var 上的表达式表示。
  *
- * There are never any dropped columns in indexes, so unlike
- * build_physical_tlist, we need no failure case.
+ * 索引中绝不会有任何已删除列，因此与 build_physical_tlist 不同，无需失败
+ * 情况。
  */
 static List *
 build_index_tlist(PlannerInfo *root, IndexOptInfo *index,
@@ -2176,7 +2024,7 @@ build_index_tlist(PlannerInfo *root, IndexOptInfo *index,
 
 		if (indexkey != 0)
 		{
-			/* simple column */
+			/* 简单列 */
 			const FormData_pg_attribute *att_tup;
 
 			if (indexkey < 0)
@@ -2193,7 +2041,7 @@ build_index_tlist(PlannerInfo *root, IndexOptInfo *index,
 		}
 		else
 		{
-			/* expression column */
+			/* 表达式列 */
 			if (indexpr_item == NULL)
 				elog(ERROR, "wrong number of index expressions");
 			indexvar = (Expr *) lfirst(indexpr_item);
@@ -2215,11 +2063,10 @@ build_index_tlist(PlannerInfo *root, IndexOptInfo *index,
 /*
  * restriction_selectivity
  *
- * Returns the selectivity of a specified restriction operator clause.
- * This code executes registered procedures stored in the
- * operator relation, by calling the function manager.
+ * 返回指定约束操作符子句的选择率。此代码通过调用函数管理器，执行存储在
+ * 操作符关系中的已注册过程。
  *
- * See clause_selectivity() for the meaning of the additional parameters.
+ * 其他参数的含义见 clause_selectivity()。
  */
 Selectivity
 restriction_selectivity(PlannerInfo *root,
@@ -2232,8 +2079,7 @@ restriction_selectivity(PlannerInfo *root,
 	float8		result;
 
 	/*
-	 * if the oprrest procedure is missing for whatever reason, use a
-	 * selectivity of 0.5
+	 * 如果因任何原因缺少 oprrest 过程，则使用 0.5 作为选择率
 	 */
 	if (!oprrest)
 		return (Selectivity) 0.5;
@@ -2254,11 +2100,10 @@ restriction_selectivity(PlannerInfo *root,
 /*
  * join_selectivity
  *
- * Returns the selectivity of a specified join operator clause.
- * This code executes registered procedures stored in the
- * operator relation, by calling the function manager.
+ * 返回指定连接操作符子句的选择率。此代码通过调用函数管理器，执行存储在
+ * 操作符关系中的已注册过程。
  *
- * See clause_selectivity() for the meaning of the additional parameters.
+ * 其他参数的含义见 clause_selectivity()。
  */
 Selectivity
 join_selectivity(PlannerInfo *root,
@@ -2272,8 +2117,7 @@ join_selectivity(PlannerInfo *root,
 	float8		result;
 
 	/*
-	 * if the oprjoin procedure is missing for whatever reason, use a
-	 * selectivity of 0.5
+	 * 如果因任何原因缺少 oprjoin 过程，则使用 0.5 作为选择率
 	 */
 	if (!oprjoin)
 		return (Selectivity) 0.5;
@@ -2295,10 +2139,10 @@ join_selectivity(PlannerInfo *root,
 /*
  * function_selectivity
  *
- * Attempt to estimate the selectivity of a specified boolean function clause
- * by asking its support function.  If the function lacks support, return -1.
+ * 尝试通过询问支持函数来估算指定布尔函数子句的选择率。如果该函数缺少支持
+ * 函数，则返回 -1。
  *
- * See clause_selectivity() for the meaning of the additional parameters.
+ * 其他参数的含义见 clause_selectivity()。
  */
 Selectivity
 function_selectivity(PlannerInfo *root,
@@ -2315,7 +2159,7 @@ function_selectivity(PlannerInfo *root,
 	SupportRequestSelectivity *sresult;
 
 	if (!prosupport)
-		return (Selectivity) -1;	/* no support function */
+		return (Selectivity) -1;	/* 无支持函数 */
 
 	req.type = T_SupportRequestSelectivity;
 	req.root = root;
@@ -2326,14 +2170,14 @@ function_selectivity(PlannerInfo *root,
 	req.varRelid = varRelid;
 	req.jointype = jointype;
 	req.sjinfo = sjinfo;
-	req.selectivity = -1;		/* to catch failure to set the value */
+	req.selectivity = -1;		/* 用于捕获未能设置该值的情况 */
 
 	sresult = (SupportRequestSelectivity *)
 		DatumGetPointer(OidFunctionCall1(prosupport,
 										 PointerGetDatum(&req)));
 
 	if (sresult != &req)
-		return (Selectivity) -1;	/* function did not honor request */
+		return (Selectivity) -1;	/* 函数未遵守请求 */
 
 	if (req.selectivity < 0.0 || req.selectivity > 1.0)
 		elog(ERROR, "invalid function selectivity: %f", req.selectivity);
@@ -2344,15 +2188,13 @@ function_selectivity(PlannerInfo *root,
 /*
  * add_function_cost
  *
- * Get an estimate of the execution cost of a function, and *add* it to
- * the contents of *cost.  The estimate may include both one-time and
- * per-tuple components, since QualCost does.
+ * 获取函数执行代价的估算值，并将其*累加*到 *cost 的内容中。由于 QualCost
+ * 包含一次性代价和每元组代价，该估算值可能同时包含这两个分量。
  *
- * The funcid must always be supplied.  If it is being called as the
- * implementation of a specific parsetree node (FuncExpr, OpExpr,
- * WindowFunc, etc), pass that as "node", else pass NULL.
+ * 必须始终提供 funcid。如果是作为特定解析树节点（FuncExpr、OpExpr、
+ * WindowFunc 等）的实现被调用，则将该节点作为 "node" 传入，否则传入 NULL。
  *
- * In some usages root might be NULL, too.
+ * 在某些用法中，root 也可能为 NULL。
  */
 void
 add_function_cost(PlannerInfo *root, Oid funcid, Node *node,
@@ -2376,7 +2218,7 @@ add_function_cost(PlannerInfo *root, Oid funcid, Node *node,
 		req.funcid = funcid;
 		req.node = node;
 
-		/* Initialize cost fields so that support function doesn't have to */
+		/* 初始化代价值字段，以便支持函数不必自行初始化 */
 		req.startup = 0;
 		req.per_tuple = 0;
 
@@ -2386,7 +2228,7 @@ add_function_cost(PlannerInfo *root, Oid funcid, Node *node,
 
 		if (sresult == &req)
 		{
-			/* Success, so accumulate support function's estimate into *cost */
+			/* 成功，因此将支持函数的估算值累加到 *cost */
 			cost->startup += req.startup;
 			cost->per_tuple += req.per_tuple;
 			ReleaseSysCache(proctup);
@@ -2394,7 +2236,7 @@ add_function_cost(PlannerInfo *root, Oid funcid, Node *node,
 		}
 	}
 
-	/* No support function, or it failed, so rely on procost */
+	/* 无支持函数，或支持函数失败，因此依赖 procost */
 	cost->per_tuple += procform->procost * cpu_operator_cost;
 
 	ReleaseSysCache(proctup);
@@ -2403,17 +2245,15 @@ add_function_cost(PlannerInfo *root, Oid funcid, Node *node,
 /*
  * get_function_rows
  *
- * Get an estimate of the number of rows returned by a set-returning function.
+ * 获取集合返回函数返回行数的估算值。
  *
- * The funcid must always be supplied.  In current usage, the calling node
- * will always be supplied, and will be either a FuncExpr or OpExpr.
- * But it's a good idea to not fail if it's NULL.
+ * 必须始终提供 funcid。在当前用法中，始终会提供调用节点，且它要么是
+ * FuncExpr，要么是 OpExpr。但即使它为 NULL 也不失败是个好主意。
  *
- * In some usages root might be NULL, too.
+ * 在某些用法中，root 也可能为 NULL。
  *
- * Note: this returns the unfiltered result of the support function, if any.
- * It's usually a good idea to apply clamp_row_est() to the result, but we
- * leave it to the caller to do so.
+ * 注意：这返回支持函数（如果有）未经筛选的结果。通常最好对结果应用
+ * clamp_row_est()，但我们将其留给调用方完成。
  */
 double
 get_function_rows(PlannerInfo *root, Oid funcid, Node *node)
@@ -2427,7 +2267,7 @@ get_function_rows(PlannerInfo *root, Oid funcid, Node *node)
 		elog(ERROR, "cache lookup failed for function %u", funcid);
 	procform = (Form_pg_proc) GETSTRUCT(proctup);
 
-	Assert(procform->proretset);	/* else caller error */
+	Assert(procform->proretset);	/* 否则为调用方错误 */
 
 	if (OidIsValid(procform->prosupport))
 	{
@@ -2439,7 +2279,7 @@ get_function_rows(PlannerInfo *root, Oid funcid, Node *node)
 		req.funcid = funcid;
 		req.node = node;
 
-		req.rows = 0;			/* just for sanity */
+		req.rows = 0;			/* 仅用于理智性检查 */
 
 		sresult = (SupportRequestRows *)
 			DatumGetPointer(OidFunctionCall1(procform->prosupport,
@@ -2453,7 +2293,7 @@ get_function_rows(PlannerInfo *root, Oid funcid, Node *node)
 		}
 	}
 
-	/* No support function, or it failed, so rely on prorows */
+	/* 无支持函数，或支持函数失败，因此依赖 prorows */
 	result = procform->prorows;
 
 	ReleaseSysCache(proctup);
@@ -2464,14 +2304,11 @@ get_function_rows(PlannerInfo *root, Oid funcid, Node *node)
 /*
  * has_unique_index
  *
- * Detect whether there is a unique index on the specified attribute
- * of the specified relation, thus allowing us to conclude that all
- * the (non-null) values of the attribute are distinct.
+ * 检测指定关系的指定属性上是否存在唯一索引，从而允许我们推断该属性的所有
+ * （非空）值都是互不相同的。
  *
- * This function does not check the index's indimmediate property, which
- * means that uniqueness may transiently fail to hold intra-transaction.
- * That's appropriate when we are making statistical estimates, but beware
- * of using this for any correctness proofs.
+ * 此函数不检查索引的 indimmediate 属性，这意味着事务内可能暂时无法保持
+ * 唯一性。在进行统计估算时这很合适，但在将其用于任何正确性证明时须加小心。
  */
 bool
 has_unique_index(RelOptInfo *rel, AttrNumber attno)
@@ -2483,12 +2320,9 @@ has_unique_index(RelOptInfo *rel, AttrNumber attno)
 		IndexOptInfo *index = (IndexOptInfo *) lfirst(ilist);
 
 		/*
-		 * Note: ignore partial indexes, since they don't allow us to conclude
-		 * that all attr values are distinct, *unless* they are marked predOK
-		 * which means we know the index's predicate is satisfied by the
-		 * query. We don't take any interest in expressional indexes either.
-		 * Also, a multicolumn unique index doesn't allow us to conclude that
-		 * just the specified attr is unique.
+		 * 注意：忽略部分索引，因为它们不允许推断所有属性值都互不相同，*除非*它们
+		 * 被标记为 predOK（这意味着已知查询满足索引谓词）。也不关注表达式索引。
+		 * 此外，多列唯一索引不允许推断仅指定属性本身是唯一的。
 		 */
 		if (index->unique &&
 			index->nkeycolumns == 1 &&
@@ -2503,7 +2337,7 @@ has_unique_index(RelOptInfo *rel, AttrNumber attno)
 /*
  * has_row_triggers
  *
- * Detect whether the specified relation has any row-level triggers for event.
+ * 检测指定关系针对指定事件是否存在任何行级触发器。
  */
 bool
 has_row_triggers(PlannerInfo *root, Index rti, CmdType event)
@@ -2513,7 +2347,7 @@ has_row_triggers(PlannerInfo *root, Index rti, CmdType event)
 	TriggerDesc *trigDesc;
 	bool		result = false;
 
-	/* Assume we already have adequate lock */
+	/* 假设已持有足够的锁 */
 	relation = table_open(rte->relid, NoLock);
 
 	trigDesc = relation->trigdesc;
@@ -2537,7 +2371,7 @@ has_row_triggers(PlannerInfo *root, Index rti, CmdType event)
 				 trigDesc->trig_delete_before_row))
 				result = true;
 			break;
-			/* There is no separate event for MERGE, only INSERT/UPDATE/DELETE */
+			/* MERGE 没有单独的事件，只有 INSERT/UPDATE/DELETE */
 		case CMD_MERGE:
 			result = false;
 			break;
@@ -2553,7 +2387,7 @@ has_row_triggers(PlannerInfo *root, Index rti, CmdType event)
 /*
  * has_transition_tables
  *
- * Detect whether the specified relation has any transition tables for event.
+ * 检测指定关系针对指定事件是否存在任何过渡表。
  */
 bool
 has_transition_tables(PlannerInfo *root, Index rti, CmdType event)
@@ -2565,11 +2399,11 @@ has_transition_tables(PlannerInfo *root, Index rti, CmdType event)
 
 	Assert(rte->rtekind == RTE_RELATION);
 
-	/* Currently foreign tables cannot have transition tables */
+	/* 目前外部表不能有过渡表 */
 	if (rte->relkind == RELKIND_FOREIGN_TABLE)
 		return result;
 
-	/* Assume we already have adequate lock */
+	/* 假设已持有足够的锁 */
 	relation = table_open(rte->relid, NoLock);
 
 	trigDesc = relation->trigdesc;
@@ -2591,7 +2425,7 @@ has_transition_tables(PlannerInfo *root, Index rti, CmdType event)
 				trigDesc->trig_delete_old_table)
 				result = true;
 			break;
-			/* There is no separate event for MERGE, only INSERT/UPDATE/DELETE */
+			/* MERGE 没有单独的事件，只有 INSERT/UPDATE/DELETE */
 		case CMD_MERGE:
 			result = false;
 			break;
@@ -2607,7 +2441,7 @@ has_transition_tables(PlannerInfo *root, Index rti, CmdType event)
 /*
  * has_stored_generated_columns
  *
- * Does table identified by RTI have any STORED GENERATED columns?
+ * 由 RTI 标识的表是否有任何 STORED GENERATED 列？
  */
 bool
 has_stored_generated_columns(PlannerInfo *root, Index rti)
@@ -2617,7 +2451,7 @@ has_stored_generated_columns(PlannerInfo *root, Index rti)
 	TupleDesc	tupdesc;
 	bool		result = false;
 
-	/* Assume we already have adequate lock */
+	/* 假设已持有足够的锁 */
 	relation = table_open(rte->relid, NoLock);
 
 	tupdesc = RelationGetDescr(relation);
@@ -2631,10 +2465,8 @@ has_stored_generated_columns(PlannerInfo *root, Index rti)
 /*
  * get_dependent_generated_columns
  *
- * Get the column numbers of any STORED GENERATED columns of the relation
- * that depend on any column listed in target_cols.  Both the input and
- * result bitmapsets contain column numbers offset by
- * FirstLowInvalidHeapAttributeNumber.
+ * 获取关系中依赖于 target_cols 所列任何列的任何 STORED GENERATED 列的列号。
+ * 输入和结果 bitmapset 中的列号均偏移 FirstLowInvalidHeapAttributeNumber。
  */
 Bitmapset *
 get_dependent_generated_columns(PlannerInfo *root, Index rti,
@@ -2646,7 +2478,7 @@ get_dependent_generated_columns(PlannerInfo *root, Index rti,
 	TupleDesc	tupdesc;
 	TupleConstr *constr;
 
-	/* Assume we already have adequate lock */
+	/* 假设已持有足够的锁 */
 	relation = table_open(rte->relid, NoLock);
 
 	tupdesc = RelationGetDescr(relation);
@@ -2660,11 +2492,11 @@ get_dependent_generated_columns(PlannerInfo *root, Index rti,
 			Node	   *expr;
 			Bitmapset  *attrs_used = NULL;
 
-			/* skip if not generated column */
+			/* 如果不是生成列则跳过 */
 			if (!TupleDescCompactAttr(tupdesc, defval->adnum - 1)->attgenerated)
 				continue;
 
-			/* identify columns this generated column depends on */
+			/* 识别此生成列所依赖的列 */
 			expr = stringToNode(defval->adbin);
 			pull_varattnos(expr, 1, &attrs_used);
 
@@ -2682,7 +2514,7 @@ get_dependent_generated_columns(PlannerInfo *root, Index rti,
 /*
  * set_relation_partition_info
  *
- * Set partitioning scheme and related information for a partitioned table.
+ * 为分区表设置分区方案及相关信息。
  */
 static void
 set_relation_partition_info(PlannerInfo *root, RelOptInfo *rel,
@@ -2691,7 +2523,7 @@ set_relation_partition_info(PlannerInfo *root, RelOptInfo *rel,
 	PartitionDesc partdesc;
 
 	/*
-	 * Create the PartitionDirectory infrastructure if we didn't already.
+	 * 如果尚未创建，则创建 PartitionDirectory 基础设施。
 	 */
 	if (root->glob->partition_directory == NULL)
 	{
@@ -2712,7 +2544,7 @@ set_relation_partition_info(PlannerInfo *root, RelOptInfo *rel,
 /*
  * find_partition_scheme
  *
- * Find or create a PartitionScheme for this Relation.
+ * 为该 Relation 查找或创建一个 PartitionScheme。
  */
 static PartitionScheme
 find_partition_scheme(PlannerInfo *root, Relation relation)
@@ -2723,22 +2555,22 @@ find_partition_scheme(PlannerInfo *root, Relation relation)
 				i;
 	PartitionScheme part_scheme;
 
-	/* A partitioned table should have a partition key. */
+	/* 分区表应具有分区键。 */
 	Assert(partkey != NULL);
 
 	partnatts = partkey->partnatts;
 
-	/* Search for a matching partition scheme and return if found one. */
+	/* 搜索匹配的分区方案，如果找到则返回。 */
 	foreach(lc, root->part_schemes)
 	{
 		part_scheme = lfirst(lc);
 
-		/* Match partitioning strategy and number of keys. */
+		/* 匹配分区策略和键的数量。 */
 		if (partkey->strategy != part_scheme->strategy ||
 			partnatts != part_scheme->partnatts)
 			continue;
 
-		/* Match partition key type properties. */
+		/* 匹配分区键类型属性。 */
 		if (memcmp(partkey->partopfamily, part_scheme->partopfamily,
 				   sizeof(Oid) * partnatts) != 0 ||
 			memcmp(partkey->partopcintype, part_scheme->partopcintype,
@@ -2748,8 +2580,7 @@ find_partition_scheme(PlannerInfo *root, Relation relation)
 			continue;
 
 		/*
-		 * Length and byval information should match when partopcintype
-		 * matches.
+		 * 当 partopcintype 匹配时，长度和 byval 信息应当匹配。
 		 */
 		Assert(memcmp(partkey->parttyplen, part_scheme->parttyplen,
 					  sizeof(int16) * partnatts) == 0);
@@ -2757,11 +2588,9 @@ find_partition_scheme(PlannerInfo *root, Relation relation)
 					  sizeof(bool) * partnatts) == 0);
 
 		/*
-		 * If partopfamily and partopcintype matched, must have the same
-		 * partition comparison functions.  Note that we cannot reliably
-		 * Assert the equality of function structs themselves for they might
-		 * be different across PartitionKey's, so just Assert for the function
-		 * OIDs.
+		 * 如果 partopfamily 和 partopcintype 匹配，则必须具有相同的分区比较函数。
+		 * 注意，我们无法可靠地断言函数结构体本身相等，因为它们在不同的
+		 * PartitionKey 之间可能不同，因此仅对函数 OID 进行 Assert。
 		 */
 #ifdef USE_ASSERT_CHECKING
 		for (i = 0; i < partkey->partnatts; i++)
@@ -2769,15 +2598,13 @@ find_partition_scheme(PlannerInfo *root, Relation relation)
 				   part_scheme->partsupfunc[i].fn_oid);
 #endif
 
-		/* Found matching partition scheme. */
+		/* 找到匹配的分区方案。 */
 		return part_scheme;
 	}
 
 	/*
-	 * Did not find matching partition scheme. Create one copying relevant
-	 * information from the relcache. We need to copy the contents of the
-	 * array since the relcache entry may not survive after we have closed the
-	 * relation.
+	 * 未找到匹配的分区方案。从 relcache 复制相关信息创建一个新方案。需要
+	 * 复制数组内容，因为在关闭关系之后 relcache 条目可能不再有效。
 	 */
 	part_scheme = palloc0_object(PartitionSchemeData);
 	part_scheme->strategy = partkey->strategy;
@@ -2808,7 +2635,7 @@ find_partition_scheme(PlannerInfo *root, Relation relation)
 		fmgr_info_copy(&part_scheme->partsupfunc[i], &partkey->partsupfunc[i],
 					   CurrentMemoryContext);
 
-	/* Add the partitioning scheme to PlannerInfo. */
+	/* 将分区方案添加到 PlannerInfo。 */
 	root->part_schemes = lappend(root->part_schemes, part_scheme);
 
 	return part_scheme;
@@ -2817,8 +2644,7 @@ find_partition_scheme(PlannerInfo *root, Relation relation)
 /*
  * set_baserel_partition_key_exprs
  *
- * Builds partition key expressions for the given base relation and fills
- * rel->partexprs.
+ * 为给定基关系构建分区键表达式并填充 rel->partexprs。
  */
 static void
 set_baserel_partition_key_exprs(Relation relation,
@@ -2833,7 +2659,7 @@ set_baserel_partition_key_exprs(Relation relation,
 
 	Assert(IS_SIMPLE_REL(rel) && rel->relid > 0);
 
-	/* A partitioned table should have a partition key. */
+	/* 分区表应具有分区键。 */
 	Assert(partkey != NULL);
 
 	partnatts = partkey->partnatts;
@@ -2847,7 +2673,7 @@ set_baserel_partition_key_exprs(Relation relation,
 
 		if (attno != InvalidAttrNumber)
 		{
-			/* Single column partition key is stored as a Var node. */
+			/* 单列分区键存储为 Var 节点。 */
 			Assert(attno > 0);
 
 			partexpr = (Expr *) makeVar(varno, attno,
@@ -2860,23 +2686,22 @@ set_baserel_partition_key_exprs(Relation relation,
 			if (lc == NULL)
 				elog(ERROR, "wrong number of partition key expressions");
 
-			/* Re-stamp the expression with given varno. */
+			/* 用给定的 varno 重新标记表达式。 */
 			partexpr = (Expr *) copyObject(lfirst(lc));
 			ChangeVarNodes((Node *) partexpr, 1, varno, 0);
 			lc = lnext(partkey->partexprs, lc);
 		}
 
-		/* Base relations have a single expression per key. */
+		/* 基关系的每个键只有一个表达式。 */
 		partexprs[cnt] = list_make1(partexpr);
 	}
 
 	rel->partexprs = partexprs;
 
 	/*
-	 * A base relation does not have nullable partition key expressions, since
-	 * no outer join is involved.  We still allocate an array of empty
-	 * expression lists to keep partition key expression handling code simple.
-	 * See build_joinrel_partition_info() and match_expr_to_partition_keys().
+	 * 基关系没有可空分区键表达式，因为不涉及外连接。我们仍分配一个空表达式
+	 * 列表数组，以保持分区键表达式处理代码简洁。见
+	 * build_joinrel_partition_info() 和 match_expr_to_partition_keys()。
 	 */
 	rel->nullable_partexprs = palloc0_array(List *, partnatts);
 }
@@ -2884,24 +2709,21 @@ set_baserel_partition_key_exprs(Relation relation,
 /*
  * set_baserel_partition_constraint
  *
- * Builds the partition constraint for the given base relation and sets it
- * in the given RelOptInfo.  All Var nodes are restamped with the relid of the
- * given relation.
+ * 为给定基关系构建分区约束并将其设置到给定 RelOptInfo 中。所有 Var 节点
+ * 都用给定关系的 relid 重新标记。
  */
 static void
 set_baserel_partition_constraint(Relation relation, RelOptInfo *rel)
 {
 	List	   *partconstr;
 
-	if (rel->partition_qual)	/* already done */
+	if (rel->partition_qual)	/* 已完成 */
 		return;
 
 	/*
-	 * Run the partition quals through const-simplification similar to check
-	 * constraints.  We skip canonicalize_qual, though, because partition
-	 * quals should be in canonical form already; also, since the qual is in
-	 * implicit-AND format, we'd have to explicitly convert it to explicit-AND
-	 * format and back again.
+	 * 类似于 CHECK 约束，对分区 qual 运行常量化简。不过跳过
+	 * canonicalize_qual，因为分区 qual 应当已经是规范形式；而且由于 qual
+	 * 处于隐式 AND 格式，我们不得不将其显式转换为显式 AND 格式再转换回来。
 	 */
 	partconstr = RelationGetPartitionQual(relation);
 	if (partconstr)

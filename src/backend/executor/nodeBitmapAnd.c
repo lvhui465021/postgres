@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * nodeBitmapAnd.c
- *	  routines to handle BitmapAnd nodes.
+ * 	  处理 BitmapAnd 节点的例程。
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -13,18 +13,14 @@
  *-------------------------------------------------------------------------
  */
 /*
- * INTERFACE ROUTINES
- *		ExecInitBitmapAnd	- initialize the BitmapAnd node
- *		MultiExecBitmapAnd	- retrieve the result bitmap from the node
- *		ExecEndBitmapAnd	- shut down the BitmapAnd node
- *		ExecReScanBitmapAnd - rescan the BitmapAnd node
+ * 接口例程
+ * 		ExecInitBitmapAnd	- 初始化 BitmapAnd 节点
+ * 		MultiExecBitmapAnd	- 从节点检索结果位图
+ * 		ExecEndBitmapAnd	- 关闭 BitmapAnd 节点
+ * 		ExecReScanBitmapAnd - 重新扫描 BitmapAnd 节点
  *
- *	 NOTES
- *		BitmapAnd nodes don't make use of their left and right
- *		subtrees, rather they maintain a list of subplans,
- *		much like Append nodes.  The logic is much simpler than
- *		Append, however, since we needn't cope with forward/backward
- *		execution.
+ * 	 说明
+ * 		BitmapAnd 节点不使用其左右子树，而是维护一个子计划列表，与 Append 节点非常相似。不过，其逻辑比 Append 简单得多，因为我们无需处理正向/反向执行。
  */
 
 #include "postgres.h"
@@ -36,9 +32,9 @@
 
 
 /* ----------------------------------------------------------------
- *		ExecBitmapAnd
+ * 		ExecBitmapAnd
  *
- *		stub for pro forma compliance
+ * 		用于形式合规的存根函数
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -49,9 +45,9 @@ ExecBitmapAnd(PlanState *pstate)
 }
 
 /* ----------------------------------------------------------------
- *		ExecInitBitmapAnd
+ * 		ExecInitBitmapAnd
  *
- *		Begin all of the subscans of the BitmapAnd node.
+ * 		启动 BitmapAnd 节点的所有子扫描。
  * ----------------------------------------------------------------
  */
 BitmapAndState *
@@ -64,18 +60,18 @@ ExecInitBitmapAnd(BitmapAnd *node, EState *estate, int eflags)
 	ListCell   *l;
 	Plan	   *initNode;
 
-	/* check for unsupported flags */
+	/* 检查不支持的标志 */
 	Assert(!(eflags & (EXEC_FLAG_BACKWARD | EXEC_FLAG_MARK)));
 
 	/*
-	 * Set up empty vector of subplan states
+	 * 初始化空的子计划状态向量
 	 */
 	nplans = list_length(node->bitmapplans);
 
 	bitmapplanstates = (PlanState **) palloc0(nplans * sizeof(PlanState *));
 
 	/*
-	 * create new BitmapAndState for our BitmapAnd node
+	 * 为我们的 BitmapAnd 节点创建新的 BitmapAndState
 	 */
 	bitmapandstate->ps.plan = (Plan *) node;
 	bitmapandstate->ps.state = estate;
@@ -84,8 +80,7 @@ ExecInitBitmapAnd(BitmapAnd *node, EState *estate, int eflags)
 	bitmapandstate->nplans = nplans;
 
 	/*
-	 * call ExecInitNode on each of the plans to be executed and save the
-	 * results into the array "bitmapplanstates".
+	 * 对每个待执行的计划调用 ExecInitNode，并将结果保存到 "bitmapplanstates" 数组中。
 	 */
 	i = 0;
 	foreach(l, node->bitmapplans)
@@ -96,17 +91,16 @@ ExecInitBitmapAnd(BitmapAnd *node, EState *estate, int eflags)
 	}
 
 	/*
-	 * Miscellaneous initialization
+	 * 杂项初始化
 	 *
-	 * BitmapAnd plans don't have expression contexts because they never call
-	 * ExecQual or ExecProject.  They don't need any tuple slots either.
+	 * BitmapAnd 计划没有表达式上下文，因为它们从不调用 ExecQual 或 ExecProject。它们也不需要任何元组槽。
 	 */
 
 	return bitmapandstate;
 }
 
 /* ----------------------------------------------------------------
- *	   MultiExecBitmapAnd
+ * 	   MultiExecBitmapAnd
  * ----------------------------------------------------------------
  */
 Node *
@@ -117,18 +111,18 @@ MultiExecBitmapAnd(BitmapAndState *node)
 	int			i;
 	TIDBitmap  *result = NULL;
 
-	/* must provide our own instrumentation support */
+	/* 必须提供我们自己的性能插桩支持 */
 	if (node->ps.instrument)
 		InstrStartNode(node->ps.instrument);
 
 	/*
-	 * get information from the node
+	 * 从节点获取信息
 	 */
 	bitmapplans = node->bitmapplans;
 	nplans = node->nplans;
 
 	/*
-	 * Scan all the subplans and AND their result bitmaps
+	 * 扫描所有子计划并对它们的结果位图执行按位与（AND）
 	 */
 	for (i = 0; i < nplans; i++)
 	{
@@ -141,7 +135,7 @@ MultiExecBitmapAnd(BitmapAndState *node)
 			elog(ERROR, "unrecognized result from subplan");
 
 		if (result == NULL)
-			result = subresult; /* first subplan */
+			result = subresult; /* 第一个子计划 */
 		else
 		{
 			tbm_intersect(result, subresult);
@@ -149,11 +143,7 @@ MultiExecBitmapAnd(BitmapAndState *node)
 		}
 
 		/*
-		 * If at any stage we have a completely empty bitmap, we can fall out
-		 * without evaluating the remaining subplans, since ANDing them can no
-		 * longer change the result.  (Note: the fact that indxpath.c orders
-		 * the subplans by selectivity should make this case more likely to
-		 * occur.)
+		 * 如果在任何阶段得到了完全为空的位图，就可以直接退出而无需评估其余子计划，因为继续执行 AND 不可能再改变结果。（注意：indxpath.c 按选择率对子计划排序这一事实应使这种情况更有可能发生。）
 		 */
 		if (tbm_is_empty(result))
 			break;
@@ -162,7 +152,7 @@ MultiExecBitmapAnd(BitmapAndState *node)
 	if (result == NULL)
 		elog(ERROR, "BitmapAnd doesn't support zero inputs");
 
-	/* must provide our own instrumentation support */
+	/* 必须提供我们自己的性能插桩支持 */
 	if (node->ps.instrument)
 		InstrStopNode(node->ps.instrument, 0 /* XXX */ );
 
@@ -170,11 +160,11 @@ MultiExecBitmapAnd(BitmapAndState *node)
 }
 
 /* ----------------------------------------------------------------
- *		ExecEndBitmapAnd
+ * 		ExecEndBitmapAnd
  *
- *		Shuts down the subscans of the BitmapAnd node.
+ * 		关闭 BitmapAnd 节点的子扫描。
  *
- *		Returns nothing of interest.
+ * 		不返回任何有意义的值。
  * ----------------------------------------------------------------
  */
 void
@@ -185,13 +175,13 @@ ExecEndBitmapAnd(BitmapAndState *node)
 	int			i;
 
 	/*
-	 * get information from the node
+	 * 从节点获取信息
 	 */
 	bitmapplans = node->bitmapplans;
 	nplans = node->nplans;
 
 	/*
-	 * shut down each of the subscans (that we've initialized)
+	 * 关闭每一个（已初始化的）子扫描
 	 */
 	for (i = 0; i < nplans; i++)
 	{
@@ -210,15 +200,13 @@ ExecReScanBitmapAnd(BitmapAndState *node)
 		PlanState  *subnode = node->bitmapplans[i];
 
 		/*
-		 * ExecReScan doesn't know about my subplans, so I have to do
-		 * changed-parameter signaling myself.
+		 * ExecReScan 不了解我的子计划，因此我必须自己发送参数变更信号。
 		 */
 		if (node->ps.chgParam != NULL)
 			UpdateChangedParamSet(subnode, node->ps.chgParam);
 
 		/*
-		 * If chgParam of subnode is not null then plan will be re-scanned by
-		 * first ExecProcNode.
+		 * 如果子节点的 chgParam 非空，则该计划将在首次 ExecProcNode 时重新扫描。
 		 */
 		if (subnode->chgParam == NULL)
 			ExecReScan(subnode);

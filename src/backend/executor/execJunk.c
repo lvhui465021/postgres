@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * execJunk.c
- *	  Junk attribute support stuff....
+ * 	  Junk（垃圾）属性支持相关代码....
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -17,44 +17,37 @@
 #include "executor/executor.h"
 
 /*-------------------------------------------------------------------------
- *		XXX this stuff should be rewritten to take advantage
- *			of ExecProject() and the ProjectionInfo node.
- *			-cim 6/3/91
+ * 		XXX 此处代码应重写，以利用 ExecProject() 和 ProjectionInfo 节点。
+ * 			-cim 6/3/91
  *
- * An attribute of a tuple living inside the executor, can be
- * either a normal attribute or a "junk" attribute. "junk" attributes
- * never make it out of the executor, i.e. they are never printed,
- * returned or stored on disk. Their only purpose in life is to
- * store some information useful only to the executor, mainly the values
- * of system attributes like "ctid", or sort key columns that are not to
- * be output.
+ * 生活在执行器内部的元组属性可以是普通属性，也可以是 "junk"（垃圾）属性。
+ * "junk" 属性永远不会走出执行器，即它们不会被打印、返回或存储到磁盘上。
+ * 它们存在的唯一目的是保存一些仅对执行器有用的信息，主要是诸如 "ctid"
+ * 之类的系统属性值，或不应输出的排序键列。
  *
- * The general idea is the following: A target list consists of a list of
- * TargetEntry nodes containing expressions. Each TargetEntry has a field
- * called 'resjunk'. If the value of this field is true then the
- * corresponding attribute is a "junk" attribute.
+ * 总体思路如下：目标列表由包含表达式的 TargetEntry 节点组成。每个
+ * TargetEntry 都有一个名为 'resjunk' 的字段。如果该字段的值为 true，
+ * 则对应属性是一个 "junk" 属性。
  *
- * When we initialize a plan we call ExecInitJunkFilter to create a filter.
+ * 初始化计划时，我们调用 ExecInitJunkFilter 来创建过滤器。
  *
- * We then execute the plan, treating the resjunk attributes like any others.
+ * 然后我们执行计划，像对待其他属性一样处理 resjunk 属性。
  *
- * Finally, when at the top level we get back a tuple, we can call
- * ExecFindJunkAttribute/ExecGetJunkAttribute to retrieve the values of the
- * junk attributes we are interested in, and ExecFilterJunk to remove all the
- * junk attributes from a tuple.  This new "clean" tuple is then printed,
- * inserted, or updated.
+ * 最后，在顶层取回元组时，我们可以调用
+ * ExecFindJunkAttribute/ExecGetJunkAttribute 获取所关注的垃圾属性的值，
+ * 并调用 ExecFilterJunk 从元组中移除所有垃圾属性。然后这个新的 "clean"
+ * （干净）元组就会被打印、插入或更新。
  *
- *-------------------------------------------------------------------------
+ * -------------------------------------------------------------------------
  */
 
 /*
  * ExecInitJunkFilter
  *
- * Initialize the Junk filter.
+ * 初始化 Junk 过滤器。
  *
- * The source targetlist is passed in.  The output tuple descriptor is
- * built from the non-junk tlist entries.
- * An optional resultSlot can be passed as well; otherwise, we create one.
+ * 传入源目标列表。输出元组描述符由非垃圾 tlist 条目构建而成。
+ * 也可以传入一个可选的 resultSlot；否则由我们创建一个。
  */
 JunkFilter *
 ExecInitJunkFilter(List *targetList, TupleTableSlot *slot)
@@ -65,12 +58,12 @@ ExecInitJunkFilter(List *targetList, TupleTableSlot *slot)
 	AttrNumber *cleanMap;
 
 	/*
-	 * Compute the tuple descriptor for the cleaned tuple.
+	 * 计算清理后元组的元组描述符。
 	 */
 	cleanTupType = ExecCleanTypeFromTL(targetList);
 
 	/*
-	 * Use the given slot, or make a new slot if we weren't given one.
+	 * 使用传入的槽；如果未传入，则创建一个新槽。
 	 */
 	if (slot)
 		ExecSetSlotDescriptor(slot, cleanTupType);
@@ -78,14 +71,11 @@ ExecInitJunkFilter(List *targetList, TupleTableSlot *slot)
 		slot = MakeSingleTupleTableSlot(cleanTupType, &TTSOpsVirtual);
 
 	/*
-	 * Now calculate the mapping between the original tuple's attributes and
-	 * the "clean" tuple's attributes.
+	 * 现在计算原始元组属性与 "clean" 元组属性之间的映射关系。
 	 *
-	 * The "map" is an array of "cleanLength" attribute numbers, i.e. one
-	 * entry for every attribute of the "clean" tuple. The value of this entry
-	 * is the attribute number of the corresponding attribute of the
-	 * "original" tuple.  (Zero indicates a NULL output attribute, but we do
-	 * not use that feature in this routine.)
+	 * "map" 是一个长度为 "cleanLength" 的属性号数组，即对应 "clean" 元组
+	 * 的每个属性都有一个条目。该条目的值是 "original"（原始）元组中对应
+	 * 属性的属性号。（0 表示输出属性为 NULL，但本例程不使用该特性。）
 	 */
 	cleanLength = cleanTupType->natts;
 	if (cleanLength > 0)
@@ -111,7 +101,7 @@ ExecInitJunkFilter(List *targetList, TupleTableSlot *slot)
 		cleanMap = NULL;
 
 	/*
-	 * Finally create and initialize the JunkFilter struct.
+	 * 最后创建并初始化 JunkFilter 结构体。
 	 */
 	junkfilter = makeNode(JunkFilter);
 
@@ -126,12 +116,11 @@ ExecInitJunkFilter(List *targetList, TupleTableSlot *slot)
 /*
  * ExecInitJunkFilterConversion
  *
- * Initialize a JunkFilter for rowtype conversions.
+ * 初始化用于行类型转换的 JunkFilter。
  *
- * Here, we are given the target "clean" tuple descriptor rather than
- * inferring it from the targetlist.  The target descriptor can contain
- * deleted columns.  It is assumed that the caller has checked that the
- * non-deleted columns match up with the non-junk columns of the targetlist.
+ * 这里，我们获得的是目标 "clean" 元组描述符，而不是从目标列表推断。
+ * 目标描述符可能包含已删除的列。假定调用方已检查未删除的列与目标列表中的
+ * 非垃圾列相匹配。
  */
 JunkFilter *
 ExecInitJunkFilterConversion(List *targetList,
@@ -145,7 +134,7 @@ ExecInitJunkFilterConversion(List *targetList,
 	int			i;
 
 	/*
-	 * Use the given slot, or make a new slot if we weren't given one.
+	 * 使用传入的槽；如果未传入，则创建一个新槽。
 	 */
 	if (slot)
 		ExecSetSlotDescriptor(slot, cleanTupType);
@@ -153,14 +142,11 @@ ExecInitJunkFilterConversion(List *targetList,
 		slot = MakeSingleTupleTableSlot(cleanTupType, &TTSOpsVirtual);
 
 	/*
-	 * Calculate the mapping between the original tuple's attributes and the
-	 * "clean" tuple's attributes.
+	 * 计算原始元组属性与 "clean" 元组属性之间的映射关系。
 	 *
-	 * The "map" is an array of "cleanLength" attribute numbers, i.e. one
-	 * entry for every attribute of the "clean" tuple. The value of this entry
-	 * is the attribute number of the corresponding attribute of the
-	 * "original" tuple.  We store zero for any deleted attributes, marking
-	 * that a NULL is needed in the output tuple.
+	 * "map" 是一个长度为 "cleanLength" 的属性号数组，即对应 "clean" 元组
+	 * 的每个属性都有一个条目。该条目的值是 "original" 元组中对应属性的属性号。
+	 * 对于任何已删除的属性，我们存储 0，标记输出元组中需要一个 NULL。
 	 */
 	cleanLength = cleanTupType->natts;
 	if (cleanLength > 0)
@@ -170,7 +156,7 @@ ExecInitJunkFilterConversion(List *targetList,
 		for (i = 0; i < cleanLength; i++)
 		{
 			if (TupleDescCompactAttr(cleanTupType, i)->attisdropped)
-				continue;		/* map entry is already zero */
+				continue;		/* map 条目已经为 0 */
 			for (;;)
 			{
 				TargetEntry *tle = lfirst(t);
@@ -188,7 +174,7 @@ ExecInitJunkFilterConversion(List *targetList,
 		cleanMap = NULL;
 
 	/*
-	 * Finally create and initialize the JunkFilter struct.
+	 * 最后创建并初始化 JunkFilter 结构体。
 	 */
 	junkfilter = makeNode(JunkFilter);
 
@@ -203,8 +189,8 @@ ExecInitJunkFilterConversion(List *targetList,
 /*
  * ExecFindJunkAttribute
  *
- * Locate the specified junk attribute in the junk filter's targetlist,
- * and return its resno.  Returns InvalidAttrNumber if not found.
+ * 在垃圾过滤器的目标列表中定位指定的垃圾属性，并返回其 resno。
+ * 如果未找到，则返回 InvalidAttrNumber。
  */
 AttrNumber
 ExecFindJunkAttribute(JunkFilter *junkfilter, const char *attrName)
@@ -215,8 +201,7 @@ ExecFindJunkAttribute(JunkFilter *junkfilter, const char *attrName)
 /*
  * ExecFindJunkAttributeInTlist
  *
- * Find a junk attribute given a subplan's targetlist (not necessarily
- * part of a JunkFilter).
+ * 在给定子计划的目标列表（不一定属于某个 JunkFilter）中查找垃圾属性。
  */
 AttrNumber
 ExecFindJunkAttributeInTlist(List *targetlist, const char *attrName)
@@ -230,7 +215,7 @@ ExecFindJunkAttributeInTlist(List *targetlist, const char *attrName)
 		if (tle->resjunk && tle->resname &&
 			(strcmp(tle->resname, attrName) == 0))
 		{
-			/* We found it ! */
+			/* 找到了！ */
 			return tle->resno;
 		}
 	}
@@ -241,7 +226,7 @@ ExecFindJunkAttributeInTlist(List *targetlist, const char *attrName)
 /*
  * ExecFilterJunk
  *
- * Construct and return a slot with all the junk attributes removed.
+ * 构造并返回一个移除了所有垃圾属性的槽。
  */
 TupleTableSlot *
 ExecFilterJunk(JunkFilter *junkfilter, TupleTableSlot *slot)
@@ -257,14 +242,14 @@ ExecFilterJunk(JunkFilter *junkfilter, TupleTableSlot *slot)
 	bool	   *old_isnull;
 
 	/*
-	 * Extract all the values of the old tuple.
+	 * 提取旧元组的所有值。
 	 */
 	slot_getallattrs(slot);
 	old_values = slot->tts_values;
 	old_isnull = slot->tts_isnull;
 
 	/*
-	 * get info from the junk filter
+	 * 从垃圾过滤器获取信息
 	 */
 	cleanTupType = junkfilter->jf_cleanTupType;
 	cleanLength = cleanTupType->natts;
@@ -272,14 +257,14 @@ ExecFilterJunk(JunkFilter *junkfilter, TupleTableSlot *slot)
 	resultSlot = junkfilter->jf_resultSlot;
 
 	/*
-	 * Prepare to build a virtual result tuple.
+	 * 准备构建虚拟结果元组。
 	 */
 	ExecClearTuple(resultSlot);
 	values = resultSlot->tts_values;
 	isnull = resultSlot->tts_isnull;
 
 	/*
-	 * Transpose data into proper fields of the new tuple.
+	 * 将数据转置到新元组的相应字段中。
 	 */
 	for (i = 0; i < cleanLength; i++)
 	{
@@ -298,7 +283,7 @@ ExecFilterJunk(JunkFilter *junkfilter, TupleTableSlot *slot)
 	}
 
 	/*
-	 * And return the virtual tuple.
+	 * 然后返回该虚拟元组。
 	 */
 	return ExecStoreVirtualTuple(resultSlot);
 }

@@ -1,22 +1,20 @@
 /*-------------------------------------------------------------------------
  *
  * execExpr.c
- *	  Expression evaluation infrastructure.
+ * 	  表达式求值基础设施。
  *
- *	During executor startup, we compile each expression tree (which has
- *	previously been processed by the parser and planner) into an ExprState,
- *	using ExecInitExpr() et al.  This converts the tree into a flat array
- *	of ExprEvalSteps, which may be thought of as instructions in a program.
- *	At runtime, we'll execute steps, starting with the first, until we reach
- *	an EEOP_DONE_{RETURN|NO_RETURN} opcode.
+ * 	在执行器启动期间，我们使用 ExecInitExpr() 等函数将每棵表达式树
+ * 	（此前已由解析器和规划器处理）编译为一个 ExprState。这会将表达式树
+ * 	转换为一个扁平的 ExprEvalSteps 数组，可将其视为程序中的指令序列。
+ * 	在运行时，我们从第一条指令开始依次执行各个步骤，直到遇到
+ * 	EEOP_DONE_{RETURN|NO_RETURN} 操作码。
  *
- *	This file contains the "compilation" logic.  It is independent of the
- *	specific execution technology we use (switch statement, computed goto,
- *	JIT compilation, etc).
+ * 	本文件包含 "编译" 逻辑。它独立于我们所使用的具体执行技术
+ * 	（switch 语句、计算 goto、JIT 编译等）。
  *
- *	See src/backend/executor/README for some background, specifically the
- *	"Expression Trees and ExprState nodes", "Expression Initialization",
- *	and "Expression Evaluation" sections.
+ * 	有关背景信息，请参见 src/backend/executor/README，特别是
+ * 	"Expression Trees and ExprState nodes"、"Expression Initialization"
+ * 	和 "Expression Evaluation" 章节。
  *
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
@@ -56,15 +54,14 @@
 typedef struct ExprSetupInfo
 {
 	/*
-	 * Highest attribute numbers fetched from inner/outer/scan/old/new tuple
-	 * slots:
+	 * 从 inner/outer/scan/old/new 元组槽中获取的最大属性号：
 	 */
 	AttrNumber	last_inner;
 	AttrNumber	last_outer;
 	AttrNumber	last_scan;
 	AttrNumber	last_old;
 	AttrNumber	last_new;
-	/* MULTIEXPR SubPlan nodes appearing in the expression: */
+	/* 表达式中出现的 MULTIEXPR SubPlan 节点： */
 	List	   *multiexpr_subplans;
 } ExprSetupInfo;
 
@@ -106,38 +103,36 @@ static void ExecInitJsonCoercion(ExprState *state, JsonReturning *returning,
 
 
 /*
- * ExecInitExpr: prepare an expression tree for execution
+ * ExecInitExpr：为执行准备表达式树
  *
- * This function builds and returns an ExprState implementing the given
- * Expr node tree.  The return ExprState can then be handed to ExecEvalExpr
- * for execution.  Because the Expr tree itself is read-only as far as
- * ExecInitExpr and ExecEvalExpr are concerned, several different executions
- * of the same plan tree can occur concurrently.  (But note that an ExprState
- * does mutate at runtime, so it can't be re-used concurrently.)
+ * 此函数构建并返回一个实现给定 Expr 节点树的 ExprState。返回的
+ * ExprState 随后可交给 ExecEvalExpr 执行。由于对 ExecInitExpr 和
+ * ExecEvalExpr 而言，Expr 树本身是只读的，因此同一计划树的多次不同
+ * 执行可以并发进行。（但请注意，ExprState 在运行时会发生变化，因此
+ * 不能并发复用。）
  *
- * This must be called in a memory context that will last as long as repeated
- * executions of the expression are needed.  Typically the context will be
- * the same as the per-query context of the associated ExprContext.
+ * 必须在生命周期至少覆盖该表达式重复执行需求的内存上下文中调用
+ * 此函数。通常该上下文与关联 ExprContext 的每查询（per-query）上下文
+ * 相同。
  *
- * Any Aggref, WindowFunc, or SubPlan nodes found in the tree are added to
- * the lists of such nodes held by the parent PlanState.
+ * 树中发现的任何 Aggref、WindowFunc 或 SubPlan 节点都会被添加到父
+ * PlanState 持有的相应节点列表中。
  *
- * Note: there is no ExecEndExpr function; we assume that any resource
- * cleanup needed will be handled by just releasing the memory context
- * in which the state tree is built.  Functions that require additional
- * cleanup work can register a shutdown callback in the ExprContext.
+ * 注意：不存在 ExecEndExpr 函数；我们假设所需的任何资源清理都可以
+ * 通过直接释放构建该状态树的内存上下文来完成。需要额外清理工作的
+ * 函数可以在 ExprContext 中注册关闭回调。
  *
- *	'node' is the root of the expression tree to compile.
- *	'parent' is the PlanState node that owns the expression.
+ * 	'node' 是待编译表达式树的根节点。
+ * 	'parent' 是拥有该表达式的 PlanState 节点。
  *
- * 'parent' may be NULL if we are preparing an expression that is not
- * associated with a plan tree.  (If so, it can't have aggs or subplans.)
- * Such cases should usually come through ExecPrepareExpr, not directly here.
+ * 如果正在准备的表达式不与计划树关联，'parent' 可以为 NULL。
+ * （若如此，其中不能包含聚合或子计划。）此类情况通常应经由
+ * ExecPrepareExpr 调用，而不是直接调用此处。
  *
- * Also, if 'node' is NULL, we just return NULL.  This is convenient for some
- * callers that may or may not have an expression that needs to be compiled.
- * Note that a NULL ExprState pointer *cannot* be handed to ExecEvalExpr,
- * although ExecQual and ExecCheck will accept one (and treat it as "true").
+ * 此外，如果 'node' 为 NULL，我们直接返回 NULL。这对某些可能存在
+ * 也可能不存在待编译表达式的调用方很方便。请注意，不能将 NULL 的
+ * ExprState 指针交给 ExecEvalExpr，但 ExecQual 和 ExecCheck 可以接受它
+ * （并将其视为 "true"）。
  */
 ExprState *
 ExecInitExpr(Expr *node, PlanState *parent)
@@ -145,23 +140,23 @@ ExecInitExpr(Expr *node, PlanState *parent)
 	ExprState  *state;
 	ExprEvalStep scratch = {0};
 
-	/* Special case: NULL expression produces a NULL ExprState pointer */
+	/* 特殊情况：NULL 表达式生成 NULL ExprState 指针 */
 	if (node == NULL)
 		return NULL;
 
-	/* Initialize ExprState with empty step list */
+	/* 使用空步骤列表初始化 ExprState */
 	state = makeNode(ExprState);
 	state->expr = node;
 	state->parent = parent;
 	state->ext_params = NULL;
 
-	/* Insert setup steps as needed */
+	/* 按需插入设置（setup）步骤 */
 	ExecCreateExprSetupSteps(state, (Node *) node);
 
-	/* Compile the expression proper */
+	/* 编译表达式本体 */
 	ExecInitExprRec(node, state, &state->resvalue, &state->resnull);
 
-	/* Finally, append a DONE step */
+	/* 最后追加一个 DONE 步骤 */
 	scratch.opcode = EEOP_DONE_RETURN;
 	ExprEvalPushStep(state, &scratch);
 
@@ -171,10 +166,10 @@ ExecInitExpr(Expr *node, PlanState *parent)
 }
 
 /*
- * ExecInitExprWithParams: prepare a standalone expression tree for execution
+ * ExecInitExprWithParams：为执行准备独立的表达式树
  *
- * This is the same as ExecInitExpr, except that there is no parent PlanState,
- * and instead we may have a ParamListInfo describing PARAM_EXTERN Params.
+ * 这与 ExecInitExpr 相同，区别在于没有父 PlanState，而是可能提供
+ * 描述 PARAM_EXTERN 参数的 ParamListInfo。
  */
 ExprState *
 ExecInitExprWithParams(Expr *node, ParamListInfo ext_params)
@@ -182,23 +177,23 @@ ExecInitExprWithParams(Expr *node, ParamListInfo ext_params)
 	ExprState  *state;
 	ExprEvalStep scratch = {0};
 
-	/* Special case: NULL expression produces a NULL ExprState pointer */
+	/* 特殊情况：NULL 表达式生成 NULL ExprState 指针 */
 	if (node == NULL)
 		return NULL;
 
-	/* Initialize ExprState with empty step list */
+	/* 使用空步骤列表初始化 ExprState */
 	state = makeNode(ExprState);
 	state->expr = node;
 	state->parent = NULL;
 	state->ext_params = ext_params;
 
-	/* Insert setup steps as needed */
+	/* 按需插入设置（setup）步骤 */
 	ExecCreateExprSetupSteps(state, (Node *) node);
 
-	/* Compile the expression proper */
+	/* 编译表达式本体 */
 	ExecInitExprRec(node, state, &state->resvalue, &state->resnull);
 
-	/* Finally, append a DONE step */
+	/* 最后追加一个 DONE 步骤 */
 	scratch.opcode = EEOP_DONE_RETURN;
 	ExprEvalPushStep(state, &scratch);
 
@@ -208,22 +203,19 @@ ExecInitExprWithParams(Expr *node, ParamListInfo ext_params)
 }
 
 /*
- * ExecInitQual: prepare a qual for execution by ExecQual
+ * ExecInitQual：准备供 ExecQual 执行的过滤条件（qual）
  *
- * Prepares for the evaluation of a conjunctive boolean expression (qual list
- * with implicit AND semantics) that returns true if none of the
- * subexpressions are false.
+ * 准备合取布尔表达式（具有隐式 AND 语义的 qual 列表）的求值，若没有
+ * 子表达式为 false 则返回 true。
  *
- * We must return true if the list is empty.  Since that's a very common case,
- * we optimize it a bit further by translating to a NULL ExprState pointer
- * rather than setting up an ExprState that computes constant TRUE.  (Some
- * especially hot-spot callers of ExecQual detect this and avoid calling
- * ExecQual at all.)
+ * 如果列表为空，必须返回 true。由于这是非常常见的情况，我们进一步
+ * 优化为返回 NULL ExprState 指针，而不是构造一个计算常量 TRUE 的
+ * ExprState。（ExecQual 的某些热点调用方会检测这种情况，从而完全避免
+ * 调用 ExecQual。）
  *
- * If any of the subexpressions yield NULL, then the result of the conjunction
- * is false.  This makes ExecQual primarily useful for evaluating WHERE
- * clauses, since SQL specifies that tuples with null WHERE results do not
- * get selected.
+ * 如果任何子表达式产生 NULL，则该合取式的结果为 false。这使得 ExecQual
+ * 主要用于评估 WHERE 子句，因为 SQL 规定 WHERE 结果为空值的元组不会
+ * 被选中。
  */
 ExprState *
 ExecInitQual(List *qual, PlanState *parent)
@@ -232,7 +224,7 @@ ExecInitQual(List *qual, PlanState *parent)
 	ExprEvalStep scratch = {0};
 	List	   *adjust_jumps = NIL;
 
-	/* short-circuit (here and in ExecQual) for empty restriction list */
+	/* 针对空约束列表进行短路（此处及 ExecQual 中） */
 	if (qual == NIL)
 		return NULL;
 
@@ -243,40 +235,38 @@ ExecInitQual(List *qual, PlanState *parent)
 	state->parent = parent;
 	state->ext_params = NULL;
 
-	/* mark expression as to be used with ExecQual() */
+	/* 将表达式标记为供 ExecQual() 使用 */
 	state->flags = EEO_FLAG_IS_QUAL;
 
-	/* Insert setup steps as needed */
+	/* 按需插入设置（setup）步骤 */
 	ExecCreateExprSetupSteps(state, (Node *) qual);
 
 	/*
-	 * ExecQual() needs to return false for an expression returning NULL. That
-	 * allows us to short-circuit the evaluation the first time a NULL is
-	 * encountered.  As qual evaluation is a hot-path this warrants using a
-	 * special opcode for qual evaluation that's simpler than BOOL_AND (which
-	 * has more complex NULL handling).
+	 * ExecQual() 需要对返回 NULL 的表达式返回 false。这使我们能够在首次
+	 * 遇到 NULL 时短路求值。由于 qual 求值是热点路径，因此值得使用一个比
+	 * BOOL_AND（其 NULL 处理更复杂）更简单的专用操作码来进行 qual 求值。
 	 */
 	scratch.opcode = EEOP_QUAL;
 
 	/*
-	 * We can use ExprState's resvalue/resnull as target for each qual expr.
+	 * 我们可以使用 ExprState 的 resvalue/resnull 作为每个 qual 表达式的目标。
 	 */
 	scratch.resvalue = &state->resvalue;
 	scratch.resnull = &state->resnull;
 
 	foreach_ptr(Expr, node, qual)
 	{
-		/* first evaluate expression */
+		/* 先对表达式求值 */
 		ExecInitExprRec(node, state, &state->resvalue, &state->resnull);
 
-		/* then emit EEOP_QUAL to detect if it's false (or null) */
+		/* 然后生成 EEOP_QUAL 以检测其是否为 false（或 NULL） */
 		scratch.d.qualexpr.jumpdone = -1;
 		ExprEvalPushStep(state, &scratch);
 		adjust_jumps = lappend_int(adjust_jumps,
 								   state->steps_len - 1);
 	}
 
-	/* adjust jump targets */
+	/* 调整跳转目标 */
 	foreach_int(jump, adjust_jumps)
 	{
 		ExprEvalStep *as = &state->steps[jump];
@@ -287,9 +277,8 @@ ExecInitQual(List *qual, PlanState *parent)
 	}
 
 	/*
-	 * At the end, we don't need to do anything more.  The last qual expr must
-	 * have yielded TRUE, and since its result is stored in the desired output
-	 * location, we're done.
+	 * 最后，我们无需再做其他操作。最后一个 qual 表达式必定产生了 TRUE，
+	 * 且其结果已存储在所需的输出位置中，因此已完成。
 	 */
 	scratch.opcode = EEOP_DONE_RETURN;
 	ExprEvalPushStep(state, &scratch);
@@ -300,36 +289,35 @@ ExecInitQual(List *qual, PlanState *parent)
 }
 
 /*
- * ExecInitCheck: prepare a check constraint for execution by ExecCheck
+ * ExecInitCheck：准备供 ExecCheck 执行的检查约束
  *
- * This is much like ExecInitQual/ExecQual, except that a null result from
- * the conjunction is treated as TRUE.  This behavior is appropriate for
- * evaluating CHECK constraints, since SQL specifies that NULL constraint
- * conditions are not failures.
+ * 这与 ExecInitQual/ExecQual 非常相似，区别在于合取式的 NULL 结果会被
+ * 视为 TRUE。此行为适用于评估 CHECK 约束，因为 SQL 规定结果为 NULL 的
+ * 约束条件不算作失败。
  *
- * Note that like ExecInitQual, this expects input in implicit-AND format.
- * Users of ExecCheck that have expressions in normal explicit-AND format
- * can just apply ExecInitExpr to produce suitable input for ExecCheck.
+ * 请注意，与 ExecInitQual 一样，此函数预期输入采用隐式 AND 格式。如果
+ * ExecCheck 的调用方持有普通显式 AND 格式的表达式，只需调用 ExecInitExpr
+ * 即可生成适用于 ExecCheck 的输入。
  */
 ExprState *
 ExecInitCheck(List *qual, PlanState *parent)
 {
-	/* short-circuit (here and in ExecCheck) for empty restriction list */
+	/* 针对空约束列表进行短路（此处及 ExecCheck 中） */
 	if (qual == NIL)
 		return NULL;
 
 	Assert(IsA(qual, List));
 
 	/*
-	 * Just convert the implicit-AND list to an explicit AND (if there's more
-	 * than one entry), and compile normally.  Unlike ExecQual, we can't
-	 * short-circuit on NULL results, so the regular AND behavior is needed.
+	 * 只需将隐式 AND 列表转换为显式 AND（如果有多于一项），然后按常规方式
+	 * 编译。与 ExecQual 不同，我们不能在 NULL 结果处短路，因此需要常规的
+	 * AND 行为。
 	 */
 	return ExecInitExpr(make_ands_explicit(qual), parent);
 }
 
 /*
- * Call ExecInitExpr() on a list of expressions, return a list of ExprStates.
+ * 对表达式列表调用 ExecInitExpr()，返回 ExprState 列表。
  */
 List *
 ExecInitExprList(List *nodes, PlanState *parent)
@@ -348,23 +336,20 @@ ExecInitExprList(List *nodes, PlanState *parent)
 }
 
 /*
- *		ExecBuildProjectionInfo
+ * 		ExecBuildProjectionInfo
  *
- * Build a ProjectionInfo node for evaluating the given tlist in the given
- * econtext, and storing the result into the tuple slot.  (Caller must have
- * ensured that tuple slot has a descriptor matching the tlist!)
+ * 构建一个 ProjectionInfo 节点，用于在给定的 econtext 中对给定的 tlist
+ * 求值，并将结果存入元组槽中。（调用方必须确保该元组槽的描述符与 tlist
+ * 匹配！）
  *
- * inputDesc can be NULL, but if it is not, we check to see whether simple
- * Vars in the tlist match the descriptor.  It is important to provide
- * inputDesc for relation-scan plan nodes, as a cross check that the relation
- * hasn't been changed since the plan was made.  At higher levels of a plan,
- * there is no need to recheck.
+ * inputDesc 可以为 NULL，但如果不为 NULL，我们会检查 tlist 中的简单 Var
+ * 是否与描述符匹配。对于关系扫描计划节点，提供 inputDesc 很重要，它作为
+ * 交叉检查，确保关系自计划制定后未被更改。在计划的更高层，则无需重新检查。
  *
- * This is implemented by internally building an ExprState that performs the
- * whole projection in one go.
+ * 此功能通过在内部构建一个一次完成整个投影操作的 ExprState 来实现。
  *
- * Caution: before PG v10, the targetList was a list of ExprStates; now it
- * should be the planner-created targetlist, since we do the compilation here.
+ * 注意：在 PG v10 之前，targetList 是 ExprState 列表；现在它应为规划器
+ * 创建的目标列表，因为编译工作在此处完成。
  */
 ProjectionInfo *
 ExecBuildProjectionInfo(List *targetList,
@@ -379,7 +364,7 @@ ExecBuildProjectionInfo(List *targetList,
 	ListCell   *lc;
 
 	projInfo->pi_exprContext = econtext;
-	/* We embed ExprState into ProjectionInfo instead of doing extra palloc */
+	/* 我们将 ExprState 嵌入到 ProjectionInfo 中，以避免额外的 palloc */
 	projInfo->pi_state.type = T_ExprState;
 	state = &projInfo->pi_state;
 	state->expr = (Expr *) targetList;
@@ -388,10 +373,10 @@ ExecBuildProjectionInfo(List *targetList,
 
 	state->resultslot = slot;
 
-	/* Insert setup steps as needed */
+	/* 按需插入设置（setup）步骤 */
 	ExecCreateExprSetupSteps(state, (Node *) targetList);
 
-	/* Now compile each tlist column */
+	/* 现在编译每个 tlist 列 */
 	foreach(lc, targetList)
 	{
 		TargetEntry *tle = lfirst_node(TargetEntry, lc);
@@ -400,31 +385,29 @@ ExecBuildProjectionInfo(List *targetList,
 		bool		isSafeVar = false;
 
 		/*
-		 * If tlist expression is a safe non-system Var, use the fast-path
-		 * ASSIGN_*_VAR opcodes.  "Safe" means that we don't need to apply
-		 * CheckVarSlotCompatibility() during plan startup.  If a source slot
-		 * was provided, we make the equivalent tests here; if a slot was not
-		 * provided, we assume that no check is needed because we're dealing
-		 * with a non-relation-scan-level expression.
+		 * 如果 tlist 表达式是安全的非系统 Var，则使用快速路径的 ASSIGN_*_VAR
+		 * 操作码。"安全" 意味着我们在计划启动期间不需要应用
+		 * CheckVarSlotCompatibility()。如果提供了源槽描述符，我们在此处执行
+		 * 等效测试；如果未提供，则假设无需检查，因为当前处理的是非关系扫描
+		 * 层级的表达式。
 		 */
 		if (tle->expr != NULL &&
 			IsA(tle->expr, Var) &&
 			((Var *) tle->expr)->varattno > 0)
 		{
-			/* Non-system Var, but how safe is it? */
+			/* 非系统 Var，但它有多安全？ */
 			variable = (Var *) tle->expr;
 			attnum = variable->varattno;
 
 			if (inputDesc == NULL)
-				isSafeVar = true;	/* can't check, just assume OK */
+				isSafeVar = true;	/* 无法检查，直接假设没问题 */
 			else if (attnum <= inputDesc->natts)
 			{
 				Form_pg_attribute attr = TupleDescAttr(inputDesc, attnum - 1);
 
 				/*
-				 * If user attribute is dropped or has a type mismatch, don't
-				 * use ASSIGN_*_VAR.  Instead let the normal expression
-				 * machinery handle it (which'll possibly error out).
+				 * 如果用户属性已被删除或类型不匹配，不要使用 ASSIGN_*_VAR。而是交给
+				 * 常规表达式机制处理（它可能会报错）。
 				 */
 				if (!attr->attisdropped && variable->vartype == attr->atttypid)
 				{
@@ -435,26 +418,26 @@ ExecBuildProjectionInfo(List *targetList,
 
 		if (isSafeVar)
 		{
-			/* Fast-path: just generate an EEOP_ASSIGN_*_VAR step */
+			/* 快速路径：直接生成一个 EEOP_ASSIGN_*_VAR 步骤 */
 			switch (variable->varno)
 			{
 				case INNER_VAR:
-					/* get the tuple from the inner node */
+					/* 从 inner 节点获取元组 */
 					scratch.opcode = EEOP_ASSIGN_INNER_VAR;
 					break;
 
 				case OUTER_VAR:
-					/* get the tuple from the outer node */
+					/* 从 outer 节点获取元组 */
 					scratch.opcode = EEOP_ASSIGN_OUTER_VAR;
 					break;
 
-					/* INDEX_VAR is handled by default case */
+					/* INDEX_VAR 由 default 分支处理 */
 
 				default:
 
 					/*
-					 * Get the tuple from the relation being scanned, or the
-					 * old/new tuple slot, if old/new values were requested.
+					 * 从正在扫描的关系获取元组，或者如果请求了旧值/新值，则从 old/new
+					 * 元组槽中获取。
 					 */
 					switch (variable->varreturningtype)
 					{
@@ -480,19 +463,18 @@ ExecBuildProjectionInfo(List *targetList,
 		else
 		{
 			/*
-			 * Otherwise, compile the column expression normally.
+			 * 否则，按常规方式编译该列表达式。
 			 *
-			 * We can't tell the expression to evaluate directly into the
-			 * result slot, as the result slot (and the exprstate for that
-			 * matter) can change between executions.  We instead evaluate
-			 * into the ExprState's resvalue/resnull and then move.
+			 * 我们不能让表达式直接求值到结果槽中，因为结果槽（以及 exprstate 本身）
+			 * 在多次执行之间可能会发生变化。因此，我们改为先求值到 ExprState 的
+			 * resvalue/resnull 中，然后再移入结果槽。
 			 */
 			ExecInitExprRec(tle->expr, state,
 							&state->resvalue, &state->resnull);
 
 			/*
-			 * Column might be referenced multiple times in upper nodes, so
-			 * force value to R/O - but only if it could be an expanded datum.
+			 * 该列可能会在上层节点中被多次引用，因此强制将其值设为只读（R/O）——
+			 * 但仅在它可能是扩展 Datum 时才这样做。
 			 */
 			if (get_typlen(exprType((Node *) tle->expr)) == -1)
 				scratch.opcode = EEOP_ASSIGN_TMP_MAKE_RO;
@@ -512,36 +494,31 @@ ExecBuildProjectionInfo(List *targetList,
 }
 
 /*
- *		ExecBuildUpdateProjection
+ * 		ExecBuildUpdateProjection
  *
- * Build a ProjectionInfo node for constructing a new tuple during UPDATE.
- * The projection will be executed in the given econtext and the result will
- * be stored into the given tuple slot.  (Caller must have ensured that tuple
- * slot has a descriptor matching the target rel!)
+ * 构建一个 ProjectionInfo 节点，用于在 UPDATE 期间构造新元组。投影将在
+ * 给定的 econtext 中执行，结果存入给定的元组槽中。（调用方必须确保该
+ * 元组槽具有与目标关系匹配的描述符！）
  *
- * When evalTargetList is false, targetList contains the UPDATE ... SET
- * expressions that have already been computed by a subplan node; the values
- * from this tlist are assumed to be available in the "outer" tuple slot.
- * When evalTargetList is true, targetList contains the UPDATE ... SET
- * expressions that must be computed (which could contain references to
- * the outer, inner, or scan tuple slots).
+ * 当 evalTargetList 为 false 时，targetList 包含已由子计划节点计算好
+ * 的 UPDATE ... SET 表达式；假设此 tlist 中的值在 "outer" 元组槽中可用。
+ * 当 evalTargetList 为 true 时，targetList 包含必须计算的 UPDATE ... SET
+ * 表达式（其中可能包含对 outer、inner 或 scan 元组槽的引用）。
  *
- * In either case, targetColnos contains a list of the target column numbers
- * corresponding to the non-resjunk entries of targetList.  The tlist values
- * are assigned into these columns of the result tuple slot.  Target columns
- * not listed in targetColnos are filled from the UPDATE's old tuple, which
- * is assumed to be available in the "scan" tuple slot.
+ * 无论哪种情况，targetColnos 都包含与 targetList 的非 resjunk 条目对应
+ * 的目标列号列表。tlist 的值会被赋给结果元组槽的这些列。未在
+ * targetColnos 中列出的目标列从 UPDATE 的旧元组填充，假设旧元组在
+ * "scan" 元组槽中可用。
  *
- * targetList can also contain resjunk columns.  These must be evaluated
- * if evalTargetList is true, but their values are discarded.
+ * targetList 还可以包含 resjunk 列。如果 evalTargetList 为 true，这些
+ * 列必须求值，但其值会被丢弃。
  *
- * relDesc must describe the relation we intend to update.
+ * relDesc 必须描述我们打算更新的关系。
  *
- * This is basically a specialized variant of ExecBuildProjectionInfo.
- * However, it also performs sanity checks equivalent to ExecCheckPlanOutput.
- * Since we never make a normal tlist equivalent to the whole
- * tuple-to-be-assigned, there is no convenient way to apply
- * ExecCheckPlanOutput, so we must do our safety checks here.
+ * 这基本上是 ExecBuildProjectionInfo 的特化变体。不过，它还会执行等效于
+ * ExecCheckPlanOutput 的合理性检查。由于我们从不构建等效于整个待赋值元组
+ * 的普通 tlist，没有方便的方式调用 ExecCheckPlanOutput，因此必须在此处
+ * 执行安全检查。
  */
 ProjectionInfo *
 ExecBuildUpdateProjection(List *targetList,
@@ -564,21 +541,21 @@ ExecBuildUpdateProjection(List *targetList,
 			   *lc2;
 
 	projInfo->pi_exprContext = econtext;
-	/* We embed ExprState into ProjectionInfo instead of doing extra palloc */
+	/* 我们将 ExprState 嵌入到 ProjectionInfo 中，以避免额外的 palloc */
 	projInfo->pi_state.type = T_ExprState;
 	state = &projInfo->pi_state;
 	if (evalTargetList)
 		state->expr = (Expr *) targetList;
 	else
-		state->expr = NULL;		/* not used */
+		state->expr = NULL;		/* 未使用 */
 	state->parent = parent;
 	state->ext_params = NULL;
 
 	state->resultslot = slot;
 
 	/*
-	 * Examine the targetList to see how many non-junk columns there are, and
-	 * to verify that the non-junk columns come before the junk ones.
+	 * 检查 targetList 以确定有多少非 resjunk 列，并验证非 resjunk 列位于
+	 * resjunk 列之前。
 	 */
 	nAssignableCols = 0;
 	sawJunk = false;
@@ -596,14 +573,13 @@ ExecBuildUpdateProjection(List *targetList,
 		}
 	}
 
-	/* We should have one targetColnos entry per non-junk column */
+	/* 每个非 resjunk 列应对应一个 targetColnos 条目 */
 	if (nAssignableCols != list_length(targetColnos))
 		elog(ERROR, "targetColnos does not match subplan target list");
 
 	/*
-	 * Build a bitmapset of the columns in targetColnos.  (We could just use
-	 * list_member_int() tests, but that risks O(N^2) behavior with many
-	 * columns.)
+	 * 为 targetColnos 中的列构建位图集（bitmapset）。（我们本可以使用
+	 * list_member_int() 测试，但在列数很多时这会导致 O(N^2) 行为的风险。）
 	 */
 	assignedCols = NULL;
 	foreach(lc, targetColnos)
@@ -614,9 +590,8 @@ ExecBuildUpdateProjection(List *targetList,
 	}
 
 	/*
-	 * We need to insert EEOP_*_FETCHSOME steps to ensure the input tuples are
-	 * sufficiently deconstructed.  The scan tuple must be deconstructed at
-	 * least as far as the last old column we need.
+	 * 我们需要插入 EEOP_*_FETCHSOME 步骤，以确保输入元组已被充分解构。
+	 * scan 元组必须至少解构到我们所需的最后一个旧列。
 	 */
 	for (int attnum = relDesc->natts; attnum > 0; attnum--)
 	{
@@ -631,9 +606,8 @@ ExecBuildUpdateProjection(List *targetList,
 	}
 
 	/*
-	 * If we're actually evaluating the tlist, incorporate its input
-	 * requirements too; otherwise, we'll just need to fetch the appropriate
-	 * number of columns of the "outer" tuple.
+	 * 如果我们要实际计算 tlist，也将其输入需求合并进来；否则，只需要获取
+	 * "outer" 元组中相应数量的列。
 	 */
 	if (evalTargetList)
 		expr_setup_walker((Node *) targetList, &deform);
@@ -643,11 +617,9 @@ ExecBuildUpdateProjection(List *targetList,
 	ExecPushExprSetupSteps(state, &deform);
 
 	/*
-	 * Now generate code to evaluate the tlist's assignable expressions or
-	 * fetch them from the outer tuple, incidentally validating that they'll
-	 * be of the right data type.  The checks above ensure that the forboth()
-	 * will iterate over exactly the non-junk columns.  Note that we don't
-	 * bother evaluating any remaining resjunk columns.
+	 * 现在生成代码来计算 tlist 的可赋值表达式，或从 outer 元组获取它们，并顺便
+	 * 验证它们的数据类型是否正确。上面的检查确保 forboth() 将精确遍历所有
+	 * 非 resjunk 列。注意，我们不会对剩余的任何 resjunk 列进行求值。
 	 */
 	outerattnum = 0;
 	forboth(lc, targetList, lc2, targetColnos)
@@ -659,7 +631,7 @@ ExecBuildUpdateProjection(List *targetList,
 		Assert(!tle->resjunk);
 
 		/*
-		 * Apply sanity checks comparable to ExecCheckPlanOutput().
+		 * 应用与 ExecCheckPlanOutput() 相当的合理性检查。
 		 */
 		if (targetattnum <= 0 || targetattnum > relDesc->natts)
 			ereport(ERROR,
@@ -683,25 +655,24 @@ ExecBuildUpdateProjection(List *targetList,
 							   targetattnum,
 							   format_type_be(exprType((Node *) tle->expr)))));
 
-		/* OK, generate code to perform the assignment. */
+		/* 好了，生成执行赋值的代码。 */
 		if (evalTargetList)
 		{
 			/*
-			 * We must evaluate the TLE's expression and assign it.  We do not
-			 * bother jumping through hoops for "safe" Vars like
-			 * ExecBuildProjectionInfo does; this is a relatively less-used
-			 * path and it doesn't seem worth expending code for that.
+			 * 我们必须对 TLE 的表达式求值并赋值。我们不像 ExecBuildProjectionInfo
+			 * 那样为 "安全" Var 大费周章；这是一条使用相对较少的路径，不值得为此
+			 * 增加额外代码。
 			 */
 			ExecInitExprRec(tle->expr, state,
 							&state->resvalue, &state->resnull);
-			/* Needn't worry about read-only-ness here, either. */
+			/* 此处也无需担心只读性。 */
 			scratch.opcode = EEOP_ASSIGN_TMP;
 			scratch.d.assign_tmp.resultnum = targetattnum - 1;
 			ExprEvalPushStep(state, &scratch);
 		}
 		else
 		{
-			/* Just assign from the outer tuple. */
+			/* 直接从 outer 元组赋值。 */
 			scratch.opcode = EEOP_ASSIGN_OUTER_VAR;
 			scratch.d.assign_var.attnum = outerattnum;
 			scratch.d.assign_var.resultnum = targetattnum - 1;
@@ -711,8 +682,7 @@ ExecBuildUpdateProjection(List *targetList,
 	}
 
 	/*
-	 * Now generate code to copy over any old columns that were not assigned
-	 * to, and to ensure that dropped columns are set to NULL.
+	 * 现在生成代码以复制所有未被赋值的旧列，并确保已删除的列设为 NULL。
 	 */
 	for (int attnum = 1; attnum <= relDesc->natts; attnum++)
 	{
@@ -720,21 +690,21 @@ ExecBuildUpdateProjection(List *targetList,
 
 		if (attr->attisdropped)
 		{
-			/* Put a null into the ExprState's resvalue/resnull ... */
+			/* 将空值放入 ExprState 的 resvalue/resnull 中 ... */
 			scratch.opcode = EEOP_CONST;
 			scratch.resvalue = &state->resvalue;
 			scratch.resnull = &state->resnull;
 			scratch.d.constval.value = (Datum) 0;
 			scratch.d.constval.isnull = true;
 			ExprEvalPushStep(state, &scratch);
-			/* ... then assign it to the result slot */
+			/* ... 然后将其赋给结果槽 */
 			scratch.opcode = EEOP_ASSIGN_TMP;
 			scratch.d.assign_tmp.resultnum = attnum - 1;
 			ExprEvalPushStep(state, &scratch);
 		}
 		else if (!bms_is_member(attnum, assignedCols))
 		{
-			/* Certainly the right type, so needn't check */
+			/* 类型肯定正确，因此无需检查 */
 			scratch.opcode = EEOP_ASSIGN_SCAN_VAR;
 			scratch.d.assign_var.attnum = attnum - 1;
 			scratch.d.assign_var.resultnum = attnum - 1;
@@ -751,15 +721,12 @@ ExecBuildUpdateProjection(List *targetList,
 }
 
 /*
- * ExecPrepareExpr --- initialize for expression execution outside a normal
- * Plan tree context.
+ * ExecPrepareExpr --- 在正常计划树上下文之外初始化表达式执行。
  *
- * This differs from ExecInitExpr in that we don't assume the caller is
- * already running in the EState's per-query context.  Also, we run the
- * passed expression tree through expression_planner() to prepare it for
- * execution.  (In ordinary Plan trees the regular planning process will have
- * made the appropriate transformations on expressions, but for standalone
- * expressions this won't have happened.)
+ * 它与 ExecInitExpr 的区别在于，我们不假设调用方已在 EState 的每查询
+ * 上下文中运行。此外，我们会将传入的表达式树交给 expression_planner()
+ * 处理，以准备执行。（在普通计划树中，常规规划过程已对表达式做了相应
+ * 转换，但独立表达式尚未经历该过程。）
  */
 ExprState *
 ExecPrepareExpr(Expr *node, EState *estate)
@@ -779,15 +746,12 @@ ExecPrepareExpr(Expr *node, EState *estate)
 }
 
 /*
- * ExecPrepareQual --- initialize for qual execution outside a normal
- * Plan tree context.
+ * ExecPrepareQual --- 在正常计划树上下文之外初始化过滤条件（qual）执行。
  *
- * This differs from ExecInitQual in that we don't assume the caller is
- * already running in the EState's per-query context.  Also, we run the
- * passed expression tree through expression_planner() to prepare it for
- * execution.  (In ordinary Plan trees the regular planning process will have
- * made the appropriate transformations on expressions, but for standalone
- * expressions this won't have happened.)
+ * 它与 ExecInitQual 的区别在于，我们不假设调用方已在 EState 的每查询
+ * 上下文中运行。此外，我们会将传入的表达式树交给 expression_planner()
+ * 处理，以准备执行。（在普通计划树中，常规规划过程已对表达式做了相应
+ * 转换，但独立表达式尚未经历该过程。）
  */
 ExprState *
 ExecPrepareQual(List *qual, EState *estate)
@@ -807,10 +771,9 @@ ExecPrepareQual(List *qual, EState *estate)
 }
 
 /*
- * ExecPrepareCheck -- initialize check constraint for execution outside a
- * normal Plan tree context.
+ * ExecPrepareCheck -- 在正常计划树上下文之外初始化检查约束执行。
  *
- * See ExecPrepareExpr() and ExecInitCheck() for details.
+ * 详见 ExecPrepareExpr() 和 ExecInitCheck()。
  */
 ExprState *
 ExecPrepareCheck(List *qual, EState *estate)
@@ -830,10 +793,9 @@ ExecPrepareCheck(List *qual, EState *estate)
 }
 
 /*
- * Call ExecPrepareExpr() on each member of a list of Exprs, and return
- * a list of ExprStates.
+ * 对 Expr 列表的每个成员调用 ExecPrepareExpr()，并返回 ExprState 列表。
  *
- * See ExecPrepareExpr() for details.
+ * 详见 ExecPrepareExpr()。
  */
 List *
 ExecPrepareExprList(List *nodes, EState *estate)
@@ -842,7 +804,7 @@ ExecPrepareExprList(List *nodes, EState *estate)
 	MemoryContext oldcontext;
 	ListCell   *lc;
 
-	/* Ensure that the list cell nodes are in the right context too */
+	/* 确保列表单元节点也在正确的上下文中 */
 	oldcontext = MemoryContextSwitchTo(estate->es_query_cxt);
 
 	foreach(lc, nodes)
@@ -858,15 +820,13 @@ ExecPrepareExprList(List *nodes, EState *estate)
 }
 
 /*
- * ExecCheck - evaluate a check constraint
+ * ExecCheck - 评估检查约束
  *
- * For check constraints, a null result is taken as TRUE, ie the constraint
- * passes.
+ * 对于检查约束，NULL 结果被视为 TRUE，即约束通过。
  *
- * The check constraint may have been prepared with ExecInitCheck
- * (possibly via ExecPrepareCheck) if the caller had it in implicit-AND
- * format, but a regular boolean expression prepared with ExecInitExpr or
- * ExecPrepareExpr works too.
+ * 如果调用方持有的约束为隐式 AND 格式，则可能已通过 ExecInitCheck
+ * （也可能经由 ExecPrepareCheck）准备；但经 ExecInitExpr 或
+ * ExecPrepareExpr 准备的常规布尔表达式同样适用。
  */
 bool
 ExecCheck(ExprState *state, ExprContext *econtext)
@@ -874,11 +834,11 @@ ExecCheck(ExprState *state, ExprContext *econtext)
 	Datum		ret;
 	bool		isnull;
 
-	/* short-circuit (here and in ExecInitCheck) for empty restriction list */
+	/* 针对空约束列表进行短路（此处及 ExecInitCheck 中） */
 	if (state == NULL)
 		return true;
 
-	/* verify that expression was not compiled using ExecInitQual */
+	/* 验证表达式不是使用 ExecInitQual 编译的 */
 	Assert(!(state->flags & EEO_FLAG_IS_QUAL));
 
 	ret = ExecEvalExprSwitchContext(state, econtext, &isnull);
@@ -890,13 +850,11 @@ ExecCheck(ExprState *state, ExprContext *econtext)
 }
 
 /*
- * Prepare a compiled expression for execution.  This has to be called for
- * every ExprState before it can be executed.
+ * 准备已编译的表达式以供执行。在执行任何 ExprState 之前都必须调用此函数。
  *
- * NB: While this currently only calls ExecReadyInterpretedExpr(),
- * this will likely get extended to further expression evaluation methods.
- * Therefore this should be used instead of directly calling
- * ExecReadyInterpretedExpr().
+ * 注意：尽管目前它仅调用 ExecReadyInterpretedExpr()，未来很可能会扩展以
+ * 支持更多表达式求值方法。因此应调用此函数，而不是直接调用
+ * ExecReadyInterpretedExpr()。
  */
 static void
 ExecReadyExpr(ExprState *state)
@@ -908,12 +866,12 @@ ExecReadyExpr(ExprState *state)
 }
 
 /*
- * Append the steps necessary for the evaluation of node to ExprState->steps,
- * possibly recursing into sub-expressions of node.
+ * 将计算 node 所需的步骤追加到 ExprState->steps，必要时会递归处理 node
+ * 的子表达式。
  *
- * node - expression to evaluate
- * state - ExprState to whose ->steps to append the necessary operations
- * resv / resnull - where to store the result of the node into
+ * node - 待求值的表达式
+ * state - 待追加所需操作的 ->steps 所属的 ExprState
+ * resv / resnull - 存储 node 结果的位置
  */
 static void
 ExecInitExprRec(Expr *node, ExprState *state,
@@ -921,15 +879,15 @@ ExecInitExprRec(Expr *node, ExprState *state,
 {
 	ExprEvalStep scratch = {0};
 
-	/* Guard against stack overflow due to overly complex expressions */
+	/* 防止因表达式过于复杂而导致栈溢出 */
 	check_stack_depth();
 
-	/* Step's output location is always what the caller gave us */
+	/* 步骤的输出位置始终是调用方指定的位置 */
 	Assert(resv != NULL && resnull != NULL);
 	scratch.resvalue = resv;
 	scratch.resnull = resnull;
 
-	/* cases should be ordered as they are in enum NodeTag */
+	/* case 分支应按照 enum NodeTag 中的顺序排列 */
 	switch (nodeTag(node))
 	{
 		case T_Var:
@@ -938,12 +896,12 @@ ExecInitExprRec(Expr *node, ExprState *state,
 
 				if (variable->varattno == InvalidAttrNumber)
 				{
-					/* whole-row Var */
+					/* 整行 Var */
 					ExecInitWholeRowVar(&scratch, variable, state);
 				}
 				else if (variable->varattno <= 0)
 				{
-					/* system column */
+					/* 系统列 */
 					scratch.d.var.attnum = variable->varattno;
 					scratch.d.var.vartype = variable->vartype;
 					scratch.d.var.varreturningtype = variable->varreturningtype;
@@ -956,7 +914,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 							scratch.opcode = EEOP_OUTER_SYSVAR;
 							break;
 
-							/* INDEX_VAR is handled by default case */
+							/* INDEX_VAR 由 default 分支处理 */
 
 						default:
 							switch (variable->varreturningtype)
@@ -978,7 +936,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				}
 				else
 				{
-					/* regular user column */
+					/* 常规用户列 */
 					scratch.d.var.attnum = variable->varattno - 1;
 					scratch.d.var.vartype = variable->vartype;
 					scratch.d.var.varreturningtype = variable->varreturningtype;
@@ -991,7 +949,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 							scratch.opcode = EEOP_OUTER_VAR;
 							break;
 
-							/* INDEX_VAR is handled by default case */
+							/* INDEX_VAR 由 default 分支处理 */
 
 						default:
 							switch (variable->varreturningtype)
@@ -1044,10 +1002,9 @@ ExecInitExprRec(Expr *node, ExprState *state,
 					case PARAM_EXTERN:
 
 						/*
-						 * If we have a relevant ParamCompileHook, use it;
-						 * otherwise compile a standard EEOP_PARAM_EXTERN
-						 * step.  ext_params, if supplied, takes precedence
-						 * over info from the parent node's EState (if any).
+						 * 如果存在相关的 ParamCompileHook，则使用它；否则编译标准的
+						 * EEOP_PARAM_EXTERN 步骤。若提供了 ext_params，则其优先级高于父节点的
+						 * EState（如有）中的信息。
 						 */
 						if (state->ext_params)
 							params = state->ext_params;
@@ -1092,7 +1049,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				}
 				else
 				{
-					/* planner messed up */
+					/* 规划器出错 */
 					elog(ERROR, "Aggref found in non-Agg plan node");
 				}
 
@@ -1139,17 +1096,15 @@ ExecInitExprRec(Expr *node, ExprState *state,
 					if (wfunc->winagg)
 						winstate->numaggs++;
 
-					/* for now initialize agg using old style expressions */
+					/* 目前使用旧式表达式初始化聚合 */
 					wfstate->args = ExecInitExprList(wfunc->args,
 													 state->parent);
 					wfstate->aggfilter = ExecInitExpr(wfunc->aggfilter,
 													  state->parent);
 
 					/*
-					 * Complain if the windowfunc's arguments contain any
-					 * windowfuncs; nested window functions are semantically
-					 * nonsensical.  (This should have been caught earlier,
-					 * but we defend against it here anyway.)
+					 * 如果窗口函数的参数中包含任何窗口函数，则报错；嵌套窗口函数在语义上
+					 * 没有意义。（这本应在更早阶段捕获，但我们仍在此处做防御性检查。）
 					 */
 					if (nfuncs != winstate->numfuncs)
 						ereport(ERROR,
@@ -1158,7 +1113,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				}
 				else
 				{
-					/* planner messed up */
+					/* 规划器出错 */
 					elog(ERROR, "WindowFunc found in non-WindowAgg plan node");
 				}
 
@@ -1170,7 +1125,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 
 		case T_MergeSupportFunc:
 			{
-				/* must be in a MERGE, else something messed up */
+				/* 必定位于 MERGE 中，否则说明某处出错 */
 				if (!state->parent ||
 					!IsA(state->parent, ModifyTableState) ||
 					((ModifyTableState *) state->parent)->operation != CMD_MERGE)
@@ -1220,13 +1175,11 @@ ExecInitExprRec(Expr *node, ExprState *state,
 							 state);
 
 				/*
-				 * Change opcode of call instruction to EEOP_DISTINCT.
+				 * 将调用指令的操作码修改为 EEOP_DISTINCT。
 				 *
-				 * XXX: historically we've not called the function usage
-				 * pgstat infrastructure - that seems inconsistent given that
-				 * we do so for normal function *and* operator evaluation.  If
-				 * we decided to do that here, we'd probably want separate
-				 * opcodes for FUSAGE or not.
+				 * XXX：历史上我们没有调用 pgstat 的函数使用统计基础设施——考虑到我们对
+				 * 常规函数和操作符求值都会调用它，这似乎不一致。如果决定在此处启用，
+				 * 我们可能需要为是否启用 FUSAGE 分别设置操作码。
 				 */
 				scratch.opcode = EEOP_DISTINCT;
 				ExprEvalPushStep(state, &scratch);
@@ -1242,21 +1195,18 @@ ExecInitExprRec(Expr *node, ExprState *state,
 							 state);
 
 				/*
-				 * If first argument is of varlena type, we'll need to ensure
-				 * that the value passed to the comparison function is a
-				 * read-only pointer.
+				 * 如果第一个参数是 varlena 类型，我们需要确保传递给比较函数的值是
+				 * 只读指针。
 				 */
 				scratch.d.func.make_ro =
 					(get_typlen(exprType((Node *) linitial(op->args))) == -1);
 
 				/*
-				 * Change opcode of call instruction to EEOP_NULLIF.
+				 * 将调用指令的操作码修改为 EEOP_NULLIF。
 				 *
-				 * XXX: historically we've not called the function usage
-				 * pgstat infrastructure - that seems inconsistent given that
-				 * we do so for normal function *and* operator evaluation.  If
-				 * we decided to do that here, we'd probably want separate
-				 * opcodes for FUSAGE or not.
+				 * XXX：历史上我们没有调用 pgstat 的函数使用统计基础设施——考虑到我们对
+				 * 常规函数和操作符求值都会调用它，这似乎不一致。如果决定在此处启用，
+				 * 我们可能需要为是否启用 FUSAGE 分别设置操作码。
 				 */
 				scratch.opcode = EEOP_NULLIF;
 				ExprEvalPushStep(state, &scratch);
@@ -1274,10 +1224,8 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				Oid			cmpfuncid;
 
 				/*
-				 * Select the correct comparison function.  When we do hashed
-				 * NOT IN clauses, the opfuncid will be the inequality
-				 * comparison function and negfuncid will be set to equality.
-				 * We need to use the equality function for hash probes.
+				 * 选择正确的比较函数。当执行哈希化的 NOT IN 子句时，opfuncid 将是不等
+				 * 比较函数，而 negfuncid 将设为相等比较函数。哈希探测需要使用相等函数。
 				 */
 				if (OidIsValid(opexpr->negfuncid))
 				{
@@ -1291,7 +1239,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				scalararg = (Expr *) linitial(opexpr->args);
 				arrayarg = (Expr *) lsecond(opexpr->args);
 
-				/* Check permission to call function */
+				/* 检查调用函数的权限 */
 				aclresult = object_aclcheck(ProcedureRelationId, cmpfuncid,
 											GetUserId(),
 											ACL_EXECUTE);
@@ -1311,7 +1259,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 					InvokeFunctionExecuteHook(opexpr->hashfuncid);
 				}
 
-				/* Set up the primary fmgr lookup information */
+				/* 设置主要的 fmgr 查找信息 */
 				finfo = palloc0_object(FmgrInfo);
 				fcinfo = palloc0(SizeForFunctionCallInfo(2));
 				fmgr_info(cmpfuncid, finfo);
@@ -1320,28 +1268,23 @@ ExecInitExprRec(Expr *node, ExprState *state,
 										 opexpr->inputcollid, NULL, NULL);
 
 				/*
-				 * If hashfuncid is set, we create a EEOP_HASHED_SCALARARRAYOP
-				 * step instead of a EEOP_SCALARARRAYOP.  This provides much
-				 * faster lookup performance than the normal linear search
-				 * when the number of items in the array is anything but very
-				 * small.
+				 * 如果设置了 hashfuncid，我们创建 EEOP_HASHED_SCALARARRAYOP 步骤而不是
+				 * EEOP_SCALARARRAYOP。只要数组中的元素数量不是非常少，这就能提供比常规
+				 * 线性搜索快得多的查找性能。
 				 */
 				if (OidIsValid(opexpr->hashfuncid))
 				{
-					/* Evaluate scalar directly into left function argument */
+					/* 将标量直接求值到函数的左参数中 */
 					ExecInitExprRec(scalararg, state,
 									&fcinfo->args[0].value, &fcinfo->args[0].isnull);
 
 					/*
-					 * Evaluate array argument into our return value.  There's
-					 * no danger in that, because the return value is
-					 * guaranteed to be overwritten by
-					 * EEOP_HASHED_SCALARARRAYOP, and will not be passed to
-					 * any other expression.
+					 * 将数组参数求值到我们的返回值位置中。这样做没有风险，因为返回值保证会被
+					 * EEOP_HASHED_SCALARARRAYOP 覆盖，且不会传递给任何其他表达式。
 					 */
 					ExecInitExprRec(arrayarg, state, resv, resnull);
 
-					/* And perform the operation */
+					/* 然后执行该操作 */
 					scratch.opcode = EEOP_HASHED_SCALARARRAYOP;
 					scratch.d.hashedscalararrayop.inclause = opexpr->useOr;
 					scratch.d.hashedscalararrayop.finfo = finfo;
@@ -1353,20 +1296,18 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				}
 				else
 				{
-					/* Evaluate scalar directly into left function argument */
+					/* 将标量直接求值到函数的左参数中 */
 					ExecInitExprRec(scalararg, state,
 									&fcinfo->args[0].value,
 									&fcinfo->args[0].isnull);
 
 					/*
-					 * Evaluate array argument into our return value.  There's
-					 * no danger in that, because the return value is
-					 * guaranteed to be overwritten by EEOP_SCALARARRAYOP, and
-					 * will not be passed to any other expression.
+					 * 将数组参数求值到我们的返回值位置中。这样做没有风险，因为返回值保证会被
+					 * EEOP_SCALARARRAYOP 覆盖，且不会传递给任何其他表达式。
 					 */
 					ExecInitExprRec(arrayarg, state, resv, resnull);
 
-					/* And perform the operation */
+					/* 然后执行该操作 */
 					scratch.opcode = EEOP_SCALARARRAYOP;
 					scratch.d.scalararrayop.element_type = InvalidOid;
 					scratch.d.scalararrayop.useOr = opexpr->useOr;
@@ -1386,32 +1327,29 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				int			off;
 				ListCell   *lc;
 
-				/* allocate scratch memory used by all steps of AND/OR */
+				/* 分配 AND/OR 所有步骤共用的临时（scratch）内存 */
 				if (boolexpr->boolop != NOT_EXPR)
 					scratch.d.boolexpr.anynull = palloc_object(bool);
 
 				/*
-				 * For each argument evaluate the argument itself, then
-				 * perform the bool operation's appropriate handling.
+				 * 对每个参数，先对参数本身求值，再执行该布尔操作对应的处理。
 				 *
-				 * We can evaluate each argument into our result area, since
-				 * the short-circuiting logic means we only need to remember
-				 * previous NULL values.
+				 * 我们可以将每个参数求值到结果区域中，因为短路逻辑意味着我们只需要记住
+				 * 之前的 NULL 值。
 				 *
-				 * AND/OR is split into separate STEP_FIRST (one) / STEP (zero
-				 * or more) / STEP_LAST (one) steps, as each of those has to
-				 * perform different work.  The FIRST/LAST split is valid
-				 * because AND/OR have at least two arguments.
+				 * AND/OR 被拆分为独立的 STEP_FIRST（一个）/ STEP（零个或多个）/
+				 * STEP_LAST（一个）步骤，因为它们各自需要完成不同的工作。FIRST/LAST
+				 * 的拆分是有效的，因为 AND/OR 至少有两个参数。
 				 */
 				off = 0;
 				foreach(lc, boolexpr->args)
 				{
 					Expr	   *arg = (Expr *) lfirst(lc);
 
-					/* Evaluate argument into our output variable */
+					/* 将参数求值到我们的输出变量中 */
 					ExecInitExprRec(arg, state, resv, resnull);
 
-					/* Perform the appropriate step type */
+					/* 执行相应的步骤类型 */
 					switch (boolexpr->boolop)
 					{
 						case AND_EXPR:
@@ -1452,7 +1390,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 					off++;
 				}
 
-				/* adjust jump targets */
+				/* 调整跳转目标 */
 				foreach(lc, adjust_jumps)
 				{
 					ExprEvalStep *as = &state->steps[lfirst_int(lc)];
@@ -1469,10 +1407,8 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				SubPlan    *subplan = (SubPlan *) node;
 
 				/*
-				 * Real execution of a MULTIEXPR SubPlan has already been
-				 * done. What we have to do here is return a dummy NULL record
-				 * value in case this targetlist element is assigned
-				 * someplace.
+				 * MULTIEXPR SubPlan 的实际执行此前已经完成。此处我们只需返回一个虚拟的
+				 * NULL record 值，以防该目标列表元素被赋值给某个地方。
 				 */
 				if (subplan->subLinkType == MULTIEXPR_SUBLINK)
 				{
@@ -1491,10 +1427,10 @@ ExecInitExprRec(Expr *node, ExprState *state,
 			{
 				FieldSelect *fselect = (FieldSelect *) node;
 
-				/* evaluate row/record argument into result area */
+				/* 将行/记录参数求值到结果区域 */
 				ExecInitExprRec(fselect->arg, state, resv, resnull);
 
-				/* and extract field */
+				/* 并提取字段 */
 				scratch.opcode = EEOP_FIELDSELECT;
 				scratch.d.fieldselect.fieldnum = fselect->fieldnum;
 				scratch.d.fieldselect.resulttype = fselect->resulttype;
@@ -1515,23 +1451,23 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				ListCell   *l1,
 						   *l2;
 
-				/* find out the number of columns in the composite type */
+				/* 查出复合类型中的列数 */
 				tupDesc = lookup_rowtype_tupdesc(fstore->resulttype, -1);
 				ncolumns = tupDesc->natts;
 				ReleaseTupleDesc(tupDesc);
 
-				/* create workspace for column values */
+				/* 为列值创建工作区 */
 				values = palloc_array(Datum, ncolumns);
 				nulls = palloc_array(bool, ncolumns);
 
-				/* create shared composite-type-lookup cache struct */
+				/* 创建共享的复合类型查找缓存结构体 */
 				rowcachep = palloc_object(ExprEvalRowtypeCache);
 				rowcachep->cacheptr = NULL;
 
-				/* emit code to evaluate the composite input value */
+				/* 生成对复合输入值求值的代码 */
 				ExecInitExprRec(fstore->arg, state, resv, resnull);
 
-				/* next, deform the input tuple into our workspace */
+				/* 接着将输入元组拆解到我们的工作区中 */
 				scratch.opcode = EEOP_FIELDSTORE_DEFORM;
 				scratch.d.fieldstore.fstore = fstore;
 				scratch.d.fieldstore.rowcache = rowcachep;
@@ -1540,7 +1476,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				scratch.d.fieldstore.ncolumns = ncolumns;
 				ExprEvalPushStep(state, &scratch);
 
-				/* evaluate new field values, store in workspace columns */
+				/* 计算新字段值，存入工作区列中 */
 				forboth(l1, fstore->newvals, l2, fstore->fieldnums)
 				{
 					Expr	   *e = (Expr *) lfirst(l1);
@@ -1553,28 +1489,19 @@ ExecInitExprRec(Expr *node, ExprState *state,
 							 fieldnum);
 
 					/*
-					 * Use the CaseTestExpr mechanism to pass down the old
-					 * value of the field being replaced; this is needed in
-					 * case the newval is itself a FieldStore or
-					 * SubscriptingRef that has to obtain and modify the old
-					 * value.  It's safe to reuse the CASE mechanism because
-					 * there cannot be a CASE between here and where the value
-					 * would be needed, and a field assignment can't be within
-					 * a CASE either.  (So saving and restoring
-					 * innermost_caseval is just paranoia, but let's do it
-					 * anyway.)
+					 * 使用 CaseTestExpr 机制向下传递被替换字段的旧值；如果 newval 本身是
+					 * 需要获取并修改旧值的 FieldStore 或 SubscriptingRef，就需要用到它。
+					 * 复用 CASE 机制是安全的，因为此处与需要该值的位置之间不可能存在 CASE，
+					 * 字段赋值也不可能位于 CASE 内部。（因此保存和恢复 innermost_caseval
+					 * 只是出于谨慎，但我们还是这样做。）
 					 *
-					 * Another non-obvious point is that it's safe to use the
-					 * field's values[]/nulls[] entries as both the caseval
-					 * source and the result address for this subexpression.
-					 * That's okay only because (1) both FieldStore and
-					 * SubscriptingRef evaluate their arg or refexpr inputs
-					 * first, and (2) any such CaseTestExpr is directly the
-					 * arg or refexpr input.  So any read of the caseval will
-					 * occur before there's a chance to overwrite it.  Also,
-					 * if multiple entries in the newvals/fieldnums lists
-					 * target the same field, they'll effectively be applied
-					 * left-to-right which is what we want.
+					 * 另一个不那么明显的地方是，将该字段的 values[]/nulls[] 条目同时用作
+					 * caseval 源和此子表达式的结果地址也是安全的。这之所以成立，仅因为：
+					 * (1) FieldStore 和 SubscriptingRef 都会先对各自的 arg 或 refexpr 输入
+					 * 求值，并且 (2) 任何此类 CaseTestExpr 直接就是 arg 或 refexpr 输入。
+					 * 因此对 caseval 的任何读取都会发生在可能覆盖它之前。此外，如果
+					 * newvals/fieldnums 列表中的多个条目指向同一字段，它们实际上会按从左到右
+					 * 的顺序应用，这正是我们想要的行为。
 					 */
 					save_innermost_caseval = state->innermost_caseval;
 					save_innermost_casenull = state->innermost_casenull;
@@ -1589,7 +1516,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 					state->innermost_casenull = save_innermost_casenull;
 				}
 
-				/* finally, form result tuple */
+				/* 最后构造结果元组 */
 				scratch.opcode = EEOP_FIELDSTORE_FORM;
 				scratch.d.fieldstore.fstore = fstore;
 				scratch.d.fieldstore.rowcache = rowcachep;
@@ -1602,7 +1529,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 
 		case T_RelabelType:
 			{
-				/* relabel doesn't need to do anything at runtime */
+				/* relabel 在运行时无需做任何操作 */
 				RelabelType *relabel = (RelabelType *) node;
 
 				ExecInitExprRec(relabel->arg, state, resv, resnull);
@@ -1617,23 +1544,21 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				Oid			typioparam;
 				FunctionCallInfo fcinfo_in;
 
-				/* evaluate argument into step's result area */
+				/* 将参数求值到该步骤的结果区域 */
 				ExecInitExprRec(iocoerce->arg, state, resv, resnull);
 
 				/*
-				 * Prepare both output and input function calls, to be
-				 * evaluated inside a single evaluation step for speed - this
-				 * can be a very common operation.
+				 * 同时准备输出函数和输入函数调用，以便在单个求值步骤内完成以提高速度——
+				 * 这可能是非常常见的操作。
 				 *
-				 * We don't check permissions here as a type's input/output
-				 * function are assumed to be executable by everyone.
+				 * 我们在此不检查权限，因为类型的输入/输出函数被假定为所有人均可执行。
 				 */
 				if (state->escontext == NULL)
 					scratch.opcode = EEOP_IOCOERCE;
 				else
 					scratch.opcode = EEOP_IOCOERCE_SAFE;
 
-				/* lookup the source type's output function */
+				/* 查找源类型的输出函数 */
 				scratch.d.iocoerce.finfo_out = palloc0_object(FmgrInfo);
 				scratch.d.iocoerce.fcinfo_data_out = palloc0(SizeForFunctionCallInfo(1));
 
@@ -1645,7 +1570,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 										 scratch.d.iocoerce.finfo_out,
 										 1, InvalidOid, NULL, NULL);
 
-				/* lookup the result type's input function */
+				/* 查找结果类型的输入函数 */
 				scratch.d.iocoerce.finfo_in = palloc0_object(FmgrInfo);
 				scratch.d.iocoerce.fcinfo_data_in = palloc0(SizeForFunctionCallInfo(3));
 
@@ -1658,8 +1583,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 										 3, InvalidOid, NULL, NULL);
 
 				/*
-				 * We can preload the second and third arguments for the input
-				 * function, since they're constants.
+				 * 我们可以预加载输入函数的第二个和第三个参数，因为它们是常量。
 				 */
 				fcinfo_in = scratch.d.iocoerce.fcinfo_data_in;
 				fcinfo_in->args[1].value = ObjectIdGetDatum(typioparam);
@@ -1679,7 +1603,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				Oid			resultelemtype;
 				ExprState  *elemstate;
 
-				/* evaluate argument into step's result area */
+				/* 将参数求值到该步骤的结果区域 */
 				ExecInitExprRec(acoerce->arg, state, resv, resnull);
 
 				resultelemtype = get_element_type(acoerce->resulttype);
@@ -1689,10 +1613,9 @@ ExecInitExprRec(Expr *node, ExprState *state,
 							 errmsg("target type is not an array")));
 
 				/*
-				 * Construct a sub-expression for the per-element expression;
-				 * but don't ready it until after we check it for triviality.
-				 * We assume it hasn't any Var references, but does have a
-				 * CaseTestExpr representing the source array element values.
+				 * 为逐元素表达式构造一个子表达式；但在检查它是否平凡（trivial）之前，
+				 * 先不要将其就绪（ready）。我们假设它没有任何 Var 引用，但含有一个代表
+				 * 源数组元素值的 CaseTestExpr。
 				 */
 				elemstate = makeNode(ExprState);
 				elemstate->expr = acoerce->elemexpr;
@@ -1708,15 +1631,15 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				if (elemstate->steps_len == 1 &&
 					elemstate->steps[0].opcode == EEOP_CASE_TESTVAL)
 				{
-					/* Trivial, so we need no per-element work at runtime */
+					/* 很平凡，因此运行时无需逐元素工作 */
 					elemstate = NULL;
 				}
 				else
 				{
-					/* Not trivial, so append a DONE step */
+					/* 非平凡，因此追加一个 DONE 步骤 */
 					scratch.opcode = EEOP_DONE_RETURN;
 					ExprEvalPushStep(elemstate, &scratch);
-					/* and ready the subexpression */
+					/* 并将该子表达式就绪 */
 					ExecReadyExpr(elemstate);
 				}
 
@@ -1726,12 +1649,12 @@ ExecInitExprRec(Expr *node, ExprState *state,
 
 				if (elemstate)
 				{
-					/* Set up workspace for array_map */
+					/* 为 array_map 设置工作区 */
 					scratch.d.arraycoerce.amstate = palloc0_object(ArrayMapState);
 				}
 				else
 				{
-					/* Don't need workspace if there's no subexpression */
+					/* 如果没有子表达式，则不需要工作区 */
 					scratch.d.arraycoerce.amstate = NULL;
 				}
 
@@ -1744,15 +1667,15 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				ConvertRowtypeExpr *convert = (ConvertRowtypeExpr *) node;
 				ExprEvalRowtypeCache *rowcachep;
 
-				/* cache structs must be out-of-line for space reasons */
+				/* 出于空间考虑，缓存结构体必须置于外置内存中 */
 				rowcachep = palloc(2 * sizeof(ExprEvalRowtypeCache));
 				rowcachep[0].cacheptr = NULL;
 				rowcachep[1].cacheptr = NULL;
 
-				/* evaluate argument into step's result area */
+				/* 将参数求值到该步骤的结果区域 */
 				ExecInitExprRec(convert->arg, state, resv, resnull);
 
-				/* and push conversion step */
+				/* 并压入转换步骤 */
 				scratch.opcode = EEOP_CONVERT_ROWTYPE;
 				scratch.d.convert_rowtype.inputtype =
 					exprType((Node *) convert->arg);
@@ -1765,7 +1688,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				break;
 			}
 
-			/* note that CaseWhen expressions are handled within this block */
+			/* 注意 CaseWhen 表达式在此块内处理 */
 		case T_CaseExpr:
 			{
 				CaseExpr   *caseExpr = (CaseExpr *) node;
@@ -1775,13 +1698,12 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				ListCell   *lc;
 
 				/*
-				 * If there's a test expression, we have to evaluate it and
-				 * save the value where the CaseTestExpr placeholders can find
-				 * it.
+				 * 如果存在测试表达式，我们必须对其求值，并将值保存到 CaseTestExpr 占位符
+				 * 可以找到的位置。
 				 */
 				if (caseExpr->arg != NULL)
 				{
-					/* Evaluate testexpr into caseval/casenull workspace */
+					/* 将 testexpr 求值到 caseval/casenull 工作区 */
 					caseval = palloc_object(Datum);
 					casenull = palloc_object(bool);
 
@@ -1789,29 +1711,27 @@ ExecInitExprRec(Expr *node, ExprState *state,
 									caseval, casenull);
 
 					/*
-					 * Since value might be read multiple times, force to R/O
-					 * - but only if it could be an expanded datum.
+					 * 由于该值可能被多次读取，强制设为只读（R/O）——但仅在它可能是扩展
+					 * Datum 时才这样做。
 					 */
 					if (get_typlen(exprType((Node *) caseExpr->arg)) == -1)
 					{
-						/* change caseval in-place */
+						/* 原地修改 caseval */
 						scratch.opcode = EEOP_MAKE_READONLY;
 						scratch.resvalue = caseval;
 						scratch.resnull = casenull;
 						scratch.d.make_readonly.value = caseval;
 						scratch.d.make_readonly.isnull = casenull;
 						ExprEvalPushStep(state, &scratch);
-						/* restore normal settings of scratch fields */
+						/* 恢复 scratch 字段的常规设置 */
 						scratch.resvalue = resv;
 						scratch.resnull = resnull;
 					}
 				}
 
 				/*
-				 * Prepare to evaluate each of the WHEN clauses in turn; as
-				 * soon as one is true we return the value of the
-				 * corresponding THEN clause.  If none are true then we return
-				 * the value of the ELSE clause, or NULL if there is none.
+				 * 准备依次评估每个 WHEN 子句；一旦某个为 true，就返回相应 THEN 子句的值。
+				 * 如果都不为 true，则返回 ELSE 子句的值，若没有 ELSE 子句则返回 NULL。
 				 */
 				foreach(lc, caseExpr->args)
 				{
@@ -1821,65 +1741,60 @@ ExecInitExprRec(Expr *node, ExprState *state,
 					int			whenstep;
 
 					/*
-					 * Make testexpr result available to CaseTestExpr nodes
-					 * within the condition.  We must save and restore prior
-					 * setting of innermost_caseval fields, in case this node
-					 * is itself within a larger CASE.
+					 * 使 testexpr 结果对条件内的 CaseTestExpr 节点可见。我们必须保存并恢复
+					 * innermost_caseval 字段之前的设置，以防此节点本身位于更大的 CASE 内。
 					 *
-					 * If there's no test expression, we don't actually need
-					 * to save and restore these fields; but it's less code to
-					 * just do so unconditionally.
+					 * 如果没有 test 表达式，实际上不需要保存和恢复这些字段；但无条件这样做
+					 * 代码更少。
 					 */
 					save_innermost_caseval = state->innermost_caseval;
 					save_innermost_casenull = state->innermost_casenull;
 					state->innermost_caseval = caseval;
 					state->innermost_casenull = casenull;
 
-					/* evaluate condition into CASE's result variables */
+					/* 将条件求值到 CASE 的结果变量中 */
 					ExecInitExprRec(when->expr, state, resv, resnull);
 
 					state->innermost_caseval = save_innermost_caseval;
 					state->innermost_casenull = save_innermost_casenull;
 
-					/* If WHEN result isn't true, jump to next CASE arm */
+					/* 如果 WHEN 结果不为 true，跳转到下一个 CASE 分支 */
 					scratch.opcode = EEOP_JUMP_IF_NOT_TRUE;
-					scratch.d.jump.jumpdone = -1;	/* computed later */
+					scratch.d.jump.jumpdone = -1;	/* 稍后计算 */
 					ExprEvalPushStep(state, &scratch);
 					whenstep = state->steps_len - 1;
 
 					/*
-					 * If WHEN result is true, evaluate THEN result, storing
-					 * it into the CASE's result variables.
+					 * 如果 WHEN 结果为 true，计算 THEN 结果，并将其存入 CASE 的结果变量中。
 					 */
 					ExecInitExprRec(when->result, state, resv, resnull);
 
-					/* Emit JUMP step to jump to end of CASE's code */
+					/* 生成 JUMP 步骤以跳转到 CASE 代码末尾 */
 					scratch.opcode = EEOP_JUMP;
-					scratch.d.jump.jumpdone = -1;	/* computed later */
+					scratch.d.jump.jumpdone = -1;	/* 稍后计算 */
 					ExprEvalPushStep(state, &scratch);
 
 					/*
-					 * Don't know address for that jump yet, compute once the
-					 * whole CASE expression is built.
+					 * 尚不知道该跳转的地址，待整个 CASE 表达式构建完成后再计算。
 					 */
 					adjust_jumps = lappend_int(adjust_jumps,
 											   state->steps_len - 1);
 
 					/*
-					 * But we can set WHEN test's jump target now, to make it
-					 * jump to the next WHEN subexpression or the ELSE.
+					 * 但我们现在可以设置 WHEN 测试的跳转目标，使其跳转到下一个 WHEN
+					 * 子表达式或 ELSE。
 					 */
 					state->steps[whenstep].d.jump.jumpdone = state->steps_len;
 				}
 
-				/* transformCaseExpr always adds a default */
+				/* transformCaseExpr 始终会添加一个默认值 */
 				Assert(caseExpr->defresult);
 
-				/* evaluate ELSE expr into CASE's result variables */
+				/* 将 ELSE 表达式求值到 CASE 的结果变量中 */
 				ExecInitExprRec(caseExpr->defresult, state,
 								resv, resnull);
 
-				/* adjust jump targets */
+				/* 调整跳转目标 */
 				foreach(lc, adjust_jumps)
 				{
 					ExprEvalStep *as = &state->steps[lfirst_int(lc)];
@@ -1895,13 +1810,10 @@ ExecInitExprRec(Expr *node, ExprState *state,
 		case T_CaseTestExpr:
 			{
 				/*
-				 * Read from location identified by innermost_caseval.  Note
-				 * that innermost_caseval could be NULL, if this node isn't
-				 * actually within a CaseExpr, ArrayCoerceExpr, etc structure.
-				 * That can happen because some parts of the system abuse
-				 * CaseTestExpr to cause a read of a value externally supplied
-				 * in econtext->caseValue_datum.  We'll take care of that by
-				 * generating a specialized operation.
+				 * 从 innermost_caseval 标识的位置读取。注意，如果此节点实际上不在
+				 * CaseExpr、ArrayCoerceExpr 等结构内部，innermost_caseval 可能为 NULL。
+				 * 这种情况会发生是因为系统的某些部分会借用 CaseTestExpr 来读取外部通过
+				 * econtext->caseValue_datum 提供的值。我们会通过生成专用操作来处理这种情况。
 				 */
 				if (state->innermost_caseval == NULL)
 					scratch.opcode = EEOP_CASE_TESTVAL_EXT;
@@ -1923,9 +1835,8 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				int			elemoff;
 
 				/*
-				 * Evaluate by computing each element, and then forming the
-				 * array.  Elements are computed into scratch arrays
-				 * associated with the ARRAYEXPR step.
+				 * 通过先计算每个元素，再构造数组来求值。元素被计算到与 ARRAYEXPR 步骤
+				 * 关联的临时数组中。
 				 */
 				scratch.opcode = EEOP_ARRAYEXPR;
 				scratch.d.arrayexpr.elemvalues =
@@ -1934,17 +1845,17 @@ ExecInitExprRec(Expr *node, ExprState *state,
 					palloc_array(bool, nelems);
 				scratch.d.arrayexpr.nelems = nelems;
 
-				/* fill remaining fields of step */
+				/* 填充该步骤的其余字段 */
 				scratch.d.arrayexpr.multidims = arrayexpr->multidims;
 				scratch.d.arrayexpr.elemtype = arrayexpr->element_typeid;
 
-				/* do one-time catalog lookup for type info */
+				/* 执行一次系统目录查找以获取类型信息 */
 				get_typlenbyvalalign(arrayexpr->element_typeid,
 									 &scratch.d.arrayexpr.elemlength,
 									 &scratch.d.arrayexpr.elembyval,
 									 &scratch.d.arrayexpr.elemalign);
 
-				/* prepare to evaluate all arguments */
+				/* 准备对所有参数求值 */
 				elemoff = 0;
 				foreach(lc, arrayexpr->elements)
 				{
@@ -1956,7 +1867,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 					elemoff++;
 				}
 
-				/* and then collect all into an array */
+				/* 然后将所有元素收集到一个数组中 */
 				ExprEvalPushStep(state, &scratch);
 				break;
 			}
@@ -1969,49 +1880,45 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				int			i;
 				ListCell   *l;
 
-				/* Build tupdesc to describe result tuples */
+				/* 构建描述结果元组的 tupdesc */
 				if (rowexpr->row_typeid == RECORDOID)
 				{
-					/* generic record, use types of given expressions */
+					/* 通用 record，使用给定表达式的类型 */
 					tupdesc = ExecTypeFromExprList(rowexpr->args);
-					/* ... but adopt RowExpr's column aliases */
+					/* ... 但采用 RowExpr 的列别名 */
 					ExecTypeSetColNames(tupdesc, rowexpr->colnames);
-					/* Bless the tupdesc so it can be looked up later */
+					/* 登记（bless）该 tupdesc，以便稍后查找 */
 					BlessTupleDesc(tupdesc);
 				}
 				else
 				{
-					/* it's been cast to a named type, use that */
+					/* 它已被转换为命名类型，使用该类型 */
 					tupdesc = lookup_rowtype_tupdesc_copy(rowexpr->row_typeid, -1);
 				}
 
 				/*
-				 * In the named-type case, the tupdesc could have more columns
-				 * than are in the args list, since the type might have had
-				 * columns added since the ROW() was parsed.  We want those
-				 * extra columns to go to nulls, so we make sure that the
-				 * workspace arrays are large enough and then initialize any
-				 * extra columns to read as NULLs.
+				 * 在命名类型情况下，tupdesc 的列数可能多于 args 列表中的元素数，因为
+				 * 自解析 ROW() 以来该类型可能已添加了新列。我们希望这些额外的列成为
+				 * 空值，因此确保工作区数组足够大，并将所有额外列初始化为读取为 NULL。
 				 */
 				Assert(nelems <= tupdesc->natts);
 				nelems = Max(nelems, tupdesc->natts);
 
 				/*
-				 * Evaluate by first building datums for each field, and then
-				 * a final step forming the composite datum.
+				 * 通过先构造每个字段的 Datum，再用最终步骤构造复合 Datum 来求值。
 				 */
 				scratch.opcode = EEOP_ROW;
 				scratch.d.row.tupdesc = tupdesc;
 
-				/* space for the individual field datums */
+				/* 用于存放各字段 Datum 的空间 */
 				scratch.d.row.elemvalues =
 					palloc_array(Datum, nelems);
 				scratch.d.row.elemnulls =
 					palloc_array(bool, nelems);
-				/* as explained above, make sure any extra columns are null */
+				/* 如上所述，确保任何额外列为 NULL */
 				memset(scratch.d.row.elemnulls, true, sizeof(bool) * nelems);
 
-				/* Set up evaluation, skipping any deleted columns */
+				/* 设置求值过程，跳过所有已删除的列 */
 				i = 0;
 				foreach(l, rowexpr->args)
 				{
@@ -2021,10 +1928,8 @@ ExecInitExprRec(Expr *node, ExprState *state,
 					if (!att->attisdropped)
 					{
 						/*
-						 * Guard against ALTER COLUMN TYPE on rowtype since
-						 * the RowExpr was created.  XXX should we check
-						 * typmod too?	Not sure we can be sure it'll be the
-						 * same.
+						 * 防止自 RowExpr 创建以来对行类型执行了 ALTER COLUMN TYPE。
+						 * XXX 我们是否也应检查 typmod？不确定是否能确保它保持一致。
 						 */
 						if (exprType((Node *) e) != att->atttypid)
 							ereport(ERROR,
@@ -2036,21 +1941,20 @@ ExecInitExprRec(Expr *node, ExprState *state,
 					else
 					{
 						/*
-						 * Ignore original expression and insert a NULL. We
-						 * don't really care what type of NULL it is, so
-						 * always make an int4 NULL.
+						 * 忽略原始表达式并插入一个 NULL。我们并不在意它是哪种类型的 NULL，
+						 * 因此始终构造一个 int4 NULL。
 						 */
 						e = (Expr *) makeNullConst(INT4OID, -1, InvalidOid);
 					}
 
-					/* Evaluate column expr into appropriate workspace slot */
+					/* 将列表达式求值到合适的工作区槽中 */
 					ExecInitExprRec(e, state,
 									&scratch.d.row.elemvalues[i],
 									&scratch.d.row.elemnulls[i]);
 					i++;
 				}
 
-				/* And finally build the row value */
+				/* 最后构造行值 */
 				ExprEvalPushStep(state, &scratch);
 				break;
 			}
@@ -2068,9 +1972,8 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				ListCell   *lc;
 
 				/*
-				 * Iterate over each field, prepare comparisons.  To handle
-				 * NULL results, prepare jumps to after the expression.  If a
-				 * comparison yields a != 0 result, jump to the final step.
+				 * 遍历每个字段并准备比较。为了处理 NULL 结果，准备跳转到表达式之后。
+				 * 如果某次比较产生 != 0 的结果，则跳转到最终步骤。
 				 */
 				Assert(list_length(rcexpr->largs) == nopers);
 				Assert(list_length(rcexpr->rargs) == nopers);
@@ -2107,7 +2010,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 						elog(ERROR, "missing support function %d(%u,%u) in opfamily %u",
 							 BTORDER_PROC, lefttype, righttype, opfamily);
 
-					/* Set up the primary fmgr lookup information */
+					/* 设置主要的 fmgr 查找信息 */
 					finfo = palloc0_object(FmgrInfo);
 					fcinfo = palloc0(SizeForFunctionCallInfo(2));
 					fmgr_info(proc, finfo);
@@ -2116,13 +2019,11 @@ ExecInitExprRec(Expr *node, ExprState *state,
 											 inputcollid, NULL, NULL);
 
 					/*
-					 * If we enforced permissions checks on index support
-					 * functions, we'd need to make a check here.  But the
-					 * index support machinery doesn't do that, and thus
-					 * neither does this code.
+					 * 如果我们对索引支持函数强制执行权限检查，就需要在此处检查。但索引支持
+					 * 机制并不这样做，因此这段代码也不这样做。
 					 */
 
-					/* evaluate left and right args directly into fcinfo */
+					/* 将左右参数直接求值到 fcinfo 中 */
 					ExecInitExprRec(left_expr, state,
 									&fcinfo->args[0].value, &fcinfo->args[0].isnull);
 					ExecInitExprRec(right_expr, state,
@@ -2132,7 +2033,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 					scratch.d.rowcompare_step.finfo = finfo;
 					scratch.d.rowcompare_step.fcinfo_data = fcinfo;
 					scratch.d.rowcompare_step.fn_addr = finfo->fn_addr;
-					/* jump targets filled below */
+					/* 跳转目标在下方填充 */
 					scratch.d.rowcompare_step.jumpnull = -1;
 					scratch.d.rowcompare_step.jumpdone = -1;
 
@@ -2142,8 +2043,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				}
 
 				/*
-				 * We could have a zero-column rowtype, in which case the rows
-				 * necessarily compare equal.
+				 * 我们可能遇到零列的行类型，此时行必然比较为相等。
 				 */
 				if (nopers == 0)
 				{
@@ -2153,12 +2053,12 @@ ExecInitExprRec(Expr *node, ExprState *state,
 					ExprEvalPushStep(state, &scratch);
 				}
 
-				/* Finally, examine the last comparison result */
+				/* 最后，检查上一次比较结果 */
 				scratch.opcode = EEOP_ROWCOMPARE_FINAL;
 				scratch.d.rowcompare_final.cmptype = rcexpr->cmptype;
 				ExprEvalPushStep(state, &scratch);
 
-				/* adjust jump targets */
+				/* 调整跳转目标 */
 				foreach(lc, adjust_jumps)
 				{
 					ExprEvalStep *as = &state->steps[lfirst_int(lc)];
@@ -2167,9 +2067,9 @@ ExecInitExprRec(Expr *node, ExprState *state,
 					Assert(as->d.rowcompare_step.jumpdone == -1);
 					Assert(as->d.rowcompare_step.jumpnull == -1);
 
-					/* jump to comparison evaluation */
+					/* 跳转到比较求值步骤 */
 					as->d.rowcompare_step.jumpdone = state->steps_len - 1;
-					/* jump to the following expression */
+					/* 跳转到后续表达式 */
 					as->d.rowcompare_step.jumpnull = state->steps_len;
 				}
 
@@ -2182,23 +2082,23 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				List	   *adjust_jumps = NIL;
 				ListCell   *lc;
 
-				/* We assume there's at least one arg */
+				/* 我们假设至少有一个参数 */
 				Assert(coalesce->args != NIL);
 
 				/*
-				 * Prepare evaluation of all coalesced arguments, after each
-				 * one push a step that short-circuits if not null.
+				 * 准备对所有 COALESCE 参数求值，在每个参数之后压入一个在非 NULL 时短路
+				 * 的步骤。
 				 */
 				foreach(lc, coalesce->args)
 				{
 					Expr	   *e = (Expr *) lfirst(lc);
 
-					/* evaluate argument, directly into result datum */
+					/* 将参数直接求值到结果 Datum 中 */
 					ExecInitExprRec(e, state, resv, resnull);
 
-					/* if it's not null, skip to end of COALESCE expr */
+					/* 如果非 NULL，跳转到 COALESCE 表达式末尾 */
 					scratch.opcode = EEOP_JUMP_IF_NOT_NULL;
-					scratch.d.jump.jumpdone = -1;	/* adjust later */
+					scratch.d.jump.jumpdone = -1;	/* 稍后调整 */
 					ExprEvalPushStep(state, &scratch);
 
 					adjust_jumps = lappend_int(adjust_jumps,
@@ -2206,12 +2106,11 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				}
 
 				/*
-				 * No need to add a constant NULL return - we only can get to
-				 * the end of the expression if a NULL already is being
-				 * returned.
+				 * 无需添加常量 NULL 返回——只有在已经在返回 NULL 时，我们才能到达
+				 * 表达式末尾。
 				 */
 
-				/* adjust jump targets */
+				/* 调整跳转目标 */
 				foreach(lc, adjust_jumps)
 				{
 					ExprEvalStep *as = &state->steps[lfirst_int(lc)];
@@ -2234,7 +2133,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				ListCell   *lc;
 				int			off;
 
-				/* Look up the btree comparison function for the datatype */
+				/* 查找该数据类型的 B-树比较函数 */
 				typentry = lookup_type_cache(minmaxexpr->minmaxtype,
 											 TYPECACHE_CMP_PROC);
 				if (!OidIsValid(typentry->cmp_proc))
@@ -2244,13 +2143,11 @@ ExecInitExprRec(Expr *node, ExprState *state,
 									format_type_be(minmaxexpr->minmaxtype))));
 
 				/*
-				 * If we enforced permissions checks on index support
-				 * functions, we'd need to make a check here.  But the index
-				 * support machinery doesn't do that, and thus neither does
-				 * this code.
+				 * 如果我们对索引支持函数强制执行权限检查，就需要在此处检查。但索引支持
+				 * 机制并不这样做，因此这段代码也不这样做。
 				 */
 
-				/* Perform function lookup */
+				/* 执行函数查找 */
 				finfo = palloc0_object(FmgrInfo);
 				fcinfo = palloc0(SizeForFunctionCallInfo(2));
 				fmgr_info(typentry->cmp_proc, finfo);
@@ -2259,7 +2156,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 										 minmaxexpr->inputcollid, NULL, NULL);
 
 				scratch.opcode = EEOP_MINMAX;
-				/* allocate space to store arguments */
+				/* 分配存储参数的空间 */
 				scratch.d.minmax.values = palloc_array(Datum, nelems);
 				scratch.d.minmax.nulls = palloc_array(bool, nelems);
 				scratch.d.minmax.nelems = nelems;
@@ -2268,7 +2165,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				scratch.d.minmax.finfo = finfo;
 				scratch.d.minmax.fcinfo_data = fcinfo;
 
-				/* evaluate expressions into minmax->values/nulls */
+				/* 将表达式求值到 minmax->values/nulls 中 */
 				off = 0;
 				foreach(lc, minmaxexpr->args)
 				{
@@ -2280,7 +2177,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 					off++;
 				}
 
-				/* and push the final comparison */
+				/* 并压入最终比较步骤 */
 				ExprEvalPushStep(state, &scratch);
 				break;
 			}
@@ -2307,7 +2204,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				scratch.opcode = EEOP_XMLEXPR;
 				scratch.d.xmlexpr.xexpr = xexpr;
 
-				/* allocate space for storing all the arguments */
+				/* 分配存储所有参数的空间 */
 				if (nnamed)
 				{
 					scratch.d.xmlexpr.named_argvalue = palloc_array(Datum, nnamed);
@@ -2330,7 +2227,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 					scratch.d.xmlexpr.argnull = NULL;
 				}
 
-				/* prepare argument execution */
+				/* 准备参数执行 */
 				off = 0;
 				foreach(arg, xexpr->named_args)
 				{
@@ -2353,7 +2250,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 					off++;
 				}
 
-				/* and evaluate the actual XML expression */
+				/* 并求值实际的 XML 表达式 */
 				ExprEvalPushStep(state, &scratch);
 				break;
 			}
@@ -2384,7 +2281,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				else if ((ctor->type == JSCTOR_JSON_PARSE && !ctor->unique) ||
 						 ctor->type == JSCTOR_JSON_SERIALIZE)
 				{
-					/* Use the value of the first argument as result */
+					/* 使用第一个参数的值作为结果 */
 					ExecInitExprRec(linitial(args), state, resv, resnull);
 				}
 				else
@@ -2410,7 +2307,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 
 						if (IsA(arg, Const))
 						{
-							/* Don't evaluate const arguments every round */
+							/* 不要每一轮都对常量参数求值 */
 							Const	   *con = (Const *) arg;
 
 							jcstate->arg_values[argno] = con->constvalue;
@@ -2425,7 +2322,7 @@ ExecInitExprRec(Expr *node, ExprState *state,
 						argno++;
 					}
 
-					/* prepare type cache for datum_to_json[b]() */
+					/* 为 datum_to_json[b]() 准备类型缓存 */
 					if (ctor->type == JSCTOR_JSON_SCALAR)
 					{
 						bool		is_jsonb =
@@ -2485,9 +2382,8 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				JsonExpr   *jsexpr = castNode(JsonExpr, node);
 
 				/*
-				 * No need to initialize a full JsonExprState For
-				 * JSON_TABLE(), because the upstream caller tfuncFetchRows()
-				 * is only interested in the value of formatted_expr.
+				 * 无需为 JSON_TABLE() 初始化完整的 JsonExprState，因为上游调用方
+				 * tfuncFetchRows() 只关心 formatted_expr 的值。
 				 */
 				if (jsexpr->op == JSON_TABLE_OP)
 					ExecInitExprRec((Expr *) jsexpr->formatted_expr, state,
@@ -2520,14 +2416,14 @@ ExecInitExprRec(Expr *node, ExprState *state,
 					elog(ERROR, "unrecognized nulltesttype: %d",
 						 (int) ntest->nulltesttype);
 				}
-				/* initialize cache in case it's a row test */
+				/* 初始化缓存，以防它是行测试 */
 				scratch.d.nulltest_row.rowcache.cacheptr = NULL;
 
-				/* first evaluate argument into result variable */
+				/* 先将参数求值到结果变量中 */
 				ExecInitExprRec(ntest->arg, state,
 								resv, resnull);
 
-				/* then push the test of that argument */
+				/* 然后压入对该参数的测试 */
 				ExprEvalPushStep(state, &scratch);
 				break;
 			}
@@ -2537,10 +2433,8 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				BooleanTest *btest = (BooleanTest *) node;
 
 				/*
-				 * Evaluate argument, directly into result datum.  That's ok,
-				 * because resv/resnull is definitely not used anywhere else,
-				 * and will get overwritten by the below EEOP_BOOLTEST_IS_*
-				 * step.
+				 * 将参数直接求值到结果 Datum 中。这样做没问题，因为 resv/resnull 绝对
+				 * 不会在其他任何地方使用，且会被下面的 EEOP_BOOLTEST_IS_* 步骤覆盖。
 				 */
 				ExecInitExprRec(btest->arg, state, resv, resnull);
 
@@ -2559,11 +2453,11 @@ ExecInitExprRec(Expr *node, ExprState *state,
 						scratch.opcode = EEOP_BOOLTEST_IS_NOT_FALSE;
 						break;
 					case IS_UNKNOWN:
-						/* Same as scalar IS NULL test */
+						/* 与标量 IS NULL 测试相同 */
 						scratch.opcode = EEOP_NULLTEST_ISNULL;
 						break;
 					case IS_NOT_UNKNOWN:
-						/* Same as scalar IS NOT NULL test */
+						/* 与标量 IS NOT NULL 测试相同 */
 						scratch.opcode = EEOP_NULLTEST_ISNOTNULL;
 						break;
 					default:
@@ -2587,19 +2481,17 @@ ExecInitExprRec(Expr *node, ExprState *state,
 		case T_CoerceToDomainValue:
 			{
 				/*
-				 * Read from location identified by innermost_domainval.  Note
-				 * that innermost_domainval could be NULL, if we're compiling
-				 * a standalone domain check rather than one embedded in a
-				 * larger expression.  In that case we must read from
-				 * econtext->domainValue_datum.  We'll take care of that by
-				 * generating a specialized operation.
+				 * 从 innermost_domainval 标识的位置读取。注意，如果我们正在编译独立的
+				 * 域检查而不是嵌入在更大表达式中的域检查，innermost_domainval 可能为
+				 * NULL。这种情况下我们必须从 econtext->domainValue_datum 读取。我们会
+				 * 通过生成专用操作来处理这种情况。
 				 */
 				if (state->innermost_domainval == NULL)
 					scratch.opcode = EEOP_DOMAIN_TESTVAL_EXT;
 				else
 				{
 					scratch.opcode = EEOP_DOMAIN_TESTVAL;
-					/* we share instruction union variant with case testval */
+					/* 我们与 case testval 共享指令联合体变体 */
 					scratch.d.casetest.value = state->innermost_domainval;
 					scratch.d.casetest.isnull = state->innermost_domainnull;
 				}
@@ -2631,21 +2523,21 @@ ExecInitExprRec(Expr *node, ExprState *state,
 				ReturningExpr *rexpr = (ReturningExpr *) node;
 				int			retstep;
 
-				/* Skip expression evaluation if OLD/NEW row doesn't exist */
+				/* 如果 OLD/NEW 行不存在，跳过表达式求值 */
 				scratch.opcode = EEOP_RETURNINGEXPR;
 				scratch.d.returningexpr.nullflag = rexpr->retold ?
 					EEO_FLAG_OLD_IS_NULL : EEO_FLAG_NEW_IS_NULL;
-				scratch.d.returningexpr.jumpdone = -1;	/* set below */
+				scratch.d.returningexpr.jumpdone = -1;	/* 在下方设置 */
 				ExprEvalPushStep(state, &scratch);
 				retstep = state->steps_len - 1;
 
-				/* Steps to evaluate expression to return */
+				/* 求值待返回表达式的步骤 */
 				ExecInitExprRec(rexpr->retexpr, state, resv, resnull);
 
-				/* Jump target used if OLD/NEW row doesn't exist */
+				/* OLD/NEW 行不存在时使用的跳转目标 */
 				state->steps[retstep].d.returningexpr.jumpdone = state->steps_len;
 
-				/* Update ExprState flags */
+				/* 更新 ExprState 标志 */
 				if (rexpr->retold)
 					state->flags |= EEO_FLAG_HAS_OLD;
 				else
@@ -2662,10 +2554,10 @@ ExecInitExprRec(Expr *node, ExprState *state,
 }
 
 /*
- * Add another expression evaluation step to ExprState->steps.
+ * 向 ExprState->steps 添加另一个表达式求值步骤。
  *
- * Note that this potentially re-allocates es->steps, therefore no pointer
- * into that array may be used while the expression is still being built.
+ * 请注意，这可能会重新分配 es->steps，因此在表达式仍在构建期间，不得
+ * 使用指向该数组内部的指针。
  */
 void
 ExprEvalPushStep(ExprState *es, const ExprEvalStep *s)
@@ -2686,12 +2578,11 @@ ExprEvalPushStep(ExprState *es, const ExprEvalStep *s)
 }
 
 /*
- * Perform setup necessary for the evaluation of a function-like expression,
- * appending argument evaluation steps to the steps list in *state, and
- * setting up *scratch so it is ready to be pushed.
+ * 执行对类函数表达式求值所需的设置：将参数求值步骤追加到 *state 中的
+ * steps 列表，并设置好 *scratch 以备压入。
  *
- * *scratch is not pushed here, so that callers may override the opcode,
- * which is useful for function-like cases like DISTINCT.
+ * 此处不压入 *scratch，以便调用方可以覆盖操作码，这对 DISTINCT 等类函数
+ * 情况非常有用。
  */
 static void
 ExecInitFunc(ExprEvalStep *scratch, Expr *node, List *args, Oid funcid,
@@ -2704,17 +2595,16 @@ ExecInitFunc(ExprEvalStep *scratch, Expr *node, List *args, Oid funcid,
 	int			argno;
 	ListCell   *lc;
 
-	/* Check permission to call function */
+	/* 检查调用函数的权限 */
 	aclresult = object_aclcheck(ProcedureRelationId, funcid, GetUserId(), ACL_EXECUTE);
 	if (aclresult != ACLCHECK_OK)
 		aclcheck_error(aclresult, OBJECT_FUNCTION, get_func_name(funcid));
 	InvokeFunctionExecuteHook(funcid);
 
 	/*
-	 * Safety check on nargs.  Under normal circumstances this should never
-	 * fail, as parser should check sooner.  But possibly it might fail if
-	 * server has been compiled with FUNC_MAX_ARGS smaller than some functions
-	 * declared in pg_proc?
+	 * 对 nargs 的安全检查。正常情况下这绝不应失败，因为解析器应该更早检查。
+	 * 但如果服务器编译时的 FUNC_MAX_ARGS 小于 pg_proc 中声明的某些函数，
+	 * 则可能会失败？
 	 */
 	if (nargs > FUNC_MAX_ARGS)
 		ereport(ERROR,
@@ -2724,25 +2614,25 @@ ExecInitFunc(ExprEvalStep *scratch, Expr *node, List *args, Oid funcid,
 							   FUNC_MAX_ARGS,
 							   FUNC_MAX_ARGS)));
 
-	/* Allocate function lookup data and parameter workspace for this call */
+	/* 为本次调用分配函数查找数据和参数工作区 */
 	scratch->d.func.finfo = palloc0_object(FmgrInfo);
 	scratch->d.func.fcinfo_data = palloc0(SizeForFunctionCallInfo(nargs));
 	flinfo = scratch->d.func.finfo;
 	fcinfo = scratch->d.func.fcinfo_data;
 
-	/* Set up the primary fmgr lookup information */
+	/* 设置主要的 fmgr 查找信息 */
 	fmgr_info(funcid, flinfo);
 	fmgr_info_set_expr((Node *) node, flinfo);
 
-	/* Initialize function call parameter structure too */
+	/* 同时初始化函数调用参数结构体 */
 	InitFunctionCallInfoData(*fcinfo, flinfo,
 							 nargs, inputcollid, NULL, NULL);
 
-	/* Keep extra copies of this info to save an indirection at runtime */
+	/* 保留该信息的额外副本，以在运行时省去一次间接引用 */
 	scratch->d.func.fn_addr = flinfo->fn_addr;
 	scratch->d.func.nargs = nargs;
 
-	/* We only support non-set functions here */
+	/* 此处仅支持非集合返回函数 */
 	if (flinfo->fn_retset)
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
@@ -2751,7 +2641,7 @@ ExecInitFunc(ExprEvalStep *scratch, Expr *node, List *args, Oid funcid,
 				 executor_errposition(state->parent->state,
 									  exprLocation((Node *) node)) : 0));
 
-	/* Build code to evaluate arguments directly into the fcinfo struct */
+	/* 构建将参数直接求值到 fcinfo 结构体中的代码 */
 	argno = 0;
 	foreach(lc, args)
 	{
@@ -2760,8 +2650,7 @@ ExecInitFunc(ExprEvalStep *scratch, Expr *node, List *args, Oid funcid,
 		if (IsA(arg, Const))
 		{
 			/*
-			 * Don't evaluate const arguments every round; especially
-			 * interesting for constants in comparisons.
+			 * 不要每一轮都对常量参数求值；这对比较中的常量尤其有价值。
 			 */
 			Const	   *con = (Const *) arg;
 
@@ -2777,12 +2666,12 @@ ExecInitFunc(ExprEvalStep *scratch, Expr *node, List *args, Oid funcid,
 		argno++;
 	}
 
-	/* Insert appropriate opcode depending on strictness and stats level */
+	/* 根据严格性（strictness）和统计级别插入适当的操作码 */
 	if (pgstat_track_functions <= flinfo->fn_stats)
 	{
 		if (flinfo->fn_strict && nargs > 0)
 		{
-			/* Choose nargs optimized implementation if available. */
+			/* 如果可用，选择针对 nargs 优化的实现。 */
 			if (nargs == 1)
 				scratch->opcode = EEOP_FUNCEXPR_STRICT_1;
 			else if (nargs == 2)
@@ -2803,12 +2692,11 @@ ExecInitFunc(ExprEvalStep *scratch, Expr *node, List *args, Oid funcid,
 }
 
 /*
- * Append the steps necessary for the evaluation of a SubPlan node to
- * ExprState->steps.
+ * 将计算 SubPlan 节点所需的步骤追加到 ExprState->steps。
  *
- * subplan - SubPlan expression to evaluate
- * state - ExprState to whose ->steps to append the necessary operations
- * resv / resnull - where to store the result of the node into
+ * subplan - 待求值的 SubPlan 表达式
+ * state - 待追加所需操作的 ->steps 所属的 ExprState
+ * resv / resnull - 存储该节点结果的位置
  */
 static void
 ExecInitSubPlanExpr(SubPlan *subplan,
@@ -2824,18 +2712,15 @@ ExecInitSubPlanExpr(SubPlan *subplan,
 		elog(ERROR, "SubPlan found with no parent plan");
 
 	/*
-	 * Generate steps to evaluate input arguments for the subplan.
+	 * 生成为子计划计算输入参数的步骤。
 	 *
-	 * We evaluate the argument expressions into resv/resnull, and then use
-	 * PARAM_SET to update the parameter. We do that, instead of evaluating
-	 * directly into the param, to avoid depending on the pointer value
-	 * remaining stable / being included in the generated expression. It's ok
-	 * to use resv/resnull for multiple params, as each parameter evaluation
-	 * is immediately followed by an EEOP_PARAM_SET (and thus are saved before
-	 * they could be overwritten again).
+	 * 我们将参数表达式求值到 resv/resnull 中，然后使用 PARAM_SET 更新参数。
+	 * 我们这样做而不直接求值到参数中，是为了避免依赖指针值保持稳定或被包含
+	 * 在生成的表达式中。对多个参数复用 resv/resnull 是可以的，因为每次参数
+	 * 求值后都会紧跟一个 EEOP_PARAM_SET（因此值在可能被再次覆盖前已保存）。
 	 *
-	 * Any calculation we have to do can be done in the parent econtext, since
-	 * the Param values don't need to have per-query lifetime.
+	 * 我们需要执行的任何计算都可以在父 econtext 中进行，因为 Param 值不
+	 * 需要具备每查询的生命周期。
 	 */
 	Assert(list_length(subplan->parParam) == list_length(subplan->args));
 	forboth(l, subplan->parParam, pvar, subplan->args)
@@ -2849,14 +2734,14 @@ ExecInitSubPlanExpr(SubPlan *subplan,
 		scratch.resvalue = resv;
 		scratch.resnull = resnull;
 		scratch.d.param.paramid = paramid;
-		/* paramtype's not actually used, but we might as well fill it */
+		/* paramtype 实际上未使用，但我们不妨填上 */
 		scratch.d.param.paramtype = exprType((Node *) arg);
 		ExprEvalPushStep(state, &scratch);
 	}
 
 	sstate = ExecInitSubPlan(subplan, state->parent);
 
-	/* add SubPlanState nodes to state->parent->subPlan */
+	/* 将 SubPlanState 节点添加到 state->parent->subPlan */
 	state->parent->subPlan = lappend(state->parent->subPlan,
 									 sstate);
 
@@ -2869,24 +2754,23 @@ ExecInitSubPlanExpr(SubPlan *subplan,
 }
 
 /*
- * Add expression steps performing setup that's needed before any of the
- * main execution of the expression.
+ * 添加执行表达式主体之前所需的设置（setup）步骤。
  */
 static void
 ExecCreateExprSetupSteps(ExprState *state, Node *node)
 {
 	ExprSetupInfo info = {0, 0, 0, 0, 0, NIL};
 
-	/* Prescan to find out what we need. */
+	/* 预扫描以查明需要什么。 */
 	expr_setup_walker(node, &info);
 
-	/* And generate those steps. */
+	/* 并生成这些步骤。 */
 	ExecPushExprSetupSteps(state, &info);
 }
 
 /*
- * Add steps performing expression setup as indicated by "info".
- * This is useful when building an ExprState covering more than one expression.
+ * 按 "info" 指示添加执行表达式设置的步骤。
+ * 这在构建覆盖多个表达式的 ExprState 时很有用。
  */
 static void
 ExecPushExprSetupSteps(ExprState *state, ExprSetupInfo *info)
@@ -2898,8 +2782,8 @@ ExecPushExprSetupSteps(ExprState *state, ExprSetupInfo *info)
 	scratch.resnull = NULL;
 
 	/*
-	 * Add steps deforming the ExprState's inner/outer/scan/old/new slots as
-	 * much as required by any Vars appearing in the expression.
+	 * 根据表达式中出现的任何 Var 的需要，添加拆解 ExprState 的
+	 * inner/outer/scan/old/new 槽的步骤。
 	 */
 	if (info->last_inner > 0)
 	{
@@ -2953,11 +2837,10 @@ ExecPushExprSetupSteps(ExprState *state, ExprSetupInfo *info)
 	}
 
 	/*
-	 * Add steps to execute any MULTIEXPR SubPlans appearing in the
-	 * expression.  We need to evaluate these before any of the Params
-	 * referencing their outputs are used, but after we've prepared for any
-	 * Var references they may contain.  (There cannot be cross-references
-	 * between MULTIEXPR SubPlans, so we needn't worry about their order.)
+	 * 添加执行表达式中出现的任何 MULTIEXPR SubPlan 的步骤。我们需要在引用其
+	 * 输出的任何 Param 被使用之前对这些 SubPlan 求值，但要在为它们可能包含的
+	 * 任何 Var 引用做好准备之后。（MULTIEXPR SubPlan 之间不可能存在交叉引用，
+	 * 因此无需担心它们的顺序。）
 	 */
 	foreach(lc, info->multiexpr_subplans)
 	{
@@ -2965,14 +2848,14 @@ ExecPushExprSetupSteps(ExprState *state, ExprSetupInfo *info)
 
 		Assert(subplan->subLinkType == MULTIEXPR_SUBLINK);
 
-		/* The result can be ignored, but we better put it somewhere */
+		/* 结果可以忽略，但最好找个地方存放 */
 		ExecInitSubPlanExpr(subplan, state,
 							&state->resvalue, &state->resnull);
 	}
 }
 
 /*
- * expr_setup_walker: expression walker for ExecCreateExprSetupSteps
+ * expr_setup_walker：ExecCreateExprSetupSteps 的表达式遍历函数
  */
 static bool
 expr_setup_walker(Node *node, ExprSetupInfo *info)
@@ -2994,7 +2877,7 @@ expr_setup_walker(Node *node, ExprSetupInfo *info)
 				info->last_outer = Max(info->last_outer, attnum);
 				break;
 
-				/* INDEX_VAR is handled by default case */
+				/* INDEX_VAR 由 default 分支处理 */
 
 			default:
 				switch (variable->varreturningtype)
@@ -3014,7 +2897,7 @@ expr_setup_walker(Node *node, ExprSetupInfo *info)
 		return false;
 	}
 
-	/* Collect all MULTIEXPR SubPlans, too */
+	/* 一并收集所有 MULTIEXPR SubPlan */
 	if (IsA(node, SubPlan))
 	{
 		SubPlan    *subplan = (SubPlan *) node;
@@ -3025,10 +2908,8 @@ expr_setup_walker(Node *node, ExprSetupInfo *info)
 	}
 
 	/*
-	 * Don't examine the arguments or filters of Aggrefs or WindowFuncs,
-	 * because those do not represent expressions to be evaluated within the
-	 * calling expression's econtext.  GroupingFunc arguments are never
-	 * evaluated at all.
+	 * 不要检查 Aggref 或 WindowFunc 的参数或过滤器，因为它们不代表要在调用
+	 * 表达式的 econtext 中求值的表达式。GroupingFunc 参数根本不会被求值。
 	 */
 	if (IsA(node, Aggref))
 		return false;
@@ -3040,18 +2921,16 @@ expr_setup_walker(Node *node, ExprSetupInfo *info)
 }
 
 /*
- * Compute additional information for EEOP_*_FETCHSOME ops.
+ * 计算 EEOP_*_FETCHSOME 操作的附加信息。
  *
- * The goal is to determine whether a slot is 'fixed', that is, every
- * evaluation of the expression will have the same type of slot, with an
- * equivalent descriptor.
+ * 目标是确定一个槽是否是 'fixed'（固定的），即表达式的每次求值都将拥有
+ * 相同类型的槽和等效的描述符。
  *
- * EEOP_OLD_FETCHSOME and EEOP_NEW_FETCHSOME are used to process RETURNING, if
- * OLD/NEW columns are referred to explicitly.  In both cases, the tuple
- * descriptor comes from the parent scan node, so we treat them the same as
- * EEOP_SCAN_FETCHSOME.
+ * EEOP_OLD_FETCHSOME 和 EEOP_NEW_FETCHSOME 用于在显式引用 OLD/NEW 列时
+ * 处理 RETURNING。在这两种情况下，元组描述符都来自父扫描节点，因此我们
+ * 将它们与 EEOP_SCAN_FETCHSOME 同等对待。
  *
- * Returns true if the deforming step is required, false otherwise.
+ * 如果需要拆解步骤则返回 true，否则返回 false。
  */
 static bool
 ExecComputeSlotInfo(ExprState *state, ExprEvalStep *op)
@@ -3144,7 +3023,7 @@ ExecComputeSlotInfo(ExprState *state, ExprEvalStep *op)
 		op->d.fetch.known_desc = NULL;
 	}
 
-	/* if the slot is known to always virtual we never need to deform */
+	/* 如果已知槽始终是虚拟（virtual）槽，则永远无需拆解 */
 	if (op->d.fetch.fixed && op->d.fetch.kind == &TTSOpsVirtual)
 		return false;
 
@@ -3152,39 +3031,35 @@ ExecComputeSlotInfo(ExprState *state, ExprEvalStep *op)
 }
 
 /*
- * Prepare step for the evaluation of a whole-row variable.
- * The caller still has to push the step.
+ * 为整行变量的求值准备步骤。调用方仍需压入该步骤。
  */
 static void
 ExecInitWholeRowVar(ExprEvalStep *scratch, Var *variable, ExprState *state)
 {
 	PlanState  *parent = state->parent;
 
-	/* fill in all but the target */
+	/* 填充除目标以外的所有字段 */
 	scratch->opcode = EEOP_WHOLEROW;
 	scratch->d.wholerow.var = variable;
 	scratch->d.wholerow.first = true;
 	scratch->d.wholerow.slow = false;
-	scratch->d.wholerow.tupdesc = NULL; /* filled at runtime */
+	scratch->d.wholerow.tupdesc = NULL; /* 在运行时填充 */
 	scratch->d.wholerow.junkFilter = NULL;
 
-	/* update ExprState flags if Var refers to OLD/NEW */
+	/* 如果 Var 引用 OLD/NEW，则更新 ExprState 标志 */
 	if (variable->varreturningtype == VAR_RETURNING_OLD)
 		state->flags |= EEO_FLAG_HAS_OLD;
 	else if (variable->varreturningtype == VAR_RETURNING_NEW)
 		state->flags |= EEO_FLAG_HAS_NEW;
 
 	/*
-	 * If the input tuple came from a subquery, it might contain "resjunk"
-	 * columns (such as GROUP BY or ORDER BY columns), which we don't want to
-	 * keep in the whole-row result.  We can get rid of such columns by
-	 * passing the tuple through a JunkFilter --- but to make one, we have to
-	 * lay our hands on the subquery's targetlist.  Fortunately, there are not
-	 * very many cases where this can happen, and we can identify all of them
-	 * by examining our parent PlanState.  We assume this is not an issue in
-	 * standalone expressions that don't have parent plans.  (Whole-row Vars
-	 * can occur in such expressions, but they will always be referencing
-	 * table rows.)
+	 * 如果输入元组来自子查询，它可能包含 "resjunk" 列（例如 GROUP BY 或
+	 * ORDER BY 列），我们不希望在整行结果中保留这些列。我们可以通过让元组
+	 * 经过一个 JunkFilter 来去除这些列——但要创建一个 JunkFilter，我们必须
+	 * 获取该子查询的目标列表。幸运的是，可能出现这种情况的场景不多，且我们
+	 * 可以通过检查父 PlanState 来识别所有这些场景。我们假设在没有父计划的
+	 * 独立表达式中不会存在此问题。（整行 Var 可能出现在此类表达式中，但它们
+	 * 将始终引用表行。）
 	 */
 	if (parent)
 	{
@@ -3207,7 +3082,7 @@ ExecInitWholeRowVar(ExprEvalStep *scratch, Var *variable, ExprState *state)
 			bool		junk_filter_needed = false;
 			ListCell   *tlist;
 
-			/* Detect whether subplan tlist actually has any junk columns */
+			/* 检测子查询 tlist 是否确实包含任何 junk 列 */
 			foreach(tlist, subplan->plan->targetlist)
 			{
 				TargetEntry *tle = (TargetEntry *) lfirst(tlist);
@@ -3219,7 +3094,7 @@ ExecInitWholeRowVar(ExprEvalStep *scratch, Var *variable, ExprState *state)
 				}
 			}
 
-			/* If so, build the junkfilter now */
+			/* 如果包含，现在构建 JunkFilter */
 			if (junk_filter_needed)
 			{
 				scratch->d.wholerow.junkFilter =
@@ -3232,7 +3107,7 @@ ExecInitWholeRowVar(ExprEvalStep *scratch, Var *variable, ExprState *state)
 }
 
 /*
- * Prepare evaluation of a SubscriptingRef expression.
+ * 准备 SubscriptingRef 表达式的求值。
  */
 static void
 ExecInitSubscriptingRef(ExprEvalStep *scratch, SubscriptingRef *sbsref,
@@ -3249,7 +3124,7 @@ ExecInitSubscriptingRef(ExprEvalStep *scratch, SubscriptingRef *sbsref,
 	ListCell   *lc;
 	int			i;
 
-	/* Look up the subscripting support methods */
+	/* 查找下标支持方法 */
 	sbsroutines = getSubscriptingRoutines(sbsref->refcontainertype, NULL);
 	if (!sbsroutines)
 		ereport(ERROR,
@@ -3260,16 +3135,16 @@ ExecInitSubscriptingRef(ExprEvalStep *scratch, SubscriptingRef *sbsref,
 				 executor_errposition(state->parent->state,
 									  exprLocation((Node *) sbsref)) : 0));
 
-	/* Allocate sbsrefstate, with enough space for per-subscript arrays too */
+	/* 分配 sbsrefstate，并预留足够空间以容纳逐下标数组 */
 	sbsrefstate = palloc0(MAXALIGN(sizeof(SubscriptingRefState)) +
 						  (nupper + nlower) * (sizeof(Datum) +
 											   2 * sizeof(bool)));
 
-	/* Fill constant fields of SubscriptingRefState */
+	/* 填充 SubscriptingRefState 的常量字段 */
 	sbsrefstate->isassignment = isAssignment;
 	sbsrefstate->numupper = nupper;
 	sbsrefstate->numlower = nlower;
-	/* Set up per-subscript arrays */
+	/* 设置逐下标数组 */
 	ptr = ((char *) sbsrefstate) + MAXALIGN(sizeof(SubscriptingRefState));
 	sbsrefstate->upperindex = (Datum *) ptr;
 	ptr += nupper * sizeof(Datum);
@@ -3282,46 +3157,44 @@ ExecInitSubscriptingRef(ExprEvalStep *scratch, SubscriptingRef *sbsref,
 	sbsrefstate->upperindexnull = (bool *) ptr;
 	ptr += nupper * sizeof(bool);
 	sbsrefstate->lowerindexnull = (bool *) ptr;
-	/* ptr += nlower * sizeof(bool); */
+	/* 注释掉的代码：ptr += nlower * sizeof(bool); */
 
 	/*
-	 * Let the container-type-specific code have a chance.  It must fill the
-	 * "methods" struct with function pointers for us to possibly use in
-	 * execution steps below; and it can optionally set up some data pointed
-	 * to by the workspace field.
+	 * 给容器类型专用代码一次机会。它必须用函数指针填充 "methods" 结构体，
+	 * 供我们在下面的执行步骤中可能使用；它还可以选择性地设置由 workspace
+	 * 字段指向的一些数据。
 	 */
 	memset(&methods, 0, sizeof(methods));
 	sbsroutines->exec_setup(sbsref, sbsrefstate, &methods);
 
 	/*
-	 * Evaluate array input.  It's safe to do so into resv/resnull, because we
-	 * won't use that as target for any of the other subexpressions, and it'll
-	 * be overwritten by the final EEOP_SBSREF_FETCH/ASSIGN step, which is
-	 * pushed last.
+	 * 对数组输入求值。将其求值到 resv/resnull 中是安全的，因为我们不会将其
+	 * 用作任何其他子表达式的目标，而且它会被最后压入的最终
+	 * EEOP_SBSREF_FETCH/ASSIGN 步骤覆盖。
 	 */
 	ExecInitExprRec(sbsref->refexpr, state, resv, resnull);
 
 	/*
-	 * If refexpr yields NULL, and the operation should be strict, then result
-	 * is NULL.  We can implement this with just JUMP_IF_NULL, since we
-	 * evaluated the array into the desired target location.
+	 * 如果 refexpr 产生 NULL 且操作应为严格（strict）的，则结果为 NULL。
+	 * 由于我们已将数组求值到了所需的目标位置，因此只需用 JUMP_IF_NULL 即可
+	 * 实现。
 	 */
 	if (!isAssignment && sbsroutines->fetch_strict)
 	{
 		scratch->opcode = EEOP_JUMP_IF_NULL;
-		scratch->d.jump.jumpdone = -1;	/* adjust later */
+		scratch->d.jump.jumpdone = -1;	/* 稍后调整 */
 		ExprEvalPushStep(state, scratch);
 		adjust_jumps = lappend_int(adjust_jumps,
 								   state->steps_len - 1);
 	}
 
-	/* Evaluate upper subscripts */
+	/* 对上界下标求值 */
 	i = 0;
 	foreach(lc, sbsref->refupperindexpr)
 	{
 		Expr	   *e = (Expr *) lfirst(lc);
 
-		/* When slicing, individual subscript bounds can be omitted */
+		/* 切片时可以省略单个下标边界 */
 		if (!e)
 		{
 			sbsrefstate->upperprovided[i] = false;
@@ -3330,7 +3203,7 @@ ExecInitSubscriptingRef(ExprEvalStep *scratch, SubscriptingRef *sbsref,
 		else
 		{
 			sbsrefstate->upperprovided[i] = true;
-			/* Each subscript is evaluated into appropriate array entry */
+			/* 每个下标都被求值到相应的数组条目中 */
 			ExecInitExprRec(e, state,
 							&sbsrefstate->upperindex[i],
 							&sbsrefstate->upperindexnull[i]);
@@ -3338,13 +3211,13 @@ ExecInitSubscriptingRef(ExprEvalStep *scratch, SubscriptingRef *sbsref,
 		i++;
 	}
 
-	/* Evaluate lower subscripts similarly */
+	/* 类似地对下界下标求值 */
 	i = 0;
 	foreach(lc, sbsref->reflowerindexpr)
 	{
 		Expr	   *e = (Expr *) lfirst(lc);
 
-		/* When slicing, individual subscript bounds can be omitted */
+		/* 切片时可以省略单个下标边界 */
 		if (!e)
 		{
 			sbsrefstate->lowerprovided[i] = false;
@@ -3353,7 +3226,7 @@ ExecInitSubscriptingRef(ExprEvalStep *scratch, SubscriptingRef *sbsref,
 		else
 		{
 			sbsrefstate->lowerprovided[i] = true;
-			/* Each subscript is evaluated into appropriate array entry */
+			/* 每个下标都被求值到相应的数组条目中 */
 			ExecInitExprRec(e, state,
 							&sbsrefstate->lowerindex[i],
 							&sbsrefstate->lowerindexnull[i]);
@@ -3361,13 +3234,13 @@ ExecInitSubscriptingRef(ExprEvalStep *scratch, SubscriptingRef *sbsref,
 		i++;
 	}
 
-	/* SBSREF_SUBSCRIPTS checks and converts all the subscripts at once */
+	/* SBSREF_SUBSCRIPTS 一次性检查并转换所有下标 */
 	if (methods.sbs_check_subscripts)
 	{
 		scratch->opcode = EEOP_SBSREF_SUBSCRIPTS;
 		scratch->d.sbsref_subscript.subscriptfunc = methods.sbs_check_subscripts;
 		scratch->d.sbsref_subscript.state = sbsrefstate;
-		scratch->d.sbsref_subscript.jumpdone = -1;	/* adjust later */
+		scratch->d.sbsref_subscript.jumpdone = -1;	/* 稍后调整 */
 		ExprEvalPushStep(state, scratch);
 		adjust_jumps = lappend_int(adjust_jumps,
 								   state->steps_len - 1);
@@ -3378,7 +3251,7 @@ ExecInitSubscriptingRef(ExprEvalStep *scratch, SubscriptingRef *sbsref,
 		Datum	   *save_innermost_caseval;
 		bool	   *save_innermost_casenull;
 
-		/* Check for unimplemented methods */
+		/* 检查未实现的方法 */
 		if (!methods.sbs_assign)
 			ereport(ERROR,
 					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
@@ -3386,18 +3259,14 @@ ExecInitSubscriptingRef(ExprEvalStep *scratch, SubscriptingRef *sbsref,
 							format_type_be(sbsref->refcontainertype))));
 
 		/*
-		 * We might have a nested-assignment situation, in which the
-		 * refassgnexpr is itself a FieldStore or SubscriptingRef that needs
-		 * to obtain and modify the previous value of the array element or
-		 * slice being replaced.  If so, we have to extract that value from
-		 * the array and pass it down via the CaseTestExpr mechanism.  It's
-		 * safe to reuse the CASE mechanism because there cannot be a CASE
-		 * between here and where the value would be needed, and an array
-		 * assignment can't be within a CASE either.  (So saving and restoring
-		 * innermost_caseval is just paranoia, but let's do it anyway.)
+		 * 我们可能遇到嵌套赋值情况，其中 refassgnexpr 本身就是 FieldStore 或
+		 * SubscriptingRef，需要获取并修改被替换的数组元素或切片的旧值。若如此，
+		 * 我们必须提取该值并通过 CaseTestExpr 机制向下传递。复用 CASE 机制是
+		 * 安全的，因为此处与需要该值的位置之间不可能存在 CASE，数组赋值也不可能
+		 * 位于 CASE 内部。（因此保存和恢复 innermost_caseval 只是出于谨慎，但我
+		 * 们还是这样做。）
 		 *
-		 * Since fetching the old element might be a nontrivial expense, do it
-		 * only if the argument actually needs it.
+		 * 由于获取旧元素可能开销不小，因此仅在参数确实需要时才执行。
 		 */
 		if (isAssignmentIndirectionExpr(sbsref->refassgnexpr))
 		{
@@ -3412,20 +3281,20 @@ ExecInitSubscriptingRef(ExprEvalStep *scratch, SubscriptingRef *sbsref,
 			ExprEvalPushStep(state, scratch);
 		}
 
-		/* SBSREF_OLD puts extracted value into prevvalue/prevnull */
+		/* SBSREF_OLD 将提取出的值放入 prevvalue/prevnull */
 		save_innermost_caseval = state->innermost_caseval;
 		save_innermost_casenull = state->innermost_casenull;
 		state->innermost_caseval = &sbsrefstate->prevvalue;
 		state->innermost_casenull = &sbsrefstate->prevnull;
 
-		/* evaluate replacement value into replacevalue/replacenull */
+		/* 将替换值求值到 replacevalue/replacenull */
 		ExecInitExprRec(sbsref->refassgnexpr, state,
 						&sbsrefstate->replacevalue, &sbsrefstate->replacenull);
 
 		state->innermost_caseval = save_innermost_caseval;
 		state->innermost_casenull = save_innermost_casenull;
 
-		/* and perform the assignment */
+		/* 并执行赋值 */
 		scratch->opcode = EEOP_SBSREF_ASSIGN;
 		scratch->d.sbsref.subscriptfunc = methods.sbs_assign;
 		scratch->d.sbsref.state = sbsrefstate;
@@ -3433,14 +3302,14 @@ ExecInitSubscriptingRef(ExprEvalStep *scratch, SubscriptingRef *sbsref,
 	}
 	else
 	{
-		/* array fetch is much simpler */
+		/* 数组获取要简单得多 */
 		scratch->opcode = EEOP_SBSREF_FETCH;
 		scratch->d.sbsref.subscriptfunc = methods.sbs_fetch;
 		scratch->d.sbsref.state = sbsrefstate;
 		ExprEvalPushStep(state, scratch);
 	}
 
-	/* adjust jump targets */
+	/* 调整跳转目标 */
 	foreach(lc, adjust_jumps)
 	{
 		ExprEvalStep *as = &state->steps[lfirst_int(lc)];
@@ -3460,27 +3329,23 @@ ExecInitSubscriptingRef(ExprEvalStep *scratch, SubscriptingRef *sbsref,
 }
 
 /*
- * Helper for preparing SubscriptingRef expressions for evaluation: is expr
- * a nested FieldStore or SubscriptingRef that needs the old element value
- * passed down?
+ * 准备 SubscriptingRef 表达式求值的辅助函数：判断 expr 是否是需要传入
+ * 旧元素值的嵌套 FieldStore 或 SubscriptingRef。
  *
- * (We could use this in FieldStore too, but in that case passing the old
- * value is so cheap there's no need.)
+ * （我们也可以在 FieldStore 中使用此函数，但在那种情况下传递旧值开销很低，
+ * 没有必要。）
  *
- * Note: it might seem that this needs to recurse, but in most cases it does
- * not; the CaseTestExpr, if any, will be directly the arg or refexpr of the
- * top-level node.  Nested-assignment situations give rise to expression
- * trees in which each level of assignment has its own CaseTestExpr, and the
- * recursive structure appears within the newvals or refassgnexpr field.
- * There is an exception, though: if the array is an array-of-domain, we will
- * have a CoerceToDomain or RelabelType as the refassgnexpr, and we need to
- * be able to look through that.
+ * 注意：看起来这似乎需要递归，但在大多数情况下并不需要；CaseTestExpr
+ * （如有）将直接是顶层节点的 arg 或 refexpr。嵌套赋值场景会产生这样的
+ * 表达式树：每一层赋值都有自己的 CaseTestExpr，而递归结构出现在 newvals
+ * 或 refassgnexpr 字段中。不过存在一个例外：如果数组是域数组（array-of-domain），
+ * refassgnexpr 将是一个 CoerceToDomain 或 RelabelType，我们需要能够穿透它。
  */
 static bool
 isAssignmentIndirectionExpr(Expr *expr)
 {
 	if (expr == NULL)
-		return false;			/* just paranoia */
+		return false;			/* 只是出于谨慎 */
 	if (IsA(expr, FieldStore))
 	{
 		FieldStore *fstore = (FieldStore *) expr;
@@ -3511,7 +3376,7 @@ isAssignmentIndirectionExpr(Expr *expr)
 }
 
 /*
- * Prepare evaluation of a CoerceToDomain expression.
+ * 准备 CoerceToDomain 表达式的求值。
  */
 static void
 ExecInitCoerceToDomain(ExprEvalStep *scratch, CoerceToDomain *ctest,
@@ -3523,34 +3388,30 @@ ExecInitCoerceToDomain(ExprEvalStep *scratch, CoerceToDomain *ctest,
 	ListCell   *l;
 
 	scratch->d.domaincheck.resulttype = ctest->resulttype;
-	/* we'll allocate workspace only if needed */
+	/* 仅在需要时分配工作区 */
 	scratch->d.domaincheck.checkvalue = NULL;
 	scratch->d.domaincheck.checknull = NULL;
 	scratch->d.domaincheck.escontext = state->escontext;
 
 	/*
-	 * Evaluate argument - it's fine to directly store it into resv/resnull,
-	 * if there's constraint failures there'll be errors, otherwise it's what
-	 * needs to be returned.
+	 * 对参数求值——可以直接将其存入 resv/resnull，如果约束失败就会报错，
+	 * 否则它就是需要返回的值。
 	 */
 	ExecInitExprRec(ctest->arg, state, resv, resnull);
 
 	/*
-	 * Note: if the argument is of varlena type, it could be a R/W expanded
-	 * object.  We want to return the R/W pointer as the final result, but we
-	 * have to pass a R/O pointer as the value to be tested by any functions
-	 * in check expressions.  We don't bother to emit a MAKE_READONLY step
-	 * unless there's actually at least one check expression, though.  Until
-	 * we've tested that, domainval/domainnull are NULL.
+	 * 注意：如果参数是 varlena 类型，它可能是一个可读写（R/W）的扩展对象。
+	 * 我们希望返回 R/W 指针作为最终结果，但必须向检查表达式中的任何函数传递
+	 * R/O 指针作为待测试值。不过，除非确实至少存在一个检查表达式，否则我们
+	 * 不费事生成 MAKE_READONLY 步骤。在测试之前，domainval/domainnull 为 NULL。
 	 */
 
 	/*
-	 * Collect the constraints associated with the domain.
+	 * 收集与该域关联的约束。
 	 *
-	 * Note: before PG v10 we'd recheck the set of constraints during each
-	 * evaluation of the expression.  Now we bake them into the ExprState
-	 * during executor initialization.  That means we don't need typcache.c to
-	 * provide compiled exprs.
+	 * 注意：在 PG v10 之前，我们在表达式每次求值期间都会重新检查约束集合。
+	 * 现在我们在执行器初始化期间将它们固化到 ExprState 中。这意味着我们不再
+	 * 需要 typcache.c 提供已编译的表达式。
 	 */
 	constraint_ref = palloc_object(DomainConstraintRef);
 	InitDomainConstraintRef(ctest->resulttype,
@@ -3559,9 +3420,8 @@ ExecInitCoerceToDomain(ExprEvalStep *scratch, CoerceToDomain *ctest,
 							false);
 
 	/*
-	 * Compile code to check each domain constraint.  NOTNULL constraints can
-	 * just be applied on the resv/resnull value, but for CHECK constraints we
-	 * need more pushups.
+	 * 编译检查每条域约束的代码。NOTNULL 约束可直接应用于 resv/resnull 值，
+	 * 但对于 CHECK 约束则需要做更多工作。
 	 */
 	foreach(l, constraint_ref->constraints)
 	{
@@ -3578,7 +3438,7 @@ ExecInitCoerceToDomain(ExprEvalStep *scratch, CoerceToDomain *ctest,
 				ExprEvalPushStep(state, scratch);
 				break;
 			case DOM_CONSTRAINT_CHECK:
-				/* Allocate workspace for CHECK output if we didn't yet */
+				/* 如果尚未分配，则为 CHECK 输出分配工作区 */
 				if (scratch->d.domaincheck.checkvalue == NULL)
 				{
 					scratch->d.domaincheck.checkvalue =
@@ -3588,24 +3448,23 @@ ExecInitCoerceToDomain(ExprEvalStep *scratch, CoerceToDomain *ctest,
 				}
 
 				/*
-				 * If first time through, determine where CoerceToDomainValue
-				 * nodes should read from.
+				 * 如果是第一次经过，确定 CoerceToDomainValue 节点应从何处读取。
 				 */
 				if (domainval == NULL)
 				{
 					/*
-					 * Since value might be read multiple times, force to R/O
-					 * - but only if it could be an expanded datum.
+					 * 由于该值可能被多次读取，强制设为只读（R/O）——但仅在它可能是扩展
+					 * Datum 时才这样做。
 					 */
 					if (get_typlen(ctest->resulttype) == -1)
 					{
 						ExprEvalStep scratch2 = {0};
 
-						/* Yes, so make output workspace for MAKE_READONLY */
+						/* 是的，因此为 MAKE_READONLY 创建输出工作区 */
 						domainval = palloc_object(Datum);
 						domainnull = palloc_object(bool);
 
-						/* Emit MAKE_READONLY */
+						/* 生成 MAKE_READONLY */
 						scratch2.opcode = EEOP_MAKE_READONLY;
 						scratch2.resvalue = domainval;
 						scratch2.resnull = domainnull;
@@ -3615,24 +3474,22 @@ ExecInitCoerceToDomain(ExprEvalStep *scratch, CoerceToDomain *ctest,
 					}
 					else
 					{
-						/* No, so it's fine to read from resv/resnull */
+						/* 不是，因此从 resv/resnull 读取即可 */
 						domainval = resv;
 						domainnull = resnull;
 					}
 				}
 
 				/*
-				 * Set up value to be returned by CoerceToDomainValue nodes.
-				 * We must save and restore innermost_domainval/null fields,
-				 * in case this node is itself within a check expression for
-				 * another domain.
+				 * 设置由 CoerceToDomainValue 节点返回的值。我们必须保存并恢复
+				 * innermost_domainval/null 字段，以防此节点本身位于另一个域的检查表达式内。
 				 */
 				save_innermost_domainval = state->innermost_domainval;
 				save_innermost_domainnull = state->innermost_domainnull;
 				state->innermost_domainval = domainval;
 				state->innermost_domainnull = domainnull;
 
-				/* evaluate check expression value */
+				/* 对检查表达式的值求值 */
 				ExecInitExprRec(con->check_expr, state,
 								scratch->d.domaincheck.checkvalue,
 								scratch->d.domaincheck.checknull);
@@ -3640,7 +3497,7 @@ ExecInitCoerceToDomain(ExprEvalStep *scratch, CoerceToDomain *ctest,
 				state->innermost_domainval = save_innermost_domainval;
 				state->innermost_domainnull = save_innermost_domainnull;
 
-				/* now test result */
+				/* 现在测试结果 */
 				scratch->opcode = EEOP_DOMAIN_CHECK;
 				ExprEvalPushStep(state, scratch);
 
@@ -3654,18 +3511,16 @@ ExecInitCoerceToDomain(ExprEvalStep *scratch, CoerceToDomain *ctest,
 }
 
 /*
- * Build transition/combine function invocations for all aggregate transition
- * / combination function invocations in a grouping sets phase. This has to
- * invoke all sort based transitions in a phase (if doSort is true), all hash
- * based transitions (if doHash is true), or both (both true).
+ * 为一个分组集（grouping sets）阶段中的所有聚合状态转移/合并函数调用构建
+ * 代码。它必须调用该阶段中所有基于排序的转移（若 doSort 为 true）、所有
+ * 基于哈希的转移（若 doHash 为 true），或两者都调用（两者均为 true）。
  *
- * The resulting expression will, for each set of transition values, first
- * check for filters, evaluate aggregate input, check that that input is not
- * NULL for a strict transition function, and then finally invoke the
- * transition for each of the concurrently computed grouping sets.
+ * 生成的表达式将针对每组转移值先检查过滤器，然后计算聚合输入，对于严格
+ * （strict）状态转移函数检查输入不为 NULL，最后为每个并发计算的分组集
+ * 调用状态转移。
  *
- * If nullcheck is true, the generated code will check for a NULL pointer to
- * the array of AggStatePerGroup, and skip evaluation if so.
+ * 如果 nullcheck 为 true，生成的代码将检查指向 AggStatePerGroup 数组的
+ * 指针是否为 NULL，如果是则跳过求值。
  */
 ExprState *
 ExecBuildAggTrans(AggState *aggstate, AggStatePerPhase phase,
@@ -3684,8 +3539,7 @@ ExecBuildAggTrans(AggState *aggstate, AggStatePerPhase phase,
 	scratch.resnull = &state->resnull;
 
 	/*
-	 * First figure out which slots, and how many columns from each, we're
-	 * going to need.
+	 * 首先弄清楚我们需要哪些槽，以及每个槽需要多少列。
 	 */
 	for (int transno = 0; transno < aggstate->numtrans; transno++)
 	{
@@ -3705,7 +3559,7 @@ ExecBuildAggTrans(AggState *aggstate, AggStatePerPhase phase,
 	ExecPushExprSetupSteps(state, &deform);
 
 	/*
-	 * Emit instructions for each transition value / grouping set combination.
+	 * 为每个转移值/分组集组合生成指令。
 	 */
 	for (int transno = 0; transno < aggstate->numtrans; transno++)
 	{
@@ -3718,34 +3572,32 @@ ExecBuildAggTrans(AggState *aggstate, AggStatePerPhase phase,
 		ListCell   *bail;
 
 		/*
-		 * If filter present, emit. Do so before evaluating the input, to
-		 * avoid potentially unneeded computations, or even worse, unintended
-		 * side-effects.  When combining, all the necessary filtering has
-		 * already been done.
+		 * 如果存在过滤器，先生成过滤器代码。在计算输入之前这样做，以避免可能
+		 * 不必要的计算，或者更糟的是产生意外的副作用。执行合并时，所有必要的
+		 * 过滤都已完成。
 		 */
 		if (pertrans->aggref->aggfilter && !isCombine)
 		{
-			/* evaluate filter expression */
+			/* 对过滤表达式求值 */
 			ExecInitExprRec(pertrans->aggref->aggfilter, state,
 							&state->resvalue, &state->resnull);
-			/* and jump out if false */
+			/* 若为 false 则跳出 */
 			scratch.opcode = EEOP_JUMP_IF_NOT_TRUE;
-			scratch.d.jump.jumpdone = -1;	/* adjust later */
+			scratch.d.jump.jumpdone = -1;	/* 稍后调整 */
 			ExprEvalPushStep(state, &scratch);
 			adjust_bailout = lappend_int(adjust_bailout,
 										 state->steps_len - 1);
 		}
 
 		/*
-		 * Evaluate arguments to aggregate/combine function.
+		 * 对聚合/合并函数的参数求值。
 		 */
 		argno = 0;
 		if (isCombine)
 		{
 			/*
-			 * Combining two aggregate transition values. Instead of directly
-			 * coming from a tuple the input is a, potentially deserialized,
-			 * transition value.
+			 * 合并两个聚合转移值。输入不再直接来自元组，而是（可能已反序列化的）
+			 * 转移值。
 			 */
 			TargetEntry *source_tle;
 
@@ -3756,14 +3608,13 @@ ExecBuildAggTrans(AggState *aggstate, AggStatePerPhase phase,
 			source_tle = (TargetEntry *) linitial(pertrans->aggref->args);
 
 			/*
-			 * deserialfn_oid will be set if we must deserialize the input
-			 * state before calling the combine function.
+			 * 如果我们在调用合并函数之前必须反序列化输入状态，则会设置
+			 * deserialfn_oid。
 			 */
 			if (!OidIsValid(pertrans->deserialfn_oid))
 			{
 				/*
-				 * Start from 1, since the 0th arg will be the transition
-				 * value
+				 * 从 1 开始，因为第 0 个参数将是转移值
 				 */
 				ExecInitExprRec(source_tle->expr, state,
 								&trans_fcinfo->args[argno + 1].value,
@@ -3773,18 +3624,17 @@ ExecBuildAggTrans(AggState *aggstate, AggStatePerPhase phase,
 			{
 				FunctionCallInfo ds_fcinfo = pertrans->deserialfn_fcinfo;
 
-				/* evaluate argument */
+				/* 对参数求值 */
 				ExecInitExprRec(source_tle->expr, state,
 								&ds_fcinfo->args[0].value,
 								&ds_fcinfo->args[0].isnull);
 
-				/* Dummy second argument for type-safety reasons */
+				/* 出于类型安全原因提供的虚拟第二个参数 */
 				ds_fcinfo->args[1].value = PointerGetDatum(NULL);
 				ds_fcinfo->args[1].isnull = false;
 
 				/*
-				 * Don't call a strict deserialization function with NULL
-				 * input
+				 * 不要用 NULL 输入调用严格的（strict）反序列化函数
 				 */
 				if (pertrans->deserialfn.fn_strict)
 					scratch.opcode = EEOP_AGG_STRICT_DESERIALIZE;
@@ -3792,17 +3642,17 @@ ExecBuildAggTrans(AggState *aggstate, AggStatePerPhase phase,
 					scratch.opcode = EEOP_AGG_DESERIALIZE;
 
 				scratch.d.agg_deserialize.fcinfo_data = ds_fcinfo;
-				scratch.d.agg_deserialize.jumpnull = -1;	/* adjust later */
+				scratch.d.agg_deserialize.jumpnull = -1;	/* 稍后调整 */
 				scratch.resvalue = &trans_fcinfo->args[argno + 1].value;
 				scratch.resnull = &trans_fcinfo->args[argno + 1].isnull;
 
 				ExprEvalPushStep(state, &scratch);
-				/* don't add an adjustment unless the function is strict */
+				/* 除非函数是严格的，否则不要添加调整项 */
 				if (pertrans->deserialfn.fn_strict)
 					adjust_bailout = lappend_int(adjust_bailout,
 												 state->steps_len - 1);
 
-				/* restore normal settings of scratch fields */
+				/* 恢复 scratch 字段的常规设置 */
 				scratch.resvalue = &state->resvalue;
 				scratch.resnull = &state->resnull;
 			}
@@ -3815,9 +3665,8 @@ ExecBuildAggTrans(AggState *aggstate, AggStatePerPhase phase,
 			ListCell   *arg;
 
 			/*
-			 * Normal transition function without ORDER BY / DISTINCT or with
-			 * ORDER BY / DISTINCT but the planner has given us pre-sorted
-			 * input.
+			 * 不带 ORDER BY / DISTINCT 的普通状态转移函数，或者带有 ORDER BY /
+			 * DISTINCT 但规划器已提供了预排序输入。
 			 */
 			strictargs = trans_fcinfo->args + 1;
 
@@ -3826,15 +3675,13 @@ ExecBuildAggTrans(AggState *aggstate, AggStatePerPhase phase,
 				TargetEntry *source_tle = (TargetEntry *) lfirst(arg);
 
 				/*
-				 * Don't initialize args for any ORDER BY clause that might
-				 * exist in a presorted aggregate.
+				 * 不要为预排序聚合中可能存在的任何 ORDER BY 子句初始化参数。
 				 */
 				if (argno == pertrans->numTransInputs)
 					break;
 
 				/*
-				 * Start from 1, since the 0th arg will be the transition
-				 * value
+				 * 从 1 开始，因为第 0 个参数将是转移值
 				 */
 				ExecInitExprRec(source_tle->expr, state,
 								&trans_fcinfo->args[argno + 1].value,
@@ -3846,8 +3693,7 @@ ExecBuildAggTrans(AggState *aggstate, AggStatePerPhase phase,
 		else if (pertrans->numInputs == 1)
 		{
 			/*
-			 * Non-presorted DISTINCT and/or ORDER BY case, with a single
-			 * column sorted on.
+			 * 非预排序的 DISTINCT 和/或 ORDER BY 情况，仅按单列排序。
 			 */
 			TargetEntry *source_tle =
 				(TargetEntry *) linitial(pertrans->aggref->args);
@@ -3865,8 +3711,7 @@ ExecBuildAggTrans(AggState *aggstate, AggStatePerPhase phase,
 		else
 		{
 			/*
-			 * Non-presorted DISTINCT and/or ORDER BY case, with multiple
-			 * columns sorted on.
+			 * 非预排序的 DISTINCT 和/或 ORDER BY 情况，按多列排序。
 			 */
 			Datum	   *values = pertrans->sortslot->tts_values;
 			bool	   *nulls = pertrans->sortslot->tts_isnull;
@@ -3886,9 +3731,8 @@ ExecBuildAggTrans(AggState *aggstate, AggStatePerPhase phase,
 		}
 
 		/*
-		 * For a strict transfn, nothing happens when there's a NULL input; we
-		 * just keep the prior transValue. This is true for both plain and
-		 * sorted/distinct aggregates.
+		 * 对于严格的 transfn，遇到 NULL 输入时什么也不做，只是保留先前的
+		 * transValue。这对普通聚合以及排序/去重聚合都适用。
 		 */
 		if (trans_fcinfo->flinfo->fn_strict && pertrans->numTransInputs > 0)
 		{
@@ -3900,14 +3744,14 @@ ExecBuildAggTrans(AggState *aggstate, AggStatePerPhase phase,
 				scratch.opcode = EEOP_AGG_STRICT_INPUT_CHECK_ARGS;
 			scratch.d.agg_strict_input_check.nulls = strictnulls;
 			scratch.d.agg_strict_input_check.args = strictargs;
-			scratch.d.agg_strict_input_check.jumpnull = -1; /* adjust later */
+			scratch.d.agg_strict_input_check.jumpnull = -1; /* 稍后调整 */
 			scratch.d.agg_strict_input_check.nargs = pertrans->numTransInputs;
 			ExprEvalPushStep(state, &scratch);
 			adjust_bailout = lappend_int(adjust_bailout,
 										 state->steps_len - 1);
 		}
 
-		/* Handle DISTINCT aggregates which have pre-sorted input */
+		/* 处理具有预排序输入的 DISTINCT 聚合 */
 		if (pertrans->numDistinctCols > 0 && !pertrans->aggsortrequired)
 		{
 			if (pertrans->numDistinctCols > 1)
@@ -3916,16 +3760,15 @@ ExecBuildAggTrans(AggState *aggstate, AggStatePerPhase phase,
 				scratch.opcode = EEOP_AGG_PRESORTED_DISTINCT_SINGLE;
 
 			scratch.d.agg_presorted_distinctcheck.pertrans = pertrans;
-			scratch.d.agg_presorted_distinctcheck.jumpdistinct = -1;	/* adjust later */
+			scratch.d.agg_presorted_distinctcheck.jumpdistinct = -1;	/* 稍后调整 */
 			ExprEvalPushStep(state, &scratch);
 			adjust_bailout = lappend_int(adjust_bailout,
 										 state->steps_len - 1);
 		}
 
 		/*
-		 * Call transition function (once for each concurrently evaluated
-		 * grouping set). Do so for both sort and hash based computations, as
-		 * applicable.
+		 * 调用状态转移函数（针对每个并发求值的分组集调用一次）。按适用情况对基于
+		 * 排序和基于哈希的计算都这样做。
 		 */
 		if (doSort)
 		{
@@ -3946,7 +3789,7 @@ ExecBuildAggTrans(AggState *aggstate, AggStatePerPhase phase,
 			int			numHashes = aggstate->num_hashes;
 			int			setoff;
 
-			/* in MIXED mode, there'll be preceding transition values */
+			/* 在 MIXED 模式下，前面还会有转移值 */
 			if (aggstate->aggstrategy != AGG_HASHED)
 				setoff = aggstate->maxsets;
 			else
@@ -3961,7 +3804,7 @@ ExecBuildAggTrans(AggState *aggstate, AggStatePerPhase phase,
 			}
 		}
 
-		/* adjust early bail out jump target(s) */
+		/* 调整提前退出的跳转目标 */
 		foreach(bail, adjust_bailout)
 		{
 			ExprEvalStep *as = &state->steps[lfirst_int(bail)];
@@ -4005,9 +3848,8 @@ ExecBuildAggTrans(AggState *aggstate, AggStatePerPhase phase,
 }
 
 /*
- * Build transition/combine function invocation for a single transition
- * value. This is separated from ExecBuildAggTrans() because there are
- * multiple callsites (hash and sort in some grouping set cases).
+ * 为单个转移值构建状态转移/合并函数调用。由于存在多个调用点（某些分组集
+ * 情况下的哈希和排序），因此从 ExecBuildAggTrans() 中拆分出来。
  */
 static void
 ExecBuildAggTransCall(ExprState *state, AggState *aggstate,
@@ -4024,50 +3866,41 @@ ExecBuildAggTransCall(ExprState *state, AggState *aggstate,
 	else
 		aggcontext = aggstate->aggcontexts[setno];
 
-	/* add check for NULL pointer? */
+	/* 添加 NULL 指针检查？ */
 	if (nullcheck)
 	{
 		scratch->opcode = EEOP_AGG_PLAIN_PERGROUP_NULLCHECK;
 		scratch->d.agg_plain_pergroup_nullcheck.setoff = setoff;
-		/* adjust later */
+		/* 稍后调整 */
 		scratch->d.agg_plain_pergroup_nullcheck.jumpnull = -1;
 		ExprEvalPushStep(state, scratch);
 		adjust_jumpnull = state->steps_len - 1;
 	}
 
 	/*
-	 * Determine appropriate transition implementation.
+	 * 确定适当的转移实现。
 	 *
-	 * For non-ordered aggregates and ORDER BY / DISTINCT aggregates with
-	 * presorted input:
+	 * 对于无序聚合以及具有预排序输入的 ORDER BY / DISTINCT 聚合：
 	 *
-	 * If the initial value for the transition state doesn't exist in the
-	 * pg_aggregate table then we will let the first non-NULL value returned
-	 * from the outer procNode become the initial value. (This is useful for
-	 * aggregates like max() and min().) The noTransValue flag signals that we
-	 * need to do so. If true, generate a
-	 * EEOP_AGG_INIT_STRICT_PLAIN_TRANS{,_BYVAL} step. This step also needs to
-	 * do the work described next:
+	 * 如果 pg_aggregate 表中不存在转移状态的初始值，我们将让外层 procNode
+	 * 返回的第一个非 NULL 值成为初始值。（这对 max() 和 min() 等聚合很有用。）
+	 * noTransValue 标志表明我们需要这样做。如果为 true，则生成
+	 * EEOP_AGG_INIT_STRICT_PLAIN_TRANS{,_BYVAL} 步骤。此步骤还需要完成下面
+	 * 描述的工作：
 	 *
-	 * If the function is strict, but does have an initial value, choose
-	 * EEOP_AGG_STRICT_PLAIN_TRANS{,_BYVAL}, which skips the transition
-	 * function if the transition value has become NULL (because a previous
-	 * transition function returned NULL). This step also needs to do the work
-	 * described next:
+	 * 如果函数是严格的，但确实有初始值，则选择
+	 * EEOP_AGG_STRICT_PLAIN_TRANS{,_BYVAL}，它在转移值已变为 NULL（因为先前的
+	 * 转移函数返回了 NULL）时跳过转移函数。此步骤还需要完成下面描述的工作：
 	 *
-	 * Otherwise we call EEOP_AGG_PLAIN_TRANS{,_BYVAL}, which does not have to
-	 * perform either of the above checks.
+	 * 否则我们调用 EEOP_AGG_PLAIN_TRANS{,_BYVAL}，它不需要执行上述任何检查。
 	 *
-	 * Having steps with overlapping responsibilities is not nice, but
-	 * aggregations are very performance sensitive, making this worthwhile.
+	 * 让各步骤承担重叠的职责并不美观，但聚合对性能非常敏感，因此这样做是值得的。
 	 *
-	 * For ordered aggregates:
+	 * 对于有序聚合：
 	 *
-	 * Only need to choose between the faster path for a single ordered
-	 * column, and the one between multiple columns. Checking strictness etc
-	 * is done when finalizing the aggregate. See
-	 * process_ordered_aggregate_{single, multi} and
-	 * advance_transition_function.
+	 * 只需在用于单有序列的较快路径和用于多列的路径之间进行选择。严格性检查等
+	 * 工作在聚合最终化时完成。参见 process_ordered_aggregate_{single, multi}
+	 * 和 advance_transition_function。
 	 */
 	if (!pertrans->aggsortrequired)
 	{
@@ -4104,7 +3937,7 @@ ExecBuildAggTransCall(ExprState *state, AggState *aggstate,
 	scratch->d.agg_trans.aggcontext = aggcontext;
 	ExprEvalPushStep(state, scratch);
 
-	/* fix up jumpnull */
+	/* 修正 jumpnull */
 	if (adjust_jumpnull != -1)
 	{
 		ExprEvalStep *as = &state->steps[adjust_jumpnull];
@@ -4116,20 +3949,18 @@ ExecBuildAggTransCall(ExprState *state, AggState *aggstate,
 }
 
 /*
- * Build an ExprState that calls the given hash function(s) on the attnums
- * given by 'keyColIdx' .  When numCols > 1, the hash values returned by each
- * hash function are combined to produce a single hash value.
+ * 构建一个对 'keyColIdx' 给出的属性号调用指定哈希函数的 ExprState。
+ * 当 numCols > 1 时，各个哈希函数返回的哈希值会合并为单个哈希值。
  *
- * desc: tuple descriptor for the to-be-hashed columns
- * ops: TupleTableSlotOps to use for the give TupleDesc
- * hashfunctions: FmgrInfos for each hash function to call, one per numCols.
- * These are used directly in the returned ExprState so must remain allocated.
- * collations: collation to use when calling the hash function.
- * numCols: array length of hashfunctions, collations and keyColIdx.
- * parent: PlanState node that the resulting ExprState will be evaluated at
- * init_value: Normally 0, but can be set to other values to seed the hash
- * with.  Non-zero is marginally slower, so best to only use if it's provably
- * worthwhile.
+ * desc：待哈希列的元组描述符
+ * ops：用于给定 TupleDesc 的 TupleTableSlotOps
+ * hashfunctions：要调用的每个哈希函数的 FmgrInfo，numCols 个。
+ * 它们直接用于返回的 ExprState 中，因此必须保持已分配状态。
+ * collations：调用哈希函数时使用的排序规则。
+ * numCols：hashfunctions、collations 和 keyColIdx 的数组长度。
+ * parent：将对生成的 ExprState 进行求值的 PlanState 节点
+ * init_value：通常为 0，但可设为其他值作为哈希种子。非零值会略慢一些，
+ * 因此最好仅在经证实值得时使用。
  */
 ExprState *
 ExecBuildHash32FromAttrs(TupleDesc desc, const TupleTableSlotOps *ops,
@@ -4148,14 +3979,13 @@ ExecBuildHash32FromAttrs(TupleDesc desc, const TupleTableSlotOps *ops,
 	state->parent = parent;
 
 	/*
-	 * Make a place to store intermediate hash values between subsequent
-	 * hashing of individual columns.  We only need this if there is more than
-	 * one column to hash or an initial value plus one column.
+	 * 创建一个在依次对各个列进行哈希之间存储中间哈希值的位置。仅当需要哈希
+	 * 多于一列，或存在初始值加一列时才需要这样做。
 	 */
 	if ((int64) numCols + (init_value != 0) > 1)
 		iresult = palloc_object(NullableDatum);
 
-	/* find the highest attnum so we deform the tuple to that point */
+	/* 找出最大的 attnum，以便将元组拆解到该位置 */
 	for (int i = 0; i < numCols; i++)
 		last_attnum = Max(last_attnum, keyColIdx[i]);
 
@@ -4170,18 +4000,16 @@ ExecBuildHash32FromAttrs(TupleDesc desc, const TupleTableSlotOps *ops,
 	if (init_value == 0)
 	{
 		/*
-		 * No initial value, so we can assign the result of the hash function
-		 * for the first attribute without having to concern ourselves with
-		 * combining the result with any initial value.
+		 * 没有初始值，因此可以直接赋入第一个属性的哈希函数结果，无需考虑将该结果
+		 * 与任何初始值合并。
 		 */
 		opcode = EEOP_HASHDATUM_FIRST;
 	}
 	else
 	{
 		/*
-		 * Set up operation to set the initial value.  Normally we store this
-		 * in the intermediate hash value location, but if there are no
-		 * columns to hash, store it in the ExprState's result field.
+		 * 设置用于设定初始值的操作。通常我们将其存储在中间哈希值位置，但如果没有
+		 * 要哈希的列，则将其存储在 ExprState 的 result 字段中。
 		 */
 		scratch.opcode = EEOP_HASHDATUM_SET_INITVAL;
 		scratch.d.hashdatum_initvalue.init_value = UInt32GetDatum(init_value);
@@ -4191,8 +4019,7 @@ ExecBuildHash32FromAttrs(TupleDesc desc, const TupleTableSlotOps *ops,
 		ExprEvalPushStep(state, &scratch);
 
 		/*
-		 * When using an initial value use the NEXT32 ops as the FIRST ops
-		 * would overwrite the stored initial value.
+		 * 使用初始值时要使用 NEXT32 操作，因为 FIRST 操作会覆盖已存储的初始值。
 		 */
 		opcode = EEOP_HASHDATUM_NEXT32;
 	}
@@ -4207,12 +4034,11 @@ ExecBuildHash32FromAttrs(TupleDesc desc, const TupleTableSlotOps *ops,
 		finfo = &hashfunctions[i];
 		fcinfo = palloc0(SizeForFunctionCallInfo(1));
 
-		/* Initialize function call parameter structure too */
+		/* 同时初始化函数调用参数结构体 */
 		InitFunctionCallInfoData(*fcinfo, finfo, 1, inputcollid, NULL, NULL);
 
 		/*
-		 * Fetch inner Var for this attnum and store it in the 1st arg of the
-		 * hash func.
+		 * 获取该 attnum 的 inner Var，并将其存入哈希函数的第 1 个参数中。
 		 */
 		scratch.opcode = EEOP_INNER_VAR;
 		scratch.resvalue = &fcinfo->args[0].value;
@@ -4223,14 +4049,13 @@ ExecBuildHash32FromAttrs(TupleDesc desc, const TupleTableSlotOps *ops,
 
 		ExprEvalPushStep(state, &scratch);
 
-		/* Call the hash function */
+		/* 调用哈希函数 */
 		scratch.opcode = opcode;
 
 		if (i == numCols - 1)
 		{
 			/*
-			 * The result for hashing the final column is stored in the
-			 * ExprState.
+			 * 对最后一列进行哈希的结果存储在 ExprState 中。
 			 */
 			scratch.resvalue = &state->resvalue;
 			scratch.resnull = &state->resnull;
@@ -4239,14 +4064,14 @@ ExecBuildHash32FromAttrs(TupleDesc desc, const TupleTableSlotOps *ops,
 		{
 			Assert(iresult != NULL);
 
-			/* intermediate values are stored in an intermediate result */
+			/* 中间值存储在中间结果中 */
 			scratch.resvalue = &iresult->value;
 			scratch.resnull = &iresult->isnull;
 		}
 
 		/*
-		 * NEXT32 opcodes need to look at the intermediate result.  We might
-		 * as well just set this for all ops.  FIRSTs won't look at it.
+		 * NEXT32 操作码需要查看中间结果。我们不妨对所有操作都设置该字段。
+		 * FIRST 操作码不会查看它。
 		 */
 		scratch.d.hashdatum.iresult = iresult;
 
@@ -4257,7 +4082,7 @@ ExecBuildHash32FromAttrs(TupleDesc desc, const TupleTableSlotOps *ops,
 
 		ExprEvalPushStep(state, &scratch);
 
-		/* subsequent attnums must be combined with the previous */
+		/* 后续的 attnum 必须与前一个合并 */
 		opcode = EEOP_HASHDATUM_NEXT32;
 	}
 
@@ -4272,25 +4097,22 @@ ExecBuildHash32FromAttrs(TupleDesc desc, const TupleTableSlotOps *ops,
 }
 
 /*
- * Build an ExprState that calls the given hash function(s) on the given
- * 'hash_exprs'.  When multiple expressions are present, the hash values
- * returned by each hash function are combined to produce a single hash value.
+ * 构建一个对给定的 'hash_exprs' 调用指定哈希函数的 ExprState。当存在
+ * 多个表达式时，各个哈希函数返回的哈希值会合并为单个哈希值。
  *
- * If any hash_expr yields NULL and the corresponding hash operator is strict,
- * the created ExprState will return NULL.  (If the operator is not strict,
- * we treat NULL values as having a hash value of zero.  The hash functions
- * themselves are always treated as strict.)
+ * 如果任何 hash_expr 产生 NULL 且相应的哈希操作符是严格的，则创建的
+ * ExprState 将返回 NULL。（如果操作符不是严格的，我们将 NULL 值视为具有
+ * 哈希值 0。哈希函数本身始终被视为严格的。）
  *
- * desc: tuple descriptor for the to-be-hashed expressions
- * ops: TupleTableSlotOps for the TupleDesc
- * hashfunc_oids: Oid for each hash function to call, one for each 'hash_expr'
- * collations: collation to use when calling the hash function
- * hash_exprs: list of expressions to hash the value of
- * opstrict: strictness flag for each hash function's comparison operator
- * parent: PlanState node that the 'hash_exprs' will be evaluated at
- * init_value: Normally 0, but can be set to other values to seed the hash
- * with some other value.  Using non-zero is slightly less efficient but can
- * be useful.
+ * desc：待哈希表达式的元组描述符
+ * ops：用于 TupleDesc 的 TupleTableSlotOps
+ * hashfunc_oids：要调用的每个哈希函数的 Oid，每个 'hash_expr' 一个
+ * collations：调用哈希函数时使用的排序规则
+ * hash_exprs：要对其值进行哈希的表达式列表
+ * opstrict：每个哈希函数对应比较操作符的严格性标志
+ * parent：将对 'hash_exprs' 进行求值的 PlanState 节点
+ * init_value：通常为 0，但可设为其他值作为哈希种子。使用非零值效率略低，
+ * 但可能有用。
  */
 ExprState *
 ExecBuildHash32Expr(TupleDesc desc, const TupleTableSlotOps *ops,
@@ -4312,13 +4134,12 @@ ExecBuildHash32Expr(TupleDesc desc, const TupleTableSlotOps *ops,
 
 	state->parent = parent;
 
-	/* Insert setup steps as needed. */
+	/* 按需插入设置（setup）步骤。 */
 	ExecCreateExprSetupSteps(state, (Node *) hash_exprs);
 
 	/*
-	 * Make a place to store intermediate hash values between subsequent
-	 * hashing of individual expressions.  We only need this if there is more
-	 * than one expression to hash or an initial value plus one expression.
+	 * 创建一个在依次对各个表达式进行哈希之间存储中间哈希值的位置。仅当需要
+	 * 哈希多于一个表达式，或存在初始值加一个表达式时才需要这样做。
 	 */
 	if ((int64) num_exprs + (init_value != 0) > 1)
 		iresult = palloc_object(NullableDatum);
@@ -4326,9 +4147,8 @@ ExecBuildHash32Expr(TupleDesc desc, const TupleTableSlotOps *ops,
 	if (init_value == 0)
 	{
 		/*
-		 * No initial value, so we can assign the result of the hash function
-		 * for the first hash_expr without having to concern ourselves with
-		 * combining the result with any initial value.
+		 * 没有初始值，因此可以直接赋入第一个 hash_expr 的哈希函数结果，无需考虑
+		 * 将该结果与任何初始值合并。
 		 */
 		strict_opcode = EEOP_HASHDATUM_FIRST_STRICT;
 		opcode = EEOP_HASHDATUM_FIRST;
@@ -4336,9 +4156,8 @@ ExecBuildHash32Expr(TupleDesc desc, const TupleTableSlotOps *ops,
 	else
 	{
 		/*
-		 * Set up operation to set the initial value.  Normally we store this
-		 * in the intermediate hash value location, but if there are no exprs
-		 * to hash, store it in the ExprState's result field.
+		 * 设置用于设定初始值的操作。通常我们将其存储在中间哈希值位置，但如果没有
+		 * 要哈希的表达式，则将其存储在 ExprState 的 result 字段中。
 		 */
 		scratch.opcode = EEOP_HASHDATUM_SET_INITVAL;
 		scratch.d.hashdatum_initvalue.init_value = UInt32GetDatum(init_value);
@@ -4348,8 +4167,8 @@ ExecBuildHash32Expr(TupleDesc desc, const TupleTableSlotOps *ops,
 		ExprEvalPushStep(state, &scratch);
 
 		/*
-		 * When using an initial value use the NEXT32/NEXT32_STRICT ops as the
-		 * FIRST/FIRST_STRICT ops would overwrite the stored initial value.
+		 * 使用初始值时要使用 NEXT32/NEXT32_STRICT 操作，因为 FIRST/FIRST_STRICT
+		 * 操作会覆盖已存储的初始值。
 		 */
 		strict_opcode = EEOP_HASHDATUM_NEXT32_STRICT;
 		opcode = EEOP_HASHDATUM_NEXT32;
@@ -4366,15 +4185,14 @@ ExecBuildHash32Expr(TupleDesc desc, const TupleTableSlotOps *ops,
 
 		funcid = hashfunc_oids[i];
 
-		/* Allocate hash function lookup data. */
+		/* 分配哈希函数查找数据。 */
 		finfo = palloc0_object(FmgrInfo);
 		fcinfo = palloc0(SizeForFunctionCallInfo(1));
 
 		fmgr_info(funcid, finfo);
 
 		/*
-		 * Build the steps to evaluate the hash function's argument, placing
-		 * the value in the 0th argument of the hash func.
+		 * 构建用于对哈希函数参数求值的步骤，并将结果值放入哈希函数的第 0 个参数中。
 		 */
 		ExecInitExprRec(expr,
 						state,
@@ -4383,7 +4201,7 @@ ExecBuildHash32Expr(TupleDesc desc, const TupleTableSlotOps *ops,
 
 		if (i == num_exprs - 1)
 		{
-			/* the result for hashing the final expr is stored in the state */
+			/* 对最后一个表达式进行哈希的结果存储在 state 中 */
 			scratch.resvalue = &state->resvalue;
 			scratch.resnull = &state->resnull;
 		}
@@ -4391,18 +4209,18 @@ ExecBuildHash32Expr(TupleDesc desc, const TupleTableSlotOps *ops,
 		{
 			Assert(iresult != NULL);
 
-			/* intermediate values are stored in an intermediate result */
+			/* 中间值存储在中间结果中 */
 			scratch.resvalue = &iresult->value;
 			scratch.resnull = &iresult->isnull;
 		}
 
 		/*
-		 * NEXT32 opcodes need to look at the intermediate result.  We might
-		 * as well just set this for all ops.  FIRSTs won't look at it.
+		 * NEXT32 操作码需要查看中间结果。我们不妨对所有操作都设置该字段。
+		 * FIRST 操作码不会查看它。
 		 */
 		scratch.d.hashdatum.iresult = iresult;
 
-		/* Initialize function call parameter structure too */
+		/* 同时初始化函数调用参数结构体 */
 		InitFunctionCallInfoData(*fcinfo, finfo, 1, inputcollid, NULL, NULL);
 
 		scratch.d.hashdatum.finfo = finfo;
@@ -4416,14 +4234,13 @@ ExecBuildHash32Expr(TupleDesc desc, const TupleTableSlotOps *ops,
 		adjust_jumps = lappend_int(adjust_jumps, state->steps_len - 1);
 
 		/*
-		 * For subsequent keys we must combine the hash value with the
-		 * previous hashes.
+		 * 对于后续的键，我们必须将哈希值与之前的哈希值合并。
 		 */
 		strict_opcode = EEOP_HASHDATUM_NEXT32_STRICT;
 		opcode = EEOP_HASHDATUM_NEXT32;
 	}
 
-	/* adjust jump targets */
+	/* 调整跳转目标 */
 	foreach(lc, adjust_jumps)
 	{
 		ExprEvalStep *as = &state->steps[lfirst_int(lc)];
@@ -4447,15 +4264,15 @@ ExecBuildHash32Expr(TupleDesc desc, const TupleTableSlotOps *ops,
 }
 
 /*
- * Build equality expression that can be evaluated using ExecQual(), returning
- * true if the expression context's inner/outer tuple are NOT DISTINCT. I.e
- * two nulls match, a null and a not-null don't match.
+ * 构建可使用 ExecQual() 求值的等值表达式，当表达式上下文的 inner/outer
+ * 元组满足 NOT DISTINCT 时返回 true。也就是说，两个 NULL 匹配，而一个
+ * NULL 与一个非 NULL 不匹配。
  *
- * desc: tuple descriptor of the to-be-compared tuples
- * numCols: the number of attributes to be examined
- * keyColIdx: array of attribute column numbers
- * eqFunctions: array of function oids of the equality functions to use
- * parent: parent executor node
+ * desc：待比较元组的元组描述符
+ * numCols：要检查的属性数量
+ * keyColIdx：属性列号数组
+ * eqFunctions：要使用的等值函数的 OID 数组
+ * parent：父执行器节点
  */
 ExprState *
 ExecBuildGroupingEqual(TupleDesc ldesc, TupleDesc rdesc,
@@ -4473,8 +4290,7 @@ ExecBuildGroupingEqual(TupleDesc ldesc, TupleDesc rdesc,
 	ListCell   *lc;
 
 	/*
-	 * When no columns are actually compared, the result's always true. See
-	 * special case in ExecQual().
+	 * 当实际没有列需要比较时，结果始终为 true。参见 ExecQual() 中的特殊情况。
 	 */
 	if (numCols == 0)
 		return NULL;
@@ -4486,7 +4302,7 @@ ExecBuildGroupingEqual(TupleDesc ldesc, TupleDesc rdesc,
 	scratch.resvalue = &state->resvalue;
 	scratch.resnull = &state->resnull;
 
-	/* compute max needed attribute */
+	/* 计算所需的最大属性号 */
 	for (int natt = 0; natt < numCols; natt++)
 	{
 		int			attno = keyColIdx[natt];
@@ -4496,7 +4312,7 @@ ExecBuildGroupingEqual(TupleDesc ldesc, TupleDesc rdesc,
 	}
 	Assert(maxatt >= 0);
 
-	/* push deform steps */
+	/* 压入拆解步骤 */
 	scratch.opcode = EEOP_INNER_FETCHSOME;
 	scratch.d.fetch.last_var = maxatt;
 	scratch.d.fetch.fixed = false;
@@ -4514,8 +4330,8 @@ ExecBuildGroupingEqual(TupleDesc ldesc, TupleDesc rdesc,
 		ExprEvalPushStep(state, &scratch);
 
 	/*
-	 * Start comparing at the last field (least significant sort key). That's
-	 * the most likely to be different if we are dealing with sorted input.
+	 * 从最后一个字段（最低有效排序键）开始比较。如果处理的是已排序输入，
+	 * 它最可能不同。
 	 */
 	for (int natt = numCols; --natt >= 0;)
 	{
@@ -4528,14 +4344,14 @@ ExecBuildGroupingEqual(TupleDesc ldesc, TupleDesc rdesc,
 		FunctionCallInfo fcinfo;
 		AclResult	aclresult;
 
-		/* Check permission to call function */
+		/* 检查调用函数的权限 */
 		aclresult = object_aclcheck(ProcedureRelationId, foid, GetUserId(), ACL_EXECUTE);
 		if (aclresult != ACLCHECK_OK)
 			aclcheck_error(aclresult, OBJECT_FUNCTION, get_func_name(foid));
 
 		InvokeFunctionExecuteHook(foid);
 
-		/* Set up the primary fmgr lookup information */
+		/* 设置主要的 fmgr 查找信息 */
 		finfo = palloc0_object(FmgrInfo);
 		fcinfo = palloc0(SizeForFunctionCallInfo(2));
 		fmgr_info(foid, finfo);
@@ -4543,7 +4359,7 @@ ExecBuildGroupingEqual(TupleDesc ldesc, TupleDesc rdesc,
 		InitFunctionCallInfoData(*fcinfo, finfo, 2,
 								 collid, NULL, NULL);
 
-		/* left arg */
+		/* 左参数 */
 		scratch.opcode = EEOP_INNER_VAR;
 		scratch.d.var.attnum = attno - 1;
 		scratch.d.var.vartype = latt->atttypid;
@@ -4552,7 +4368,7 @@ ExecBuildGroupingEqual(TupleDesc ldesc, TupleDesc rdesc,
 		scratch.resnull = &fcinfo->args[0].isnull;
 		ExprEvalPushStep(state, &scratch);
 
-		/* right arg */
+		/* 右参数 */
 		scratch.opcode = EEOP_OUTER_VAR;
 		scratch.d.var.attnum = attno - 1;
 		scratch.d.var.vartype = ratt->atttypid;
@@ -4561,7 +4377,7 @@ ExecBuildGroupingEqual(TupleDesc ldesc, TupleDesc rdesc,
 		scratch.resnull = &fcinfo->args[1].isnull;
 		ExprEvalPushStep(state, &scratch);
 
-		/* evaluate distinctness */
+		/* 评估相异性（distinctness） */
 		scratch.opcode = EEOP_NOT_DISTINCT;
 		scratch.d.func.finfo = finfo;
 		scratch.d.func.fcinfo_data = fcinfo;
@@ -4571,7 +4387,7 @@ ExecBuildGroupingEqual(TupleDesc ldesc, TupleDesc rdesc,
 		scratch.resnull = &state->resnull;
 		ExprEvalPushStep(state, &scratch);
 
-		/* then emit EEOP_QUAL to detect if result is false (or null) */
+		/* 然后生成 EEOP_QUAL 以检测结果是否为 false（或 NULL） */
 		scratch.opcode = EEOP_QUAL;
 		scratch.d.qualexpr.jumpdone = -1;
 		scratch.resvalue = &state->resvalue;
@@ -4581,7 +4397,7 @@ ExecBuildGroupingEqual(TupleDesc ldesc, TupleDesc rdesc,
 								   state->steps_len - 1);
 	}
 
-	/* adjust jump targets */
+	/* 调整跳转目标 */
 	foreach(lc, adjust_jumps)
 	{
 		ExprEvalStep *as = &state->steps[lfirst_int(lc)];
@@ -4602,19 +4418,18 @@ ExecBuildGroupingEqual(TupleDesc ldesc, TupleDesc rdesc,
 }
 
 /*
- * Build equality expression that can be evaluated using ExecQual(), returning
- * true if the expression context's inner/outer tuples are equal.  Datums in
- * the inner/outer slots are assumed to be in the same order and quantity as
- * the 'eqfunctions' parameter.  NULLs are treated as equal.
+ * 构建可使用 ExecQual() 求值的等值表达式，当表达式上下文的 inner/outer
+ * 元组相等时返回 true。假设 inner/outer 槽中的 Datum 与 'eqfunctions'
+ * 参数的顺序和数量相同。NULL 视为相等。
  *
- * desc: tuple descriptor of the to-be-compared tuples
- * lops: the slot ops for the inner tuple slots
- * rops: the slot ops for the outer tuple slots
- * eqFunctions: array of function oids of the equality functions to use
- * this must be the same length as the 'param_exprs' list.
- * collations: collation Oids to use for equality comparison. Must be the
- * same length as the 'param_exprs' list.
- * parent: parent executor node
+ * desc：待比较元组的元组描述符
+ * lops：inner 元组槽的槽操作
+ * rops：outer 元组槽的槽操作
+ * eqFunctions：要使用的等值函数的 OID 数组，必须与 'param_exprs' 列表
+ * 长度相同。
+ * collations：用于等值比较的排序规则 OID。必须与 'param_exprs' 列表长度
+ * 相同。
+ * parent：父执行器节点
  */
 ExprState *
 ExecBuildParamSetEqual(TupleDesc desc,
@@ -4638,7 +4453,7 @@ ExecBuildParamSetEqual(TupleDesc desc,
 	scratch.resvalue = &state->resvalue;
 	scratch.resnull = &state->resnull;
 
-	/* push deform steps */
+	/* 压入拆解步骤 */
 	scratch.opcode = EEOP_INNER_FETCHSOME;
 	scratch.d.fetch.last_var = maxatt;
 	scratch.d.fetch.fixed = false;
@@ -4664,14 +4479,14 @@ ExecBuildParamSetEqual(TupleDesc desc,
 		FunctionCallInfo fcinfo;
 		AclResult	aclresult;
 
-		/* Check permission to call function */
+		/* 检查调用函数的权限 */
 		aclresult = object_aclcheck(ProcedureRelationId, foid, GetUserId(), ACL_EXECUTE);
 		if (aclresult != ACLCHECK_OK)
 			aclcheck_error(aclresult, OBJECT_FUNCTION, get_func_name(foid));
 
 		InvokeFunctionExecuteHook(foid);
 
-		/* Set up the primary fmgr lookup information */
+		/* 设置主要的 fmgr 查找信息 */
 		finfo = palloc0_object(FmgrInfo);
 		fcinfo = palloc0(SizeForFunctionCallInfo(2));
 		fmgr_info(foid, finfo);
@@ -4679,7 +4494,7 @@ ExecBuildParamSetEqual(TupleDesc desc,
 		InitFunctionCallInfoData(*fcinfo, finfo, 2,
 								 collid, NULL, NULL);
 
-		/* left arg */
+		/* 左参数 */
 		scratch.opcode = EEOP_INNER_VAR;
 		scratch.d.var.attnum = attno;
 		scratch.d.var.vartype = att->atttypid;
@@ -4688,7 +4503,7 @@ ExecBuildParamSetEqual(TupleDesc desc,
 		scratch.resnull = &fcinfo->args[0].isnull;
 		ExprEvalPushStep(state, &scratch);
 
-		/* right arg */
+		/* 右参数 */
 		scratch.opcode = EEOP_OUTER_VAR;
 		scratch.d.var.attnum = attno;
 		scratch.d.var.vartype = att->atttypid;
@@ -4697,7 +4512,7 @@ ExecBuildParamSetEqual(TupleDesc desc,
 		scratch.resnull = &fcinfo->args[1].isnull;
 		ExprEvalPushStep(state, &scratch);
 
-		/* evaluate distinctness */
+		/* 评估相异性（distinctness） */
 		scratch.opcode = EEOP_NOT_DISTINCT;
 		scratch.d.func.finfo = finfo;
 		scratch.d.func.fcinfo_data = fcinfo;
@@ -4707,7 +4522,7 @@ ExecBuildParamSetEqual(TupleDesc desc,
 		scratch.resnull = &state->resnull;
 		ExprEvalPushStep(state, &scratch);
 
-		/* then emit EEOP_QUAL to detect if result is false (or null) */
+		/* 然后生成 EEOP_QUAL 以检测结果是否为 false（或 NULL） */
 		scratch.opcode = EEOP_QUAL;
 		scratch.d.qualexpr.jumpdone = -1;
 		scratch.resvalue = &state->resvalue;
@@ -4717,7 +4532,7 @@ ExecBuildParamSetEqual(TupleDesc desc,
 								   state->steps_len - 1);
 	}
 
-	/* adjust jump targets */
+	/* 调整跳转目标 */
 	foreach(lc, adjust_jumps)
 	{
 		ExprEvalStep *as = &state->steps[lfirst_int(lc)];
@@ -4738,7 +4553,7 @@ ExecBuildParamSetEqual(TupleDesc desc,
 }
 
 /*
- * Push steps to evaluate a JsonExpr and its various subsidiary expressions.
+ * 压入用于对 JsonExpr 及其各种附属表达式求值的步骤。
  */
 static void
 ExecInitJsonExpr(JsonExpr *jsexpr, ExprState *state,
@@ -4760,36 +4575,34 @@ ExecInitJsonExpr(JsonExpr *jsexpr, ExprState *state,
 	jsestate->jsexpr = jsexpr;
 
 	/*
-	 * Evaluate formatted_expr storing the result into
-	 * jsestate->formatted_expr.
+	 * 对 formatted_expr 求值，将结果存入 jsestate->formatted_expr。
 	 */
 	ExecInitExprRec((Expr *) jsexpr->formatted_expr, state,
 					&jsestate->formatted_expr.value,
 					&jsestate->formatted_expr.isnull);
 
-	/* JUMP to return NULL if formatted_expr evaluates to NULL */
+	/* 如果 formatted_expr 求值为 NULL，则 JUMP 到返回 NULL */
 	jumps_return_null = lappend_int(jumps_return_null, state->steps_len);
 	scratch->opcode = EEOP_JUMP_IF_NULL;
 	scratch->resnull = &jsestate->formatted_expr.isnull;
-	scratch->d.jump.jumpdone = -1;	/* set below */
+	scratch->d.jump.jumpdone = -1;	/* 在下方设置 */
 	ExprEvalPushStep(state, scratch);
 
 	/*
-	 * Evaluate pathspec expression storing the result into
-	 * jsestate->pathspec.
+	 * 对 pathspec 表达式求值，将结果存入 jsestate->pathspec。
 	 */
 	ExecInitExprRec((Expr *) jsexpr->path_spec, state,
 					&jsestate->pathspec.value,
 					&jsestate->pathspec.isnull);
 
-	/* JUMP to return NULL if path_spec evaluates to NULL */
+	/* 如果 path_spec 求值为 NULL，则 JUMP 到返回 NULL */
 	jumps_return_null = lappend_int(jumps_return_null, state->steps_len);
 	scratch->opcode = EEOP_JUMP_IF_NULL;
 	scratch->resnull = &jsestate->pathspec.isnull;
-	scratch->d.jump.jumpdone = -1;	/* set below */
+	scratch->d.jump.jumpdone = -1;	/* 在下方设置 */
 	ExprEvalPushStep(state, scratch);
 
-	/* Steps to compute PASSING args. */
+	/* 计算 PASSING 参数的步骤。 */
 	jsestate->args = NIL;
 	forboth(argexprlc, jsexpr->passing_values,
 			argnamelc, jsexpr->passing_names)
@@ -4808,7 +4621,7 @@ ExecInitJsonExpr(JsonExpr *jsexpr, ExprState *state,
 		jsestate->args = lappend(jsestate->args, var);
 	}
 
-	/* Step for jsonpath evaluation; see ExecEvalJsonExprPath(). */
+	/* jsonpath 求值步骤；参见 ExecEvalJsonExprPath()。 */
 	scratch->opcode = EEOP_JSONEXPR_PATH;
 	scratch->resvalue = resv;
 	scratch->resnull = resnull;
@@ -4816,9 +4629,8 @@ ExecInitJsonExpr(JsonExpr *jsexpr, ExprState *state,
 	ExprEvalPushStep(state, scratch);
 
 	/*
-	 * Step to return NULL after jumping to skip the EEOP_JSONEXPR_PATH step
-	 * when either formatted_expr or pathspec is NULL.  Adjust jump target
-	 * addresses of JUMPs that we added above.
+	 * 当 formatted_expr 或 pathspec 为 NULL 时，跳转跳过 EEOP_JSONEXPR_PATH
+	 * 步骤后返回 NULL 的步骤。调整上面添加的 JUMP 的跳转目标地址。
 	 */
 	foreach(lc, jumps_return_null)
 	{
@@ -4837,15 +4649,15 @@ ExecInitJsonExpr(JsonExpr *jsexpr, ExprState *state,
 		&jsestate->escontext : NULL;
 
 	/*
-	 * To handle coercion errors softly, use the following ErrorSaveContext to
-	 * pass to ExecInitExprRec() when initializing the coercion expressions
-	 * and in the EEOP_JSONEXPR_COERCION step.
+	 * 为了软处理类型强制转换错误，在初始化强制转换表达式时以及在
+	 * EEOP_JSONEXPR_COERCION 步骤中使用以下 ErrorSaveContext 传递给
+	 * ExecInitExprRec()。
 	 */
 	jsestate->escontext.type = T_ErrorSaveContext;
 
 	/*
-	 * Steps to coerce the result value computed by EEOP_JSONEXPR_PATH or the
-	 * NULL returned on NULL input as described above.
+	 * 对 EEOP_JSONEXPR_PATH 计算的结果值或如上所述因 NULL 输入而返回的 NULL
+	 * 进行类型强制转换的步骤。
 	 */
 	jsestate->jump_eval_coercion = -1;
 	if (jsexpr->use_json_coercion)
@@ -4860,9 +4672,8 @@ ExecInitJsonExpr(JsonExpr *jsexpr, ExprState *state,
 	else if (jsexpr->use_io_coercion)
 	{
 		/*
-		 * Here we only need to initialize the FunctionCallInfo for the target
-		 * type's input function, which is called by ExecEvalJsonExprPath()
-		 * itself, so no additional step is necessary.
+		 * 此处只需初始化目标类型输入函数的 FunctionCallInfo，它由
+		 * ExecEvalJsonExprPath() 本身调用，因此无需额外步骤。
 		 */
 		Oid			typinput;
 		Oid			typioparam;
@@ -4877,8 +4688,7 @@ ExecInitJsonExpr(JsonExpr *jsexpr, ExprState *state,
 		InitFunctionCallInfoData(*fcinfo, finfo, 3, InvalidOid, NULL, NULL);
 
 		/*
-		 * We can preload the second and third arguments for the input
-		 * function, since they're constants.
+		 * 我们可以预加载输入函数的第二个和第三个参数，因为它们是常量。
 		 */
 		fcinfo->args[1].value = ObjectIdGetDatum(typioparam);
 		fcinfo->args[1].isnull = false;
@@ -4890,9 +4700,8 @@ ExecInitJsonExpr(JsonExpr *jsexpr, ExprState *state,
 	}
 
 	/*
-	 * Add a special step, if needed, to check if the coercion evaluation ran
-	 * into an error but was not thrown because the ON ERROR behavior is not
-	 * ERROR.  It will set jsestate->error if an error did occur.
+	 * 如有需要，添加一个特殊步骤来检查强制转换求值是否遇到错误，但因 ON ERROR
+	 * 行为不是 ERROR 而未抛出。若确实发生错误，它会设置 jsestate->error。
 	 */
 	if (jsestate->jump_eval_coercion >= 0 && escontext != NULL)
 	{
@@ -4904,16 +4713,14 @@ ExecInitJsonExpr(JsonExpr *jsexpr, ExprState *state,
 	jsestate->jump_empty = jsestate->jump_error = -1;
 
 	/*
-	 * Step to check jsestate->error and return the ON ERROR expression if
-	 * there is one.  This handles both the errors that occur during jsonpath
-	 * evaluation in EEOP_JSONEXPR_PATH and subsequent coercion evaluation.
+	 * 用于检查 jsestate->error 并在存在 ON ERROR 表达式时返回该表达式的步骤。
+	 * 这同时处理在 EEOP_JSONEXPR_PATH 中的 jsonpath 求值期间以及后续强制转换
+	 * 求值期间发生的错误。
 	 *
-	 * Speed up common cases by avoiding extra steps for a NULL-valued ON
-	 * ERROR expression unless RETURNING a domain type, where constraints must
-	 * be checked. ExecEvalJsonExprPath() already returns NULL on error,
-	 * making additional steps unnecessary in typical scenarios. Note that the
-	 * default ON ERROR behavior for JSON_VALUE() and JSON_QUERY() is to
-	 * return NULL.
+	 * 除非 RETURNING 域类型（此时必须检查约束），否则通过避免为值为 NULL
+	 * 的 ON ERROR 表达式生成额外步骤来加速常见情况。ExecEvalJsonExprPath()
+	 * 出错时已经返回 NULL，因此典型场景中无需额外步骤。注意，JSON_VALUE()
+	 * 和 JSON_QUERY() 的默认 ON ERROR 行为是返回 NULL。
 	 */
 	if (jsexpr->on_error->btype != JSON_BEHAVIOR_ERROR &&
 		(!(IsA(jsexpr->on_error->expr, Const) &&
@@ -4924,17 +4731,17 @@ ExecInitJsonExpr(JsonExpr *jsexpr, ExprState *state,
 
 		jsestate->jump_error = state->steps_len;
 
-		/* JUMP to end if false, that is, skip the ON ERROR expression. */
+		/* 如果为 false 则 JUMP 到末尾，即跳过 ON ERROR 表达式。 */
 		jumps_to_end = lappend_int(jumps_to_end, state->steps_len);
 		scratch->opcode = EEOP_JUMP_IF_NOT_TRUE;
 		scratch->resvalue = &jsestate->error.value;
 		scratch->resnull = &jsestate->error.isnull;
-		scratch->d.jump.jumpdone = -1;	/* set below */
+		scratch->d.jump.jumpdone = -1;	/* 在下方设置 */
 		ExprEvalPushStep(state, scratch);
 
 		/*
-		 * Steps to evaluate the ON ERROR expression; handle errors softly to
-		 * rethrow them in COERCION_FINISH step that will be added later.
+		 * 对 ON ERROR 表达式求值的步骤；软处理错误，以便在稍后添加的
+		 * COERCION_FINISH 步骤中重新抛出。
 		 */
 		saved_escontext = state->escontext;
 		state->escontext = escontext;
@@ -4942,15 +4749,14 @@ ExecInitJsonExpr(JsonExpr *jsexpr, ExprState *state,
 						state, resv, resnull);
 		state->escontext = saved_escontext;
 
-		/* Step to coerce the ON ERROR expression if needed */
+		/* 如有需要，对 ON ERROR 表达式进行类型强制转换的步骤 */
 		if (jsexpr->on_error->coerce)
 			ExecInitJsonCoercion(state, jsexpr->returning, escontext,
 								 jsexpr->omit_quotes, false,
 								 resv, resnull);
 
 		/*
-		 * Add a COERCION_FINISH step to check for errors that may occur when
-		 * coercing and rethrow them.
+		 * 添加 COERCION_FINISH 步骤，以检查强制转换期间可能发生的错误并重新抛出。
 		 */
 		if (jsexpr->on_error->coerce ||
 			IsA(jsexpr->on_error->expr, CoerceViaIO) ||
@@ -4963,7 +4769,7 @@ ExecInitJsonExpr(JsonExpr *jsexpr, ExprState *state,
 			ExprEvalPushStep(state, scratch);
 		}
 
-		/* JUMP to end to skip the ON EMPTY steps added below. */
+		/* JUMP 到末尾，以跳过下面添加的 ON EMPTY 步骤。 */
 		jumps_to_end = lappend_int(jumps_to_end, state->steps_len);
 		scratch->opcode = EEOP_JUMP;
 		scratch->d.jump.jumpdone = -1;
@@ -4971,11 +4777,9 @@ ExecInitJsonExpr(JsonExpr *jsexpr, ExprState *state,
 	}
 
 	/*
-	 * Step to check jsestate->empty and return the ON EMPTY expression if
-	 * there is one.
+	 * 检查 jsestate->empty 并在存在 ON EMPTY 表达式时返回该表达式的步骤。
 	 *
-	 * See the comment above for details on the optimization for NULL-valued
-	 * expressions.
+	 * 关于值为 NULL 的表达式的优化细节，参见上面的注释。
 	 */
 	if (jsexpr->on_empty != NULL &&
 		jsexpr->on_empty->btype != JSON_BEHAVIOR_ERROR &&
@@ -4987,17 +4791,17 @@ ExecInitJsonExpr(JsonExpr *jsexpr, ExprState *state,
 
 		jsestate->jump_empty = state->steps_len;
 
-		/* JUMP to end if false, that is, skip the ON EMPTY expression. */
+		/* 如果为 false 则 JUMP 到末尾，即跳过 ON EMPTY 表达式。 */
 		jumps_to_end = lappend_int(jumps_to_end, state->steps_len);
 		scratch->opcode = EEOP_JUMP_IF_NOT_TRUE;
 		scratch->resvalue = &jsestate->empty.value;
 		scratch->resnull = &jsestate->empty.isnull;
-		scratch->d.jump.jumpdone = -1;	/* set below */
+		scratch->d.jump.jumpdone = -1;	/* 在下方设置 */
 		ExprEvalPushStep(state, scratch);
 
 		/*
-		 * Steps to evaluate the ON EMPTY expression; handle errors softly to
-		 * rethrow them in COERCION_FINISH step that will be added later.
+		 * 对 ON EMPTY 表达式求值的步骤；软处理错误，以便在稍后添加的
+		 * COERCION_FINISH 步骤中重新抛出。
 		 */
 		saved_escontext = state->escontext;
 		state->escontext = escontext;
@@ -5005,15 +4809,14 @@ ExecInitJsonExpr(JsonExpr *jsexpr, ExprState *state,
 						state, resv, resnull);
 		state->escontext = saved_escontext;
 
-		/* Step to coerce the ON EMPTY expression if needed */
+		/* 如有需要，对 ON EMPTY 表达式进行类型强制转换的步骤 */
 		if (jsexpr->on_empty->coerce)
 			ExecInitJsonCoercion(state, jsexpr->returning, escontext,
 								 jsexpr->omit_quotes, false,
 								 resv, resnull);
 
 		/*
-		 * Add a COERCION_FINISH step to check for errors that may occur when
-		 * coercing and rethrow them.
+		 * 添加 COERCION_FINISH 步骤，以检查强制转换期间可能发生的错误并重新抛出。
 		 */
 		if (jsexpr->on_empty->coerce ||
 			IsA(jsexpr->on_empty->expr, CoerceViaIO) ||
@@ -5039,8 +4842,8 @@ ExecInitJsonExpr(JsonExpr *jsexpr, ExprState *state,
 }
 
 /*
- * Initialize a EEOP_JSONEXPR_COERCION step to coerce the value given in resv
- * to the given RETURNING type.
+ * 初始化 EEOP_JSONEXPR_COERCION 步骤，以将 resv 中给出的值强制转换为给定
+ * 的 RETURNING 类型。
  */
 static void
 ExecInitJsonCoercion(ExprState *state, JsonReturning *returning,
@@ -5050,7 +4853,7 @@ ExecInitJsonCoercion(ExprState *state, JsonReturning *returning,
 {
 	ExprEvalStep scratch = {0};
 
-	/* For json_populate_type() */
+	/* 用于 json_populate_type() */
 	scratch.opcode = EEOP_JSONEXPR_COERCION;
 	scratch.resvalue = resv;
 	scratch.resnull = resnull;

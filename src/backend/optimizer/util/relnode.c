@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * relnode.c
- *	  Relation-node lookup/construction routines
+ * 	  关系节点查找与构建例程
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -43,14 +43,14 @@
 
 typedef struct JoinHashEntry
 {
-	Relids		join_relids;	/* hash key --- MUST BE FIRST */
+	Relids		join_relids;	/* 哈希键 --- 必须位于首位 */
 	RelOptInfo *join_rel;
 } JoinHashEntry;
 
-/* Hook for plugins to get control in build_simple_rel() */
+/* 供插件在 build_simple_rel() 中获取控制权的钩子 */
 build_simple_rel_hook_type build_simple_rel_hook = NULL;
 
-/* Hook for plugins to get control during joinrel setup */
+/* 供插件在 joinrel 设置期间获取控制权的钩子 */
 joinrel_setup_hook_type joinrel_setup_hook = NULL;
 
 static void build_joinrel_tlist(PlannerInfo *root, RelOptInfo *joinrel,
@@ -107,8 +107,7 @@ static Index get_expression_sortgroupref(PlannerInfo *root, Expr *expr);
 
 /*
  * setup_simple_rel_arrays
- *	  Prepare the arrays we use for quickly accessing base relations
- *	  and AppendRelInfos.
+ * 	  准备用于快速访问基本关系和 AppendRelInfo 的数组。
  */
 void
 setup_simple_rel_arrays(PlannerInfo *root)
@@ -117,18 +116,18 @@ setup_simple_rel_arrays(PlannerInfo *root)
 	Index		rti;
 	ListCell   *lc;
 
-	/* Arrays are accessed using RT indexes (1..N) */
+	/* 数组使用 RT 索引（1..N）访问 */
 	size = list_length(root->parse->rtable) + 1;
 	root->simple_rel_array_size = size;
 
 	/*
-	 * simple_rel_array is initialized to all NULLs, since no RelOptInfos
-	 * exist yet.  It'll be filled by later calls to build_simple_rel().
+	 * 由于尚不存在任何 RelOptInfo，simple_rel_array 初始化为全 NULL。
+	 * 稍后调用 build_simple_rel() 时会填充它。
 	 */
 	root->simple_rel_array = (RelOptInfo **)
 		palloc0_array(RelOptInfo *, size);
 
-	/* simple_rte_array is an array equivalent of the rtable list */
+	/* simple_rte_array 是 rtable 列表的数组等价形式 */
 	root->simple_rte_array = (RangeTblEntry **)
 		palloc0_array(RangeTblEntry *, size);
 	rti = 1;
@@ -139,7 +138,7 @@ setup_simple_rel_arrays(PlannerInfo *root)
 		root->simple_rte_array[rti++] = rte;
 	}
 
-	/* append_rel_array is not needed if there are no AppendRelInfos */
+	/* 如果没有 AppendRelInfo，则不需要 append_rel_array */
 	if (root->append_rel_list == NIL)
 	{
 		root->append_rel_array = NULL;
@@ -150,17 +149,16 @@ setup_simple_rel_arrays(PlannerInfo *root)
 		palloc0_array(AppendRelInfo *, size);
 
 	/*
-	 * append_rel_array is filled with any already-existing AppendRelInfos,
-	 * which currently could only come from UNION ALL flattening.  We might
-	 * add more later during inheritance expansion, but it's the
-	 * responsibility of the expansion code to update the array properly.
+	 * append_rel_array 使用所有已存在的 AppendRelInfo 填充，目前这些只能
+	 * 来自 UNION ALL 展平。稍后在继承展开期间我们可能会添加更多，但正确
+	 * 更新该数组是展开代码的责任。
 	 */
 	foreach(lc, root->append_rel_list)
 	{
 		AppendRelInfo *appinfo = lfirst_node(AppendRelInfo, lc);
 		int			child_relid = appinfo->child_relid;
 
-		/* Sanity check */
+		/* 健全性检查 */
 		Assert(child_relid < size);
 
 		if (root->append_rel_array[child_relid])
@@ -172,12 +170,12 @@ setup_simple_rel_arrays(PlannerInfo *root)
 
 /*
  * expand_planner_arrays
- *		Expand the PlannerInfo's per-RTE arrays by add_size members
- *		and initialize the newly added entries to NULLs
+ * 		将 PlannerInfo 的逐 RTE 数组扩展 add_size 个成员，
+ * 		并将新增条目初始化为 NULL
  *
- * Note: this causes the append_rel_array to become allocated even if
- * it was not before.  This is okay for current uses, because we only call
- * this when adding child relations, which always have AppendRelInfos.
+ * 注意：这会导致即使 append_rel_array 此前未分配，现在也会被分配。
+ * 对于当前用途这是可以的，因为我们仅在添加子关系时才调用此函数，
+ * 而子关系始终拥有 AppendRelInfo。
  */
 void
 expand_planner_arrays(PlannerInfo *root, int add_size)
@@ -206,7 +204,7 @@ expand_planner_arrays(PlannerInfo *root, int add_size)
 
 /*
  * build_simple_rel
- *	  Construct a new RelOptInfo for a base relation or 'other' relation.
+ * 	  为基本关系或 'other' 关系构建新的 RelOptInfo。
  */
 RelOptInfo *
 build_simple_rel(PlannerInfo *root, int relid, RelOptInfo *parent)
@@ -214,12 +212,12 @@ build_simple_rel(PlannerInfo *root, int relid, RelOptInfo *parent)
 	RelOptInfo *rel;
 	RangeTblEntry *rte;
 
-	/* Rel should not exist already */
+	/* 关系不应已存在 */
 	Assert(relid > 0 && relid < root->simple_rel_array_size);
 	if (root->simple_rel_array[relid] != NULL)
 		elog(ERROR, "rel %d already exists", relid);
 
-	/* Fetch RTE for relation */
+	/* 获取关系的 RTE */
 	rte = root->simple_rte_array[relid];
 	Assert(rte != NULL);
 
@@ -227,10 +225,10 @@ build_simple_rel(PlannerInfo *root, int relid, RelOptInfo *parent)
 	rel->reloptkind = parent ? RELOPT_OTHER_MEMBER_REL : RELOPT_BASEREL;
 	rel->relids = bms_make_singleton(relid);
 	rel->rows = 0;
-	/* cheap startup cost is interesting iff not all tuples to be retrieved */
+	/* 当且仅当并非要获取全部元组时，低启动代价才值得关注 */
 	rel->consider_startup = (root->tuple_fraction > 0);
-	rel->consider_param_startup = false;	/* might get changed later */
-	rel->consider_parallel = false; /* might get changed later */
+	rel->consider_param_startup = false;	/* 稍后可能会改变 */
+	rel->consider_parallel = false; /* 稍后可能会改变 */
 	rel->pgs_mask = root->glob->default_pgs_mask;
 	rel->reltarget = create_empty_pathtarget();
 	rel->pathlist = NIL;
@@ -241,7 +239,7 @@ build_simple_rel(PlannerInfo *root, int relid, RelOptInfo *parent)
 	rel->cheapest_parameterized_paths = NIL;
 	rel->relid = relid;
 	rel->rtekind = rte->rtekind;
-	/* min_attr, max_attr, attr_needed, attr_widths are set below */
+	/* min_attr、max_attr、attr_needed、attr_widths 在下方设置 */
 	rel->notnullattnums = NULL;
 	rel->lateral_vars = NIL;
 	rel->indexlist = NIL;
@@ -252,7 +250,7 @@ build_simple_rel(PlannerInfo *root, int relid, RelOptInfo *parent)
 	rel->eclass_indexes = NULL;
 	rel->subroot = NULL;
 	rel->subplan_params = NIL;
-	rel->rel_parallel_workers = -1; /* set up in get_relation_info */
+	rel->rel_parallel_workers = -1; /* 在 get_relation_info 中设置 */
 	rel->amflags = 0;
 	rel->serverid = InvalidOid;
 	if (rte->rtekind == RTE_RELATION)
@@ -262,13 +260,12 @@ build_simple_rel(PlannerInfo *root, int relid, RelOptInfo *parent)
 			   parent->rtekind == RTE_SUBQUERY);
 
 		/*
-		 * For any RELATION rte, we need a userid with which to check
-		 * permission access. Baserels simply use their own
-		 * RTEPermissionInfo's checkAsUser.
+		 * 对于任何 RELATION 类型的 RTE，我们都需要一个 userid 来检查访问权限。
+		 * 基本关系直接使用其自身的 RTEPermissionInfo 的 checkAsUser。
 		 *
-		 * For otherrels normally there's no RTEPermissionInfo, so we use the
-		 * parent's, which normally has one. The exceptional case is that the
-		 * parent is a subquery, in which case the otherrel will have its own.
+		 * 对于 otherrel，通常没有 RTEPermissionInfo，因此我们使用父关系的，
+		 * 父关系通常有一个。例外情况是父关系为子查询，此时 otherrel 会拥有
+		 * 自己的 RTEPermissionInfo。
 		 */
 		if (rel->reloptkind == RELOPT_BASEREL ||
 			(rel->reloptkind == RELOPT_OTHER_MEMBER_REL &&
@@ -298,7 +295,7 @@ build_simple_rel(PlannerInfo *root, int relid, RelOptInfo *parent)
 	rel->baserestrict_min_security = UINT_MAX;
 	rel->joininfo = NIL;
 	rel->has_eclass_joins = false;
-	rel->consider_partitionwise_join = false;	/* might get changed later */
+	rel->consider_partitionwise_join = false;	/* 稍后可能会改变 */
 	rel->agg_info = NULL;
 	rel->grouped_rel = NULL;
 	rel->part_scheme = NULL;
@@ -313,34 +310,29 @@ build_simple_rel(PlannerInfo *root, int relid, RelOptInfo *parent)
 	rel->nullable_partexprs = NULL;
 
 	/*
-	 * Pass assorted information down the inheritance hierarchy.
+	 * 沿继承层次结构向下传递各类信息。
 	 */
 	if (parent)
 	{
-		/* We keep back-links to immediate parent and topmost parent. */
+		/* 我们保留指向直接父关系和最顶层父关系的反向链接。 */
 		rel->parent = parent;
 		rel->top_parent = parent->top_parent ? parent->top_parent : parent;
 		rel->top_parent_relids = rel->top_parent->relids;
 
 		/*
-		 * A child rel is below the same outer joins as its parent.  (We
-		 * presume this info was already calculated for the parent.)
+		 * 子关系与父关系处于同一组外连接下方。（我们假定父关系的这一信息
+		 * 已经计算完毕。）
 		 */
 		rel->nulling_relids = parent->nulling_relids;
 
 		/*
-		 * Also propagate lateral-reference information from appendrel parent
-		 * rels to their child rels.  We intentionally give each child rel the
-		 * same minimum parameterization, even though it's quite possible that
-		 * some don't reference all the lateral rels.  This is because any
-		 * append path for the parent will have to have the same
-		 * parameterization for every child anyway, and there's no value in
-		 * forcing extra reparameterize_path() calls.  Similarly, a lateral
-		 * reference to the parent prevents use of otherwise-movable join rels
-		 * for each child.
+		 * 同时将横向引用信息从 appendrel 父关系传播到其子关系。我们有意为每个
+		 * 子关系赋予相同的最小参数化，尽管很可能某些子关系并未引用所有横向
+		 * 关系。这是因为父关系的任何 Append 路径无论如何都必须让每个子关系拥有
+		 * 相同的参数化，强制产生额外的 reparameterize_path() 调用毫无价值。
+		 * 类似地，对父关系的横向引用会阻止每个子关系使用原本可移动的连接关系。
 		 *
-		 * It's possible for child rels to have their own children, in which
-		 * case the topmost parent's lateral info propagates all the way down.
+		 * 子关系也可能有自己的子关系，此时最顶层父关系的横向信息会一路向下传播。
 		 */
 		rel->direct_lateral_relids = parent->direct_lateral_relids;
 		rel->lateral_relids = parent->lateral_relids;
@@ -357,11 +349,11 @@ build_simple_rel(PlannerInfo *root, int relid, RelOptInfo *parent)
 		rel->lateral_referencers = NULL;
 	}
 
-	/* Check type of rtable entry */
+	/* 检查 rtable 条目类型 */
 	switch (rte->rtekind)
 	{
 		case RTE_RELATION:
-			/* Table --- retrieve statistics from the system catalogs */
+			/* 表 --- 从系统目录获取统计信息 */
 			get_relation_info(root, rte->relid, rte->inh, rel);
 			break;
 		case RTE_SUBQUERY:
@@ -372,10 +364,9 @@ build_simple_rel(PlannerInfo *root, int relid, RelOptInfo *parent)
 		case RTE_NAMEDTUPLESTORE:
 
 			/*
-			 * Subquery, function, tablefunc, values list, CTE, or ENR --- set
-			 * up attr range and arrays
+			 * 子查询、函数、tablefunc、值列表、CTE 或 ENR --- 设置属性范围和数组
 			 *
-			 * Note: 0 is included in range to support whole-row Vars
+			 * 注意：范围包含 0 以支持整行 Var
 			 */
 			rel->min_attr = 0;
 			rel->max_attr = list_length(rte->eref->colnames);
@@ -385,7 +376,7 @@ build_simple_rel(PlannerInfo *root, int relid, RelOptInfo *parent)
 				palloc0_array(int32, rel->max_attr - rel->min_attr + 1);
 			break;
 		case RTE_RESULT:
-			/* RTE_RESULT has no columns, nor could it have whole-row Var */
+			/* RTE_RESULT 没有列，也不可能拥有整行 Var */
 			rel->min_attr = 0;
 			rel->max_attr = -1;
 			rel->attr_needed = NULL;
@@ -398,24 +389,21 @@ build_simple_rel(PlannerInfo *root, int relid, RelOptInfo *parent)
 	}
 
 	/*
-	 * Allow a plugin to editorialize on the new RelOptInfo. This could
-	 * involve editorializing on the information which get_relation_info
-	 * obtained from the catalogs, such as altering the assumed relation size,
-	 * removing an index, or adding a hypothetical index to the indexlist.
+	 * 允许插件对新的 RelOptInfo 进行修改。这可能包括调整 get_relation_info
+	 * 从系统目录获取的信息，例如更改假定的关系大小、移除某个索引，或向
+	 * indexlist 添加假设索引。
 	 *
-	 * An extension can also modify rel->pgs_mask here to control path
-	 * generation.
+	 * 扩展还可以在此处修改 rel->pgs_mask 来控制路径生成。
 	 */
 	if (build_simple_rel_hook)
 		(*build_simple_rel_hook) (root, rel, rte);
 
 	/*
-	 * Apply the parent's quals to the child, with appropriate substitution of
-	 * variables.  If any resulting clause is reduced to constant FALSE or
-	 * NULL, apply_child_basequals returns false to indicate that scanning
-	 * this relation won't yield any rows.  In this case, we mark the child as
-	 * dummy right away.  (We must do this immediately so that pruning works
-	 * correctly when recursing in expand_partitioned_rtentry.)
+	 * 将父关系的限定条件应用于子关系，并对变量进行适当替换。如果任何结果
+	 * 子句被归约为常量 FALSE 或 NULL，apply_child_basequals 会返回 false，
+	 * 表示扫描该关系不会产生任何行。在这种情况下，我们立即将该子关系标记为
+	 * 虚拟（dummy）关系。（我们必须立即执行此操作，以便在
+	 * expand_partitioned_rtentry 递归时剪枝能正常工作。）
 	 */
 	if (parent)
 	{
@@ -425,15 +413,14 @@ build_simple_rel(PlannerInfo *root, int relid, RelOptInfo *parent)
 		if (!apply_child_basequals(root, parent, rel, rte, appinfo))
 		{
 			/*
-			 * A restriction clause reduced to constant FALSE or NULL after
-			 * substitution.  Mark the child as dummy so that it need not be
-			 * scanned.
+			 * 某个约束子句在替换后被归约为常量 FALSE 或 NULL。将该子关系标记为
+			 * 虚拟（dummy）关系，使其无需被扫描。
 			 */
 			mark_dummy_rel(rel);
 		}
 	}
 
-	/* Save the finished struct in the query's simple_rel_array */
+	/* 将完成的结构体保存在查询的 simple_rel_array 中 */
 	root->simple_rel_array[relid] = rel;
 
 	return rel;
@@ -441,8 +428,7 @@ build_simple_rel(PlannerInfo *root, int relid, RelOptInfo *parent)
 
 /*
  * build_simple_grouped_rel
- *	  Construct a new RelOptInfo representing a grouped version of the input
- *	  simple relation.
+ * 	  构建一个新的 RelOptInfo，表示输入简单关系的分组版本。
  */
 RelOptInfo *
 build_simple_grouped_rel(PlannerInfo *root, RelOptInfo *rel)
@@ -451,35 +437,32 @@ build_simple_grouped_rel(PlannerInfo *root, RelOptInfo *rel)
 	RelAggInfo *agg_info;
 
 	/*
-	 * We should have available aggregate expressions and grouping
-	 * expressions, otherwise we cannot reach here.
+	 * 我们应当拥有可用的聚合表达式和分组表达式，否则不可能执行到这里。
 	 */
 	Assert(root->agg_clause_list != NIL);
 	Assert(root->group_expr_list != NIL);
 
-	/* nothing to do for dummy rel */
+	/* 对于虚拟（dummy）关系无事可做 */
 	if (IS_DUMMY_REL(rel))
 		return NULL;
 
 	/*
-	 * Prepare the information needed to create grouped paths for this simple
-	 * relation.
+	 * 准备为此简单关系创建分组路径所需的信息。
 	 */
 	agg_info = create_rel_agg_info(root, rel, true);
 	if (agg_info == NULL)
 		return NULL;
 
 	/*
-	 * If grouped paths for the given simple relation are not considered
-	 * useful, skip building the grouped relation.
+	 * 如果给定简单关系的分组路径被认为无用，则跳过构建分组关系。
 	 */
 	if (!agg_info->agg_useful)
 		return NULL;
 
-	/* Track the set of relids at which partial aggregation is applied */
+	/* 跟踪应用部分聚合的 relid 集合 */
 	agg_info->apply_agg_at = bms_copy(rel->relids);
 
-	/* build the grouped relation */
+	/* 构建分组关系 */
 	grouped_rel = build_grouped_rel(root, rel);
 	grouped_rel->reltarget = agg_info->target;
 	grouped_rel->rows = agg_info->grouped_rows;
@@ -492,8 +475,7 @@ build_simple_grouped_rel(PlannerInfo *root, RelOptInfo *rel)
 
 /*
  * build_grouped_rel
- *	  Build a grouped relation by flat copying the input relation and resetting
- *	  the necessary fields.
+ * 	  通过浅拷贝输入关系并重置必要字段来构建分组关系。
  */
 RelOptInfo *
 build_grouped_rel(PlannerInfo *root, RelOptInfo *rel)
@@ -504,7 +486,7 @@ build_grouped_rel(PlannerInfo *root, RelOptInfo *rel)
 	memcpy(grouped_rel, rel, sizeof(RelOptInfo));
 
 	/*
-	 * clear path info
+	 * 清除路径信息
 	 */
 	grouped_rel->pathlist = NIL;
 	grouped_rel->ppilist = NIL;
@@ -514,7 +496,7 @@ build_grouped_rel(PlannerInfo *root, RelOptInfo *rel)
 	grouped_rel->cheapest_parameterized_paths = NIL;
 
 	/*
-	 * clear partition info
+	 * 清除分区信息
 	 */
 	grouped_rel->part_scheme = NULL;
 	grouped_rel->nparts = -1;
@@ -529,7 +511,7 @@ build_grouped_rel(PlannerInfo *root, RelOptInfo *rel)
 	grouped_rel->consider_partitionwise_join = false;
 
 	/*
-	 * clear size estimates
+	 * 清除大小估算
 	 */
 	grouped_rel->rows = 0;
 
@@ -538,14 +520,14 @@ build_grouped_rel(PlannerInfo *root, RelOptInfo *rel)
 
 /*
  * find_base_rel
- *	  Find a base or otherrel relation entry, which must already exist.
+ * 	  查找必须已存在的基本关系或 otherrel 关系条目。
  */
 RelOptInfo *
 find_base_rel(PlannerInfo *root, int relid)
 {
 	RelOptInfo *rel;
 
-	/* use an unsigned comparison to prevent negative array element access */
+	/* 使用无符号比较以防止访问负数组下标元素 */
 	if ((uint32) relid < (uint32) root->simple_rel_array_size)
 	{
 		rel = root->simple_rel_array[relid];
@@ -555,17 +537,17 @@ find_base_rel(PlannerInfo *root, int relid)
 
 	elog(ERROR, "no relation entry for relid %d", relid);
 
-	return NULL;				/* keep compiler quiet */
+	return NULL;				/* 让编译器保持安静 */
 }
 
 /*
  * find_base_rel_noerr
- *	  Find a base or otherrel relation entry, returning NULL if there's none
+ * 	  查找基本关系或 otherrel 关系条目；若不存在则返回 NULL
  */
 RelOptInfo *
 find_base_rel_noerr(PlannerInfo *root, int relid)
 {
-	/* use an unsigned comparison to prevent negative array element access */
+	/* 使用无符号比较以防止访问负数组下标元素 */
 	if ((uint32) relid < (uint32) root->simple_rel_array_size)
 		return root->simple_rel_array[relid];
 	return NULL;
@@ -573,17 +555,16 @@ find_base_rel_noerr(PlannerInfo *root, int relid)
 
 /*
  * find_base_rel_ignore_join
- *	  Find a base or otherrel relation entry, which must already exist.
+ * 	  查找必须已存在的基本关系或 otherrel 关系条目。
  *
- * Unlike find_base_rel, if relid references an outer join then this
- * will return NULL rather than raising an error.  This is convenient
- * for callers that must deal with relid sets including both base and
- * outer joins.
+ * 与 find_base_rel 不同，如果 relid 引用的是外连接，此函数将返回 NULL
+ * 而不是报错。这对于必须处理同时包含基本关系和外连接的 relid 集合的
+ * 调用方来说很方便。
  */
 RelOptInfo *
 find_base_rel_ignore_join(PlannerInfo *root, int relid)
 {
-	/* use an unsigned comparison to prevent negative array element access */
+	/* 使用无符号比较以防止访问负数组下标元素 */
 	if ((uint32) relid < (uint32) root->simple_rel_array_size)
 	{
 		RelOptInfo *rel;
@@ -594,9 +575,8 @@ find_base_rel_ignore_join(PlannerInfo *root, int relid)
 			return rel;
 
 		/*
-		 * We could just return NULL here, but for debugging purposes it seems
-		 * best to actually verify that the relid is an outer join and not
-		 * something weird.
+		 * 我们本可以直接在此处返回 NULL，但为了调试目的，最好实际验证一下
+		 * 该 relid 确实是外连接而非什么奇怪的东西。
 		 */
 		rte = root->simple_rte_array[relid];
 		if (rte && rte->rtekind == RTE_JOIN && rte->jointype != JOIN_INNER)
@@ -605,12 +585,12 @@ find_base_rel_ignore_join(PlannerInfo *root, int relid)
 
 	elog(ERROR, "no relation entry for relid %d", relid);
 
-	return NULL;				/* keep compiler quiet */
+	return NULL;				/* 让编译器保持安静 */
 }
 
 /*
  * build_join_rel_hash
- *	  Construct the auxiliary hash table for join relations.
+ * 	  构建连接关系的辅助哈希表。
  */
 static void
 build_join_rel_hash(PlannerInfo *root)
@@ -619,7 +599,7 @@ build_join_rel_hash(PlannerInfo *root)
 	HASHCTL		hash_ctl;
 	ListCell   *l;
 
-	/* Create the hash table */
+	/* 创建哈希表 */
 	hash_ctl.keysize = sizeof(Relids);
 	hash_ctl.entrysize = sizeof(JoinHashEntry);
 	hash_ctl.hash = bitmap_hash;
@@ -630,7 +610,7 @@ build_join_rel_hash(PlannerInfo *root)
 						  &hash_ctl,
 						  HASH_ELEM | HASH_FUNCTION | HASH_COMPARE | HASH_CONTEXT);
 
-	/* Insert all the already-existing joinrels */
+	/* 插入所有已存在的 joinrel */
 	foreach(l, root->join_rel_list)
 	{
 		RelOptInfo *rel = (RelOptInfo *) lfirst(l);
@@ -650,26 +630,24 @@ build_join_rel_hash(PlannerInfo *root)
 
 /*
  * find_join_rel
- *	  Returns relation entry corresponding to 'relids' (a set of RT indexes),
- *	  or NULL if none exists.  This is for join relations.
+ * 	  返回与 'relids'（一组 RT 索引）对应的关系条目，若不存在则返回 NULL。
+ * 	  此函数用于连接关系。
  */
 RelOptInfo *
 find_join_rel(PlannerInfo *root, Relids relids)
 {
 	/*
-	 * Switch to using hash lookup when list grows "too long".  The threshold
-	 * is arbitrary and is known only here.
+	 * 当列表变得"过长"时切换为使用哈希查找。该阈值是任意设定的，仅此处知晓。
 	 */
 	if (!root->join_rel_hash && list_length(root->join_rel_list) > 32)
 		build_join_rel_hash(root);
 
 	/*
-	 * Use either hashtable lookup or linear search, as appropriate.
+	 * 视情况使用哈希表查找或线性搜索。
 	 *
-	 * Note: the seemingly redundant hashkey variable is used to avoid taking
-	 * the address of relids; unless the compiler is exceedingly smart, doing
-	 * so would force relids out of a register and thus probably slow down the
-	 * list-search case.
+	 * 注意：看似多余的 hashkey 变量用于避免对 relids 取地址；除非编译器
+	 * 极其聪明，否则这样做会迫使 relids 离开寄存器，从而可能拖慢列表搜索
+	 * 的情况。
 	 */
 	if (root->join_rel_hash)
 	{
@@ -701,19 +679,15 @@ find_join_rel(PlannerInfo *root, Relids relids)
 
 /*
  * set_foreign_rel_properties
- *		Set up foreign-join fields if outer and inner relation are foreign
- *		tables (or joins) belonging to the same server and assigned to the same
- *		user to check access permissions as.
+ * 		如果外侧和内侧关系是属于同一服务器、且分配给同一权限检查用户的
+ * 		外部表（或外部表连接），则设置外部连接字段。
  *
- * In addition to an exact match of userid, we allow the case where one side
- * has zero userid (implying current user) and the other side has explicit
- * userid that happens to equal the current user; but in that case, pushdown of
- * the join is only valid for the current user.  The useridiscurrent field
- * records whether we had to make such an assumption for this join or any
- * sub-join.
+ * 除 userid 精确匹配外，我们还允许一侧 userid 为零（隐含当前用户），
+ * 而另一侧具有恰好等于当前用户的显式 userid；但在这种情况下，连接下推
+ * 仅对当前用户有效。useridiscurrent 字段记录了我们是否必须为此连接或
+ * 任何子连接做出这样的假设。
  *
- * Otherwise these fields are left invalid, so GetForeignJoinPaths will not be
- * called for the join relation.
+ * 否则这些字段保持无效，从而不会为该连接关系调用 GetForeignJoinPaths。
  */
 static void
 set_foreign_rel_properties(RelOptInfo *joinrel, RelOptInfo *outer_rel,
@@ -750,16 +724,16 @@ set_foreign_rel_properties(RelOptInfo *joinrel, RelOptInfo *outer_rel,
 
 /*
  * add_join_rel
- *		Add given join relation to the list of join relations in the given
- *		PlannerInfo. Also add it to the auxiliary hashtable if there is one.
+ * 		将给定连接关系添加到给定 PlannerInfo 中的连接关系列表。
+ * 		如果存在辅助哈希表，也将其添加到辅助哈希表中。
  */
 static void
 add_join_rel(PlannerInfo *root, RelOptInfo *joinrel)
 {
-	/* GEQO requires us to append the new joinrel to the end of the list! */
+	/* GEQO 要求我们将新的 joinrel 追加到列表末尾！ */
 	root->join_rel_list = lappend(root->join_rel_list, joinrel);
 
-	/* store it into the auxiliary hashtable if there is one. */
+	/* 如果存在辅助哈希表，则将其存入其中。 */
 	if (root->join_rel_hash)
 	{
 		JoinHashEntry *hentry;
@@ -776,20 +750,18 @@ add_join_rel(PlannerInfo *root, RelOptInfo *joinrel)
 
 /*
  * build_join_rel
- *	  Returns relation entry corresponding to the union of two given rels,
- *	  creating a new relation entry if none already exists.
+ * 	  返回与两个给定关系的并集对应的关系条目，如果尚不存在则创建新的
+ * 	  关系条目。
  *
- * 'joinrelids' is the Relids set that uniquely identifies the join
- * 'outer_rel' and 'inner_rel' are relation nodes for the relations to be
- *		joined
- * 'sjinfo': join context info
- * 'pushed_down_joins': any pushed-down outer joins that are now completed
- * 'restrictlist_ptr': result variable.  If not NULL, *restrictlist_ptr
- *		receives the list of RestrictInfo nodes that apply to this
- *		particular pair of joinable relations.
+ * 'joinrelids' 是唯一标识该连接的 Relids 集合
+ * 'outer_rel' 和 'inner_rel' 是待连接关系的关系节点
+ * 'sjinfo'：连接上下文信息
+ * 'pushed_down_joins'：所有现已完成的被下推外连接
+ * 'restrictlist_ptr'：结果变量。如果不为 NULL，*restrictlist_ptr 会接收
+ * 		适用于这对可连接关系的 RestrictInfo 节点列表。
  *
- * restrictlist_ptr makes the routine's API a little grotty, but it saves
- * duplicated calculation of the restrictlist...
+ * restrictlist_ptr 使该例程的 API 有点粗糙，但它避免了重复计算
+ * restrictlist...
  */
 RelOptInfo *
 build_join_rel(PlannerInfo *root,
@@ -803,19 +775,18 @@ build_join_rel(PlannerInfo *root,
 	RelOptInfo *joinrel;
 	List	   *restrictlist;
 
-	/* This function should be used only for join between parents. */
+	/* 此函数应仅用于父关系之间的连接。 */
 	Assert(!IS_OTHER_REL(outer_rel) && !IS_OTHER_REL(inner_rel));
 
 	/*
-	 * See if we already have a joinrel for this set of base rels.
+	 * 查看是否已存在针对这组基本关系的 joinrel。
 	 */
 	joinrel = find_join_rel(root, joinrelids);
 
 	if (joinrel)
 	{
 		/*
-		 * Yes, so we only need to figure the restrictlist for this particular
-		 * pair of component relations.
+		 * 存在，因此我们只需要为这一对组成关系找出 restrictlist。
 		 */
 		if (restrictlist_ptr)
 			*restrictlist_ptr = build_joinrel_restrictlist(root,
@@ -827,13 +798,13 @@ build_join_rel(PlannerInfo *root,
 	}
 
 	/*
-	 * Nope, so make one.
+	 * 不存在，因此创建一个。
 	 */
 	joinrel = makeNode(RelOptInfo);
 	joinrel->reloptkind = RELOPT_JOINREL;
 	joinrel->relids = bms_copy(joinrelids);
 	joinrel->rows = 0;
-	/* cheap startup cost is interesting iff not all tuples to be retrieved */
+	/* 当且仅当并非要获取全部元组时，低启动代价才值得关注 */
 	joinrel->consider_startup = (root->tuple_fraction > 0);
 	joinrel->consider_param_startup = false;
 	joinrel->consider_parallel = false;
@@ -845,13 +816,13 @@ build_join_rel(PlannerInfo *root,
 	joinrel->cheapest_startup_path = NULL;
 	joinrel->cheapest_total_path = NULL;
 	joinrel->cheapest_parameterized_paths = NIL;
-	/* init direct_lateral_relids from children; we'll finish it up below */
+	/* 从子节点初始化 direct_lateral_relids；我们将在下方完成其计算 */
 	joinrel->direct_lateral_relids =
 		bms_union(outer_rel->direct_lateral_relids,
 				  inner_rel->direct_lateral_relids);
 	joinrel->lateral_relids = min_join_parameterization(root, joinrel->relids,
 														outer_rel, inner_rel);
-	joinrel->relid = 0;			/* indicates not a baserel */
+	joinrel->relid = 0;			/* 表明不是基本关系 */
 	joinrel->rtekind = RTE_JOIN;
 	joinrel->min_attr = 0;
 	joinrel->max_attr = 0;
@@ -887,7 +858,7 @@ build_join_rel(PlannerInfo *root,
 	joinrel->baserestrict_min_security = UINT_MAX;
 	joinrel->joininfo = NIL;
 	joinrel->has_eclass_joins = false;
-	joinrel->consider_partitionwise_join = false;	/* might get changed later */
+	joinrel->consider_partitionwise_join = false;	/* 稍后可能会改变 */
 	joinrel->agg_info = NULL;
 	joinrel->grouped_rel = NULL;
 	joinrel->parent = NULL;
@@ -904,17 +875,15 @@ build_join_rel(PlannerInfo *root,
 	joinrel->partexprs = NULL;
 	joinrel->nullable_partexprs = NULL;
 
-	/* Compute information relevant to the foreign relations. */
+	/* 计算与外部关系相关的信息。 */
 	set_foreign_rel_properties(joinrel, outer_rel, inner_rel);
 
 	/*
-	 * Fill the joinrel's tlist with just the Vars and PHVs that need to be
-	 * output from this join (ie, are needed for higher joinclauses or final
-	 * output).
+	 * 仅用需要从此连接输出的 Var 和 PHV（即更高层连接子句或最终输出所需）
+	 * 填充 joinrel 的目标列表。
 	 *
-	 * NOTE: the tlist order for a join rel will depend on which pair of outer
-	 * and inner rels we first try to build it from.  But the contents should
-	 * be the same regardless.
+	 * 注意：连接关系的目标列表顺序将取决于我们最初尝试从哪一对外部关系和
+	 * 内部关系构建它。但无论如何，内容应当相同。
 	 */
 	build_joinrel_tlist(root, joinrel, outer_rel, sjinfo, pushed_down_joins,
 						(sjinfo->jointype == JOIN_FULL));
@@ -923,19 +892,17 @@ build_join_rel(PlannerInfo *root,
 	add_placeholders_to_joinrel(root, joinrel, outer_rel, inner_rel, sjinfo);
 
 	/*
-	 * add_placeholders_to_joinrel also took care of adding the ph_lateral
-	 * sets of any PlaceHolderVars computed here to direct_lateral_relids, so
-	 * now we can finish computing that.  This is much like the computation of
-	 * the transitively-closed lateral_relids in min_join_parameterization,
-	 * except that here we *do* have to consider the added PHVs.
+	 * add_placeholders_to_joinrel 还负责将此处计算的任何 PlaceHolderVar 的
+	 * ph_lateral 集合添加到 direct_lateral_relids，因此现在我们可以完成
+	 * 它的计算。这非常类似于 min_join_parameterization 中传递闭包的
+	 * lateral_relids 计算，只不过这里我们 *必须* 考虑添加的 PHV。
 	 */
 	joinrel->direct_lateral_relids =
 		bms_del_members(joinrel->direct_lateral_relids, joinrel->relids);
 
 	/*
-	 * Construct restrict and join clause lists for the new joinrel. (The
-	 * caller might or might not need the restrictlist, but I need it anyway
-	 * for set_joinrel_size_estimates().)
+	 * 为新的 joinrel 构建约束和连接子句列表。（调用方可能需要也可能不需要
+	 * restrictlist，但无论如何我在 set_joinrel_size_estimates() 中需要它。）
 	 */
 	restrictlist = build_joinrel_restrictlist(root, joinrel,
 											  outer_rel, inner_rel,
@@ -945,30 +912,27 @@ build_join_rel(PlannerInfo *root,
 	build_joinrel_joinlist(joinrel, outer_rel, inner_rel);
 
 	/*
-	 * This is also the right place to check whether the joinrel has any
-	 * pending EquivalenceClass joins.
+	 * 这里也是检查该 joinrel 是否具有任何待处理 EquivalenceClass 连接的
+	 * 合适位置。
 	 */
 	joinrel->has_eclass_joins = has_relevant_eclass_joinclause(root, joinrel);
 
 	/*
-	 * Set estimates of the joinrel's size.
+	 * 设置 joinrel 的大小估算。
 	 */
 	set_joinrel_size_estimates(root, joinrel, outer_rel, inner_rel,
 							   sjinfo, restrictlist);
 
 	/*
-	 * Set the consider_parallel flag if this joinrel could potentially be
-	 * scanned within a parallel worker.  If this flag is false for either
-	 * inner_rel or outer_rel, then it must be false for the joinrel also.
-	 * Even if both are true, there might be parallel-restricted expressions
-	 * in the targetlist or quals.
+	 * 如果该 joinrel 有可能在并行工作进程中扫描，则设置 consider_parallel
+	 * 标志。如果 inner_rel 或 outer_rel 任一的该标志为 false，则 joinrel
+	 * 的该标志也必须为 false。即使两者均为 true，目标列表或限定条件中仍可能
+	 * 存在受并行限制的表达式。
 	 *
-	 * Note that if there are more than two rels in this relation, they could
-	 * be divided between inner_rel and outer_rel in any arbitrary way.  We
-	 * assume this doesn't matter, because we should hit all the same baserels
-	 * and joinclauses while building up to this joinrel no matter which we
-	 * take; therefore, we should make the same decision here however we get
-	 * here.
+	 * 注意，如果该关系中有两个以上的关系，它们可以按任意方式划分在 inner_rel
+	 * 和 outer_rel 之间。我们假设这无关紧要，因为无论走哪条路径，在构建至该
+	 * joinrel 的过程中我们都会遇到所有相同的基本关系和连接子句；因此无论如何
+	 * 到达这里，我们都会做出相同的决定。
 	 */
 	if (inner_rel->consider_parallel && outer_rel->consider_parallel &&
 		is_parallel_safe(root, (Node *) restrictlist) &&
@@ -976,26 +940,24 @@ build_join_rel(PlannerInfo *root,
 		joinrel->consider_parallel = true;
 
 	/*
-	 * Allow a plugin to editorialize on the new joinrel's properties. Actions
-	 * might include altering the size estimate, clearing consider_parallel,
-	 * or adjusting pgs_mask.
+	 * 允许插件对新 joinrel 的属性进行修改。操作可能包括更改大小估算、
+	 * 清除 consider_parallel 或调整 pgs_mask。
 	 */
 	if (joinrel_setup_hook)
 		(*joinrel_setup_hook) (root, joinrel, outer_rel, inner_rel, sjinfo,
 							   restrictlist);
 
-	/* Store the partition information. */
+	/* 存储分区信息。 */
 	build_joinrel_partition_info(root, joinrel, outer_rel, inner_rel, sjinfo,
 								 restrictlist);
 
-	/* Add the joinrel to the PlannerInfo. */
+	/* 将 joinrel 添加到 PlannerInfo。 */
 	add_join_rel(root, joinrel);
 
 	/*
-	 * Also, if dynamic-programming join search is active, add the new joinrel
-	 * to the appropriate sublist.  Note: you might think the Assert on number
-	 * of members should be for equality, but some of the level 1 rels might
-	 * have been joinrels already, so we can only assert <=.
+	 * 此外，如果动态规划连接搜索处于活动状态，则将新的 joinrel 添加到相应
+	 * 的子列表。注意：你可能会认为关于成员数量的断言应该是相等，但某些层级 1
+	 * 的关系可能已经是 joinrel 了，因此我们只能断言 <=。
 	 */
 	if (root->join_rel_level)
 	{
@@ -1010,17 +972,14 @@ build_join_rel(PlannerInfo *root,
 
 /*
  * build_child_join_rel
- *	  Builds RelOptInfo representing join between given two child relations.
+ * 	  构建表示两个给定子关系之间连接的 RelOptInfo。
  *
- * 'outer_rel' and 'inner_rel' are the RelOptInfos of child relations being
- *		joined
- * 'parent_joinrel' is the RelOptInfo representing the join between parent
- *		relations. Some of the members of new RelOptInfo are produced by
- *		translating corresponding members of this RelOptInfo
- * 'restrictlist': list of RestrictInfo nodes that apply to this particular
- *		pair of joinable relations
- * 'sjinfo': child join's join-type details
- * 'nappinfos' and 'appinfos': AppendRelInfo array for child relids
+ * 'outer_rel' 和 'inner_rel' 是正在连接的子关系的 RelOptInfo
+ * 'parent_joinrel' 是表示父关系之间连接的 RelOptInfo。新 RelOptInfo
+ * 		的部分成员通过转换该 RelOptInfo 的相应成员产生
+ * 'restrictlist'：适用于这一对可连接关系的 RestrictInfo 节点列表
+ * 'sjinfo'：子连接的连接类型详细信息
+ * 'nappinfos' 和 'appinfos'：子 relid 的 AppendRelInfo 数组
  */
 RelOptInfo *
 build_child_join_rel(PlannerInfo *root, RelOptInfo *outer_rel,
@@ -1030,17 +989,17 @@ build_child_join_rel(PlannerInfo *root, RelOptInfo *outer_rel,
 {
 	RelOptInfo *joinrel = makeNode(RelOptInfo);
 
-	/* Only joins between "other" relations land here. */
+	/* 只有 "other" 关系之间的连接会到达此处。 */
 	Assert(IS_OTHER_REL(outer_rel) && IS_OTHER_REL(inner_rel));
 
-	/* The parent joinrel should have consider_partitionwise_join set. */
+	/* 父 joinrel 应已设置 consider_partitionwise_join。 */
 	Assert(parent_joinrel->consider_partitionwise_join);
 
 	joinrel->reloptkind = RELOPT_OTHER_JOINREL;
 	joinrel->relids = adjust_child_relids(parent_joinrel->relids,
 										  nappinfos, appinfos);
 	joinrel->rows = 0;
-	/* cheap startup cost is interesting iff not all tuples to be retrieved */
+	/* 当且仅当并非要获取全部元组时，低启动代价才值得关注 */
 	joinrel->consider_startup = (root->tuple_fraction > 0);
 	joinrel->consider_param_startup = false;
 	joinrel->consider_parallel = false;
@@ -1054,7 +1013,7 @@ build_child_join_rel(PlannerInfo *root, RelOptInfo *outer_rel,
 	joinrel->cheapest_parameterized_paths = NIL;
 	joinrel->direct_lateral_relids = NULL;
 	joinrel->lateral_relids = NULL;
-	joinrel->relid = 0;			/* indicates not a baserel */
+	joinrel->relid = 0;			/* 表明不是基本关系 */
 	joinrel->rtekind = RTE_JOIN;
 	joinrel->min_attr = 0;
 	joinrel->max_attr = 0;
@@ -1085,7 +1044,7 @@ build_child_join_rel(PlannerInfo *root, RelOptInfo *outer_rel,
 	joinrel->baserestrictcost.per_tuple = 0;
 	joinrel->joininfo = NIL;
 	joinrel->has_eclass_joins = false;
-	joinrel->consider_partitionwise_join = false;	/* might get changed later */
+	joinrel->consider_partitionwise_join = false;	/* 稍后可能会改变 */
 	joinrel->agg_info = NULL;
 	joinrel->grouped_rel = NULL;
 	joinrel->parent = parent_joinrel;
@@ -1102,64 +1061,60 @@ build_child_join_rel(PlannerInfo *root, RelOptInfo *outer_rel,
 	joinrel->partexprs = NULL;
 	joinrel->nullable_partexprs = NULL;
 
-	/* Compute information relevant to foreign relations. */
+	/* 计算与外部关系相关的信息。 */
 	set_foreign_rel_properties(joinrel, outer_rel, inner_rel);
 
-	/* Set up reltarget struct */
+	/* 设置 reltarget 结构体 */
 	build_child_join_reltarget(root, parent_joinrel, joinrel,
 							   nappinfos, appinfos);
 
-	/* Construct joininfo list. */
+	/* 构建 joininfo 列表。 */
 	joinrel->joininfo = (List *) adjust_appendrel_attrs(root,
 														(Node *) parent_joinrel->joininfo,
 														nappinfos,
 														appinfos);
 
 	/*
-	 * Lateral relids referred in child join will be same as that referred in
-	 * the parent relation.
+	 * 子连接中引用的横向 relid 将与父关系中引用的相同。
 	 */
 	joinrel->direct_lateral_relids = (Relids) bms_copy(parent_joinrel->direct_lateral_relids);
 	joinrel->lateral_relids = (Relids) bms_copy(parent_joinrel->lateral_relids);
 
 	/*
-	 * If the parent joinrel has pending equivalence classes, so does the
-	 * child.
+	 * 如果父 joinrel 具有待处理的等价类，子关系也是如此。
 	 */
 	joinrel->has_eclass_joins = parent_joinrel->has_eclass_joins;
 
-	/* Child joinrel is parallel safe if parent is parallel safe. */
+	/* 如果父关系是并行安全的，则子 joinrel 也是并行安全的。 */
 	joinrel->consider_parallel = parent_joinrel->consider_parallel;
 
-	/* Set estimates of the child-joinrel's size. */
+	/* 设置子 joinrel 的大小估算。 */
 	set_joinrel_size_estimates(root, joinrel, outer_rel, inner_rel,
 							   sjinfo, restrictlist);
 
 	/*
-	 * Allow a plugin to editorialize on the new joinrel's properties. Actions
-	 * might include altering the size estimate, clearing consider_parallel,
-	 * or adjusting pgs_mask. (However, note that clearing consider_parallel
-	 * would be better done in the parent joinrel rather than here.)
+	 * 允许插件对新 joinrel 的属性进行修改。操作可能包括更改大小估算、
+	 * 清除 consider_parallel 或调整 pgs_mask。（不过注意，清除
+	 * consider_parallel 最好在父 joinrel 中完成，而不是这里。）
 	 */
 	if (joinrel_setup_hook)
 		(*joinrel_setup_hook) (root, joinrel, outer_rel, inner_rel, sjinfo,
 							   restrictlist);
 
-	/* Is the join between partitions itself partitioned? */
+	/* 分区之间的连接本身是否已分区？ */
 	build_joinrel_partition_info(root, joinrel, outer_rel, inner_rel, sjinfo,
 								 restrictlist);
 
-	/* We build the join only once. */
+	/* 我们仅构建一次该连接。 */
 	Assert(!find_join_rel(root, joinrel->relids));
 
-	/* Add the relation to the PlannerInfo. */
+	/* 将该关系添加到 PlannerInfo。 */
 	add_join_rel(root, joinrel);
 
 	/*
-	 * We might need EquivalenceClass members corresponding to the child join,
-	 * so that we can represent sort pathkeys for it.  As with children of
-	 * baserels, we shouldn't need this unless there are relevant eclass joins
-	 * (implying that a merge join might be possible) or pathkeys to sort by.
+	 * 我们可能需要对应于该子连接的 EquivalenceClass 成员，以便能够为它表示
+	 * 排序路径键。与基本关系的子关系一样，除非存在相关的等价类连接（意味着
+	 * 可能进行归并连接）或需要据以排序的路径键，否则我们不需要这样做。
 	 */
 	if (joinrel->has_eclass_joins || has_useful_pathkeys(root, parent_joinrel))
 		add_child_join_rel_equivalences(root,
@@ -1172,10 +1127,10 @@ build_child_join_rel(PlannerInfo *root, RelOptInfo *outer_rel,
 /*
  * min_join_parameterization
  *
- * Determine the minimum possible parameterization of a joinrel, that is, the
- * set of other rels it contains LATERAL references to.  We save this value in
- * the join's RelOptInfo.  This function is split out of build_join_rel()
- * because join_is_legal() needs the value to check a prospective join.
+ * 确定 joinrel 的最小可能参数化，即它所包含的 LATERAL 引用指向的
+ * 其他关系集合。我们将该值保存在连接的 RelOptInfo 中。此函数从
+ * build_join_rel() 中拆分出来，因为 join_is_legal() 需要该值来检查
+ * 预期的连接。
  */
 Relids
 min_join_parameterization(PlannerInfo *root,
@@ -1186,17 +1141,15 @@ min_join_parameterization(PlannerInfo *root,
 	Relids		result;
 
 	/*
-	 * Basically we just need the union of the inputs' lateral_relids, less
-	 * whatever is already in the join.
+	 * 基本上我们只需要输入关系的 lateral_relids 并集，再减去已经位于该连接
+	 * 中的关系。
 	 *
-	 * It's not immediately obvious that this is a valid way to compute the
-	 * result, because it might seem that we're ignoring possible lateral refs
-	 * of PlaceHolderVars that are due to be computed at the join but not in
-	 * either input.  However, because create_lateral_join_info() already
-	 * charged all such PHV refs to each member baserel of the join, they'll
-	 * be accounted for already in the inputs' lateral_relids.  Likewise, we
-	 * do not need to worry about doing transitive closure here, because that
-	 * was already accounted for in the original baserel lateral_relids.
+	 * 这是一种有效的计算方法并不是显而易见的，因为看起来我们似乎忽略了
+	 * 预定在该连接处计算、但不在任一输入中计算的 PlaceHolderVar 可能存在
+	 * 的横向引用。然而，由于 create_lateral_join_info() 已经将所有此类
+	 * PHV 引用记在连接的每个成员基本关系上，因此它们已经被计入输入关系的
+	 * lateral_relids 中。同样，我们无需担心在这里执行传递闭包，因为这在
+	 * 最初的基本关系 lateral_relids 中已经考虑过了。
 	 */
 	result = bms_union(outer_rel->lateral_relids, inner_rel->lateral_relids);
 	result = bms_del_members(result, joinrelids);
@@ -1205,55 +1158,49 @@ min_join_parameterization(PlannerInfo *root,
 
 /*
  * build_joinrel_tlist
- *	  Builds a join relation's target list from an input relation.
- *	  (This is invoked twice to handle the two input relations.)
+ * 	  根据一个输入关系构建连接关系的目标列表。
+ * 	  （调用两次以处理两个输入关系。）
  *
- * The join's targetlist includes all Vars of its member relations that
- * will still be needed above the join.  This subroutine adds all such
- * Vars from the specified input rel's tlist to the join rel's tlist.
- * Likewise for any PlaceHolderVars emitted by the input rel.
+ * 连接的目标列表包含其成员关系中在连接上方仍将被需要的所有 Var。
+ * 此子例程将指定输入关系目标列表中所有此类 Var 添加到连接关系的目标
+ * 列表。对于输入关系发出的任何 PlaceHolderVar 也是如此。
  *
- * We also compute the expected width of the join's output, making use
- * of data that was cached at the baserel level by set_rel_width().
+ * 我们还会利用基本关系层级由 set_rel_width() 缓存的数据，计算连接输出
+ * 的预期宽度。
  *
- * Pass can_null as true if the join is an outer join that can null Vars
- * from this input relation.  If so, we will (normally) add the join's relid
- * to the nulling bitmaps of Vars and PHVs bubbled up from the input.
+ * 如果该连接是可能将来自此输入关系的 Var 置空的外连接，则传入
+ * can_null 为 true。如果是这样，我们（通常）会将该连接的 relid 添加到
+ * 从输入向上冒泡的 Var 和 PHV 的置空位图（nulling bitmap）中。
  *
- * When forming an outer join's target list, special handling is needed in
- * case the outer join was commuted with another one per outer join identity 3
- * (see optimizer/README).  We must take steps to ensure that the output Vars
- * have the same nulling bitmaps that they would if the two joins had been
- * done in syntactic order; else they won't match Vars appearing higher in
- * the query tree.  An exception to the match-the-syntactic-order rule is
- * that when an outer join is pushed down into another one's RHS per identity
- * 3, we can't mark its Vars as nulled until the now-upper outer join is also
- * completed.  So we need to do three things:
+ * 构建外连接的目标列表时，如果该外连接依据外连接恒等式 3（参见
+ * optimizer/README）与另一个外连接发生了交换，则需要特殊处理。我们必须
+ * 采取措施，确保输出 Var 的置空位图与两个连接按语法顺序执行时相同；
+ * 否则它们将无法与查询树更高层出现的 Var 匹配。匹配语法顺序规则的一个
+ * 例外是：当一个外连接依据恒等式 3 被下推到另一个外连接的 RHS 中时，
+ * 在如今位于上方的外连接也完成之前，我们不能将其 Var 标记为被置空。
+ * 因此需要做三件事：
  *
- * First, we add the outer join's relid to the nulling bitmap only if the
- * outer join has been completely performed and the Var or PHV actually
- * comes from within the syntactically nullable side(s) of the outer join.
- * This takes care of the possibility that we have transformed
- *		(A leftjoin B on (Pab)) leftjoin C on (Pbc)
- * to
- *		A leftjoin (B leftjoin C on (Pbc)) on (Pab)
- * Here the pushed-down B/C join cannot mark C columns as nulled yet,
- * while the now-upper A/B join must not mark C columns as nulled by itself.
+ * 第一，仅当外连接已完全执行、且 Var 或 PHV 确实来自该外连接语法上
+ * 可空的一侧（或两侧）时，我们才将该外连接的 relid 添加到置空位图。
+ * 这处理了我们可能将
+ * 		(A leftjoin B on (Pab)) leftjoin C on (Pbc)
+ * 转换为
+ * 		A leftjoin (B leftjoin C on (Pbc)) on (Pab)
+ * 的情况。这里被下推的 B/C 连接还不能将 C 列标记为被置空，而如今位于
+ * 上方的 A/B 连接不得将 C 列标记为被它自己置空。
  *
- * Second, perform the same operation for each SpecialJoinInfo listed in
- * pushed_down_joins (which, in this example, would be the B/C join when
- * we are at the now-upper A/B join).  This allows the now-upper join to
- * complete the marking of "C" Vars that now have fully valid values.
+ * 第二，对 pushed_down_joins 中列出的每个 SpecialJoinInfo 执行同样的
+ * 操作（在此例中，当我们处于如今位于上方的 A/B 连接处时，它就是 B/C
+ * 连接）。这使得如今位于上方的连接能够完成对现在已具有完全有效值的
+ * "C" Var 的标记。
  *
- * Third, any relid in sjinfo->commute_above_r that is already part of
- * the joinrel is added to the nulling bitmaps of nullable Vars and PHVs.
- * This takes care of the reverse case where we implement
- *		A leftjoin (B leftjoin C on (Pbc)) on (Pab)
- * as
- *		(A leftjoin B on (Pab)) leftjoin C on (Pbc)
- * The C columns emitted by the B/C join need to be shown as nulled by both
- * the B/C and A/B joins, even though they've not physically traversed the
- * A/B join.
+ * 第三，将 sjinfo->commute_above_r 中已成为 joinrel 一部分的任何 relid
+ * 添加到可空 Var 和 PHV 的置空位图中。这处理了反向情况，即我们将
+ * 		A leftjoin (B leftjoin C on (Pbc)) on (Pab)
+ * 实现为
+ * 		(A leftjoin B on (Pab)) leftjoin C on (Pbc)
+ * B/C 连接发出的 C 列需要显示为同时被 B/C 和 A/B 连接置空，即使它们
+ * 并未在物理上穿过 A/B 连接。
  */
 static void
 build_joinrel_tlist(PlannerInfo *root, RelOptInfo *joinrel,
@@ -1272,25 +1219,24 @@ build_joinrel_tlist(PlannerInfo *root, RelOptInfo *joinrel,
 		Var		   *var = (Var *) lfirst(vars);
 
 		/*
-		 * For a PlaceHolderVar, we have to look up the PlaceHolderInfo.
+		 * 对于 PlaceHolderVar，我们必须查找其 PlaceHolderInfo。
 		 */
 		if (IsA(var, PlaceHolderVar))
 		{
 			PlaceHolderVar *phv = (PlaceHolderVar *) var;
 			PlaceHolderInfo *phinfo = find_placeholder_info(root, phv);
 
-			/* Is it still needed above this joinrel? */
+			/* 在该 joinrel 上方是否仍需要它？ */
 			if (bms_nonempty_difference(phinfo->ph_needed, relids))
 			{
 				/*
-				 * Yup, add it to the output.  If this join potentially nulls
-				 * this input, we have to update the PHV's phnullingrels,
-				 * which means making a copy.
+				 * 是的，将其添加到输出。如果该连接可能会置空此输入，我们必须更新
+				 * PHV 的 phnullingrels，这意味着需要制作一份副本。
 				 */
 				if (can_null)
 				{
 					phv = copyObject(phv);
-					/* See comments above to understand this logic */
+					/* 参阅上方注释以理解此逻辑 */
 					if (sjinfo->ojrelid != 0 &&
 						bms_is_member(sjinfo->ojrelid, relids) &&
 						(bms_is_subset(phv->phrels, sjinfo->syn_righthand) ||
@@ -1315,16 +1261,15 @@ build_joinrel_tlist(PlannerInfo *root, RelOptInfo *joinrel,
 
 				joinrel->reltarget->exprs = lappend(joinrel->reltarget->exprs,
 													phv);
-				/* Bubbling up the precomputed result has cost zero */
+				/* 将预计算结果向上冒泡的代价为零 */
 				tuple_width += phinfo->ph_width;
 			}
 			continue;
 		}
 
 		/*
-		 * Otherwise, anything in a baserel or joinrel targetlist ought to be
-		 * a Var.  (More general cases can only appear in appendrel child
-		 * rels, which will never be seen here.)
+		 * 否则，基本关系或连接关系目标列表中的任何项都应当是 Var。
+		 * （更一般的情况只会出现在 appendrel 子关系中，这里永远不会看到它们。）
 		 */
 		if (!IsA(var, Var))
 			elog(ERROR, "unexpected node type in rel targetlist: %d",
@@ -1332,11 +1277,11 @@ build_joinrel_tlist(PlannerInfo *root, RelOptInfo *joinrel,
 
 		if (var->varno == ROWID_VAR)
 		{
-			/* UPDATE/DELETE/MERGE row identity vars are always needed */
+			/* UPDATE/DELETE/MERGE 行标识变量始终是必需的 */
 			RowIdentityVarInfo *ridinfo = (RowIdentityVarInfo *)
 				list_nth(root->row_identity_vars, var->varattno - 1);
 
-			/* Update reltarget width estimate from RowIdentityVarInfo */
+			/* 根据 RowIdentityVarInfo 更新 reltarget 宽度估算 */
 			tuple_width += ridinfo->rowidwidth;
 		}
 		else
@@ -1344,28 +1289,27 @@ build_joinrel_tlist(PlannerInfo *root, RelOptInfo *joinrel,
 			RelOptInfo *baserel;
 			int			ndx;
 
-			/* Get the Var's original base rel */
+			/* 获取 Var 所属的原始基本关系 */
 			baserel = find_base_rel(root, var->varno);
 
-			/* Is it still needed above this joinrel? */
+			/* 在该 joinrel 上方是否仍需要它？ */
 			ndx = var->varattno - baserel->min_attr;
 			if (!bms_nonempty_difference(baserel->attr_needed[ndx], relids))
-				continue;		/* nope, skip it */
+				continue;		/* 不再需要，跳过 */
 
-			/* Update reltarget width estimate from baserel's attr_widths */
+			/* 根据基本关系的 attr_widths 更新 reltarget 宽度估算 */
 			tuple_width += baserel->attr_widths[ndx];
 		}
 
 		/*
-		 * Add the Var to the output.  If this join potentially nulls this
-		 * input, we have to update the Var's varnullingrels, which means
-		 * making a copy.  But note that we don't ever add nullingrel bits to
-		 * row identity Vars (cf. comments in setrefs.c).
+		 * 将该 Var 添加到输出中。如果此连接可能会置空该输入，我们必须更新 Var
+		 * 的 varnullingrels，这意味着需要制作一份副本。但注意我们从不向行标识
+		 * Var 添加 nullingrel 位（参见 setrefs.c 中的注释）。
 		 */
 		if (can_null && var->varno != ROWID_VAR)
 		{
 			var = copyObject(var);
-			/* See comments above to understand this logic */
+			/* 参阅上方注释以理解此逻辑 */
 			if (sjinfo->ojrelid != 0 &&
 				bms_is_member(sjinfo->ojrelid, relids) &&
 				(bms_is_member(var->varno, sjinfo->syn_righthand) ||
@@ -1391,7 +1335,7 @@ build_joinrel_tlist(PlannerInfo *root, RelOptInfo *joinrel,
 		joinrel->reltarget->exprs = lappend(joinrel->reltarget->exprs,
 											var);
 
-		/* Vars have cost zero, so no need to adjust reltarget->cost */
+		/* Var 的代价为零，因此无需调整 reltarget->cost */
 	}
 
 	joinrel->reltarget->width = clamp_width_est(tuple_width);
@@ -1400,45 +1344,37 @@ build_joinrel_tlist(PlannerInfo *root, RelOptInfo *joinrel,
 /*
  * build_joinrel_restrictlist
  * build_joinrel_joinlist
- *	  These routines build lists of restriction and join clauses for a
- *	  join relation from the joininfo lists of the relations it joins.
+ * 	  这些例程根据被连接关系的 joininfo 列表，为连接关系构建约束子句
+ * 	  和连接子句列表。
  *
- *	  These routines are separate because the restriction list must be
- *	  built afresh for each pair of input sub-relations we consider, whereas
- *	  the join list need only be computed once for any join RelOptInfo.
- *	  The join list is fully determined by the set of rels making up the
- *	  joinrel, so we should get the same results (up to ordering) from any
- *	  candidate pair of sub-relations.  But the restriction list is whatever
- *	  is not handled in the sub-relations, so it depends on which
- *	  sub-relations are considered.
+ * 	  这些例程之所以分开，是因为约束列表必须为我们考虑的每一对输入
+ * 	  子关系重新构建，而连接列表对于任意连接 RelOptInfo 只需计算一次。
+ * 	  连接列表完全由构成 joinrel 的关系集合决定，因此从任意候选子关系对
+ * 	  都应得到相同的结果（顺序除外）。但约束列表是子关系中未处理的所有
+ * 	  子句，因此它取决于所考虑的子关系对。
  *
- *	  If a join clause from an input relation refers to base+OJ rels still not
- *	  present in the joinrel, then it is still a join clause for the joinrel;
- *	  we put it into the joininfo list for the joinrel.  Otherwise,
- *	  the clause is now a restrict clause for the joined relation, and we
- *	  return it to the caller of build_joinrel_restrictlist() to be stored in
- *	  join paths made from this pair of sub-relations.  (It will not need to
- *	  be considered further up the join tree.)
+ * 	  如果来自输入关系的连接子句引用了尚未存在于 joinrel 中的基本关系+
+ * 	  外连接关系，那么它对于该 joinrel 仍然是连接子句；我们将其放入
+ * 	  joinrel 的 joininfo 列表中。否则，该子句现在是该连接关系的约束
+ * 	  子句，我们将其返回给 build_joinrel_restrictlist() 的调用方，以存储
+ * 	  在由这对子关系构建的连接路径中。（它将无需在连接树上方继续考虑。）
  *
- *	  In many cases we will find the same RestrictInfos in both input
- *	  relations' joinlists, so be careful to eliminate duplicates.
- *	  Pointer equality should be a sufficient test for dups, since all
- *	  the various joinlist entries ultimately refer to RestrictInfos
- *	  pushed into them by distribute_restrictinfo_to_rels().
+ * 	  在很多情况下，我们会在两个输入关系的连接列表中发现相同的
+ * 	  RestrictInfo，因此务必去除重复项。指针相等性应该足以测试重复项，
+ * 	  因为所有不同的连接列表条目最终都指向由 distribute_restrictinfo_to_rels()
+ * 	  推入其中的 RestrictInfo。
  *
- * 'joinrel' is a join relation node
- * 'outer_rel' and 'inner_rel' are a pair of relations that can be joined
- *		to form joinrel.
- * 'sjinfo': join context info
+ * 'joinrel' 是一个连接关系节点
+ * 'outer_rel' 和 'inner_rel' 是可连接以形成 joinrel 的一对关系。
+ * 'sjinfo'：连接上下文信息
  *
- * build_joinrel_restrictlist() returns a list of relevant restrictinfos,
- * whereas build_joinrel_joinlist() stores its results in the joinrel's
- * joininfo list.  One or the other must accept each given clause!
+ * build_joinrel_restrictlist() 返回相关 restrictinfo 的列表，而
+ * build_joinrel_joinlist() 将其结果存储在 joinrel 的 joininfo 列表中。
+ * 这两者之一必须接收每一条给定的子句！
  *
- * NB: Formerly, we made deep(!) copies of each input RestrictInfo to pass
- * up to the join relation.  I believe this is no longer necessary, because
- * RestrictInfo nodes are no longer context-dependent.  Instead, just include
- * the original nodes in the lists made for the join relation.
+ * 注意：以前，我们对每个输入的 RestrictInfo 都制作深（!）拷贝以传递给
+ * 连接关系。我认为这不再有必要，因为 RestrictInfo 节点不再依赖上下文。
+ * 相反，只需在为连接关系构建的列表中包含原始节点即可。
  */
 static List *
 build_joinrel_restrictlist(PlannerInfo *root,
@@ -1453,9 +1389,8 @@ build_joinrel_restrictlist(PlannerInfo *root,
 	both_input_relids = bms_union(outer_rel->relids, inner_rel->relids);
 
 	/*
-	 * Collect all the clauses that syntactically belong at this level,
-	 * eliminating any duplicates (important since we will see many of the
-	 * same clauses arriving from both input relations).
+	 * 收集语法上属于此层级的所有子句，并去除所有重复项（这很重要，因为
+	 * 我们会看到很多相同的子句同时来自两个输入关系）。
 	 */
 	result = subbuild_joinrel_restrictlist(root, joinrel, outer_rel,
 										   both_input_relids, NIL);
@@ -1463,9 +1398,8 @@ build_joinrel_restrictlist(PlannerInfo *root,
 										   both_input_relids, result);
 
 	/*
-	 * Add on any clauses derived from EquivalenceClasses.  These cannot be
-	 * redundant with the clauses in the joininfo lists, so don't bother
-	 * checking.
+	 * 加上所有从 EquivalenceClass 派生的子句。这些子句不可能与 joininfo
+	 * 列表中的子句冗余，因此无需费心检查。
 	 */
 	result = list_concat(result,
 						 generate_join_implied_equalities(root,
@@ -1485,9 +1419,8 @@ build_joinrel_joinlist(RelOptInfo *joinrel,
 	List	   *result;
 
 	/*
-	 * Collect all the clauses that syntactically belong above this level,
-	 * eliminating any duplicates (important since we will see many of the
-	 * same clauses arriving from both input relations).
+	 * 收集语法上属于此层级上方的所有子句，并去除所有重复项（这很重要，
+	 * 因为我们会看到很多相同的子句同时来自两个输入关系）。
 	 */
 	result = subbuild_joinrel_joinlist(joinrel, outer_rel->joininfo, NIL);
 	result = subbuild_joinrel_joinlist(joinrel, inner_rel->joininfo, result);
@@ -1511,13 +1444,10 @@ subbuild_joinrel_restrictlist(PlannerInfo *root,
 		if (bms_is_subset(rinfo->required_relids, joinrel->relids))
 		{
 			/*
-			 * This clause should become a restriction clause for the joinrel,
-			 * since it refers to no outside rels.  However, if it's a clone
-			 * clause then it might be too late to evaluate it, so we have to
-			 * check.  (If it is too late, just ignore the clause, taking it
-			 * on faith that another clone was or will be selected.)  Clone
-			 * clauses should always be outer-join clauses, so we compare
-			 * against both_input_relids.
+			 * 该子句应当成为 joinrel 的约束子句，因为它不引用任何外部关系。
+			 * 然而，如果它是克隆子句，那么此时求值可能为时已晚，因此我们必须检查。
+			 * （如果太晚了，就忽略该子句，相信另一个克隆子句已被或将被选中。）
+			 * 克隆子句始终应当是外连接子句，因此我们与 both_input_relids 进行比较。
 			 */
 			if (rinfo->has_clone || rinfo->is_clone)
 			{
@@ -1530,11 +1460,9 @@ subbuild_joinrel_restrictlist(PlannerInfo *root,
 			else
 			{
 				/*
-				 * For non-clone clauses, we just Assert it's OK.  These might
-				 * be either join or filter clauses; if it's a join clause
-				 * then it should not refer to the current join's output.
-				 * (There is little point in checking incompatible_relids,
-				 * because it'll be NULL.)
+				 * 对于非克隆子句，我们只需断言它是正确的。这些子句可能是连接子句，
+				 * 也可能是过滤子句；如果是连接子句，那么它不应引用当前连接的输出。
+				 * （检查 incompatible_relids 没什么意义，因为它将为 NULL。）
 				 */
 				Assert(RINFO_IS_PUSHED_DOWN(rinfo, joinrel->relids) ||
 					   bms_is_subset(rinfo->required_relids,
@@ -1542,18 +1470,15 @@ subbuild_joinrel_restrictlist(PlannerInfo *root,
 			}
 
 			/*
-			 * OK, so add it to the list, being careful to eliminate
-			 * duplicates.  (Since RestrictInfo nodes in different joinlists
-			 * will have been multiply-linked rather than copied, pointer
-			 * equality should be a sufficient test.)
+			 * 好的，将其添加到列表中，注意去除重复项。（由于不同连接列表中的
+			 * RestrictInfo 节点是多重链接而非复制的，指针相等性应足以作为测试。）
 			 */
 			new_restrictlist = list_append_unique_ptr(new_restrictlist, rinfo);
 		}
 		else
 		{
 			/*
-			 * This clause is still a join clause at this level, so we ignore
-			 * it in this routine.
+			 * 该子句在此层级仍然是连接子句，因此我们在此例程中忽略它。
 			 */
 		}
 	}
@@ -1568,7 +1493,7 @@ subbuild_joinrel_joinlist(RelOptInfo *joinrel,
 {
 	ListCell   *l;
 
-	/* Expected to be called only for join between parent relations. */
+	/* 预期仅针对父关系之间的连接调用。 */
 	Assert(joinrel->reloptkind == RELOPT_JOINREL);
 
 	foreach(l, joininfo_list)
@@ -1578,19 +1503,16 @@ subbuild_joinrel_joinlist(RelOptInfo *joinrel,
 		if (bms_is_subset(rinfo->required_relids, joinrel->relids))
 		{
 			/*
-			 * This clause becomes a restriction clause for the joinrel, since
-			 * it refers to no outside rels.  So we can ignore it in this
-			 * routine.
+			 * 该子句成为 joinrel 的约束子句，因为它不引用任何外部关系。因此我们
+			 * 可以在此例程中忽略它。
 			 */
 		}
 		else
 		{
 			/*
-			 * This clause is still a join clause at this level, so add it to
-			 * the new joininfo list, being careful to eliminate duplicates.
-			 * (Since RestrictInfo nodes in different joinlists will have been
-			 * multiply-linked rather than copied, pointer equality should be
-			 * a sufficient test.)
+			 * 该子句在此层级仍然是连接子句，因此将其添加到新的 joininfo 列表中，
+			 * 注意去除重复项。（由于不同连接列表中的 RestrictInfo 节点是多重链接
+			 * 而非复制的，指针相等性应足以作为测试。）
 			 */
 			new_joininfo = list_append_unique_ptr(new_joininfo, rinfo);
 		}
@@ -1602,16 +1524,15 @@ subbuild_joinrel_joinlist(RelOptInfo *joinrel,
 
 /*
  * fetch_upper_rel
- *		Build a RelOptInfo describing some post-scan/join query processing,
- *		or return a pre-existing one if somebody already built it.
+ * 		构建一个描述扫描/连接之后某类查询处理的 RelOptInfo，或者如果
+ * 		已经有人构建过它，则返回已有的那个。
  *
- * An "upper" relation is identified by an UpperRelationKind and a Relids set.
- * The meaning of the Relids set is not specified here, and very likely will
- * vary for different relation kinds.
+ * "upper"（上层）关系由一个 UpperRelationKind 和一个 Relids 集合标识。
+ * Relids 集合的含义未在此处指定，并且很可能因关系种类而异。
  *
- * Most of the fields in an upper-level RelOptInfo are not used and are not
- * set here (though makeNode should ensure they're zeroes).  We basically only
- * care about fields that are of interest to add_path() and set_cheapest().
+ * 上层 RelOptInfo 中的大部分字段未被使用，也未在此处设置（不过 makeNode
+ * 应确保它们为零）。我们基本上只关心 add_path() 和 set_cheapest() 感兴趣
+ * 的字段。
  */
 RelOptInfo *
 fetch_upper_rel(PlannerInfo *root, UpperRelationKind kind, Relids relids)
@@ -1620,13 +1541,12 @@ fetch_upper_rel(PlannerInfo *root, UpperRelationKind kind, Relids relids)
 	ListCell   *lc;
 
 	/*
-	 * For the moment, our indexing data structure is just a List for each
-	 * relation kind.  If we ever get so many of one kind that this stops
-	 * working well, we can improve it.  No code outside this function should
-	 * assume anything about how to find a particular upperrel.
+	 * 目前，我们的索引数据结构仅仅是每种关系类型对应一个 List。如果将来某种
+	 * 类型的数量多到这种方式表现不佳，我们可以加以改进。此函数之外的任何代码
+	 * 都不应假定如何查找某个特定的 upperrel。
 	 */
 
-	/* If we already made this upperrel for the query, return it */
+	/* 如果已经为该查询创建了这个 upperrel，则返回它 */
 	foreach(lc, root->upper_rels[kind])
 	{
 		upperrel = (RelOptInfo *) lfirst(lc);
@@ -1640,10 +1560,10 @@ fetch_upper_rel(PlannerInfo *root, UpperRelationKind kind, Relids relids)
 	upperrel->relids = bms_copy(relids);
 	upperrel->pgs_mask = root->glob->default_pgs_mask;
 
-	/* cheap startup cost is interesting iff not all tuples to be retrieved */
+	/* 当且仅当并非要获取全部元组时，低启动代价才值得关注 */
 	upperrel->consider_startup = (root->tuple_fraction > 0);
 	upperrel->consider_param_startup = false;
-	upperrel->consider_parallel = false;	/* might get changed later */
+	upperrel->consider_parallel = false;	/* 稍后可能会改变 */
 	upperrel->reltarget = create_empty_pathtarget();
 	upperrel->pathlist = NIL;
 	upperrel->cheapest_startup_path = NULL;
@@ -1658,11 +1578,10 @@ fetch_upper_rel(PlannerInfo *root, UpperRelationKind kind, Relids relids)
 
 /*
  * find_childrel_parents
- *		Compute the set of parent relids of an appendrel child rel.
+ * 		计算 appendrel 子关系的父 relid 集合。
  *
- * Since appendrels can be nested, a child could have multiple levels of
- * appendrel ancestors.  This function computes a Relids set of all the
- * parent relation IDs.
+ * 由于 appendrel 可以嵌套，子关系可能拥有多层 appendrel 祖先。此函数
+ * 计算所有父关系 ID 构成的 Relids 集合。
  */
 Relids
 find_childrel_parents(PlannerInfo *root, RelOptInfo *rel)
@@ -1679,7 +1598,7 @@ find_childrel_parents(PlannerInfo *root, RelOptInfo *rel)
 
 		result = bms_add_member(result, prelid);
 
-		/* traverse up to the parent rel, loop if it's also a child rel */
+		/* 向上遍历到父关系；如果父关系也是子关系，则继续循环 */
 		rel = find_base_rel(root, prelid);
 	} while (rel->reloptkind == RELOPT_OTHER_MEMBER_REL);
 
@@ -1691,14 +1610,11 @@ find_childrel_parents(PlannerInfo *root, RelOptInfo *rel)
 
 /*
  * get_baserel_parampathinfo
- *		Get the ParamPathInfo for a parameterized path for a base relation,
- *		constructing one if we don't have one already.
+ * 		获取基本关系参数化路径的 ParamPathInfo；如果尚不存在，则构建一个。
  *
- * This centralizes estimating the rowcounts for parameterized paths.
- * We need to cache those to be sure we use the same rowcount for all paths
- * of the same parameterization for a given rel.  This is also a convenient
- * place to determine which movable join clauses the parameterized path will
- * be responsible for evaluating.
+ * 这将参数化路径的行数估算集中处理。我们需要缓存这些估算值，以确保
+ * 对给定关系中具有相同参数化的所有路径使用相同的行数。这里也是确定
+ * 参数化路径将负责求值哪些可移动连接子句的方便位置。
  */
 ParamPathInfo *
 get_baserel_parampathinfo(PlannerInfo *root, RelOptInfo *baserel,
@@ -1712,22 +1628,21 @@ get_baserel_parampathinfo(PlannerInfo *root, RelOptInfo *baserel,
 	double		rows;
 	ListCell   *lc;
 
-	/* If rel has LATERAL refs, every path for it should account for them */
+	/* 如果关系有 LATERAL 引用，则它的每条路径都应考虑这些引用 */
 	Assert(bms_is_subset(baserel->lateral_relids, required_outer));
 
-	/* Unparameterized paths have no ParamPathInfo */
+	/* 非参数化路径没有 ParamPathInfo */
 	if (bms_is_empty(required_outer))
 		return NULL;
 
 	Assert(!bms_overlap(baserel->relids, required_outer));
 
-	/* If we already have a PPI for this parameterization, just return it */
+	/* 如果该参数化已经有了 PPI，直接返回它 */
 	if ((ppi = find_param_path_info(baserel, required_outer)))
 		return ppi;
 
 	/*
-	 * Identify all joinclauses that are movable to this base rel given this
-	 * parameterization.
+	 * 找出在给定此参数化下可移动到该基本关系的所有连接子句。
 	 */
 	joinrelids = bms_union(baserel->relids, required_outer);
 	pclauses = NIL;
@@ -1742,25 +1657,20 @@ get_baserel_parampathinfo(PlannerInfo *root, RelOptInfo *baserel,
 			continue;
 
 		/*
-		 * If it's a clone clause, drop variants that are incompatible with an
-		 * outer join already computed below the point of evaluation; some
-		 * other variant is the right one to apply.
+		 * 如果是克隆子句，则丢弃与已在求值点下方计算过的某个外连接不兼容的
+		 * 变体；其他某个变体才是应当应用的正确变体。
 		 *
-		 * Multiple variants can survive that test under one parameterization,
-		 * but only when they are parse-tree identical, which happens when a
-		 * commuting outer join nulls no Var actually referenced by the
-		 * clause.  (Otherwise, a variant's extra nullingrels put that outer
-		 * join into its clause_relids, so being movable here means the join
-		 * is part of the parameterization, and the lesser variant is rejected
-		 * above.)  Identical variants still differ in required_relids and
-		 * incompatible_relids, and join-level clause selection needs all of
-		 * them: each is the sole legal choice in some join order.  Here,
-		 * though, that distinction is not meaningful, since the same
-		 * ParamPathInfo serves every join order that can use the path, and an
-		 * identical variant is correct in any of them.  So enforce just the
-		 * first survivor, identifying later ones by matching rinfo_serial;
-		 * enforcing them too would waste execution effort and apply the
-		 * clause's selectivity multiple times.
+		 * 在同一种参数化下可能有多个变体通过该测试，但仅当它们在语法解析树上
+		 * 完全相同时才会如此，这种情况发生在可交换的外连接未置空该子句实际
+		 * 引用的任何 Var 时。（否则，变体多出的 nullingrels 会将该外连接放入
+		 * 其 clause_relids 中，因此能够移动到此处意味着该连接属于参数化的一部分，
+		 * 而较小的变体会在上方被拒绝。）完全相同的变体在 required_relids 和
+		 * incompatible_relids 上仍有差异，并且连接层级的子句选择需要它们全部：
+		 * 每一个都是某种连接顺序下唯一合法的选择。不过在此处，这种区分没有意义，
+		 * 因为同一个 ParamPathInfo 服务于所有能够使用该路径的连接顺序，而完全
+		 * 相同的变体在任何顺序下都是正确的。因此只需强制执行第一个留存的变体，
+		 * 通过匹配 rinfo_serial 来识别后续变体；同时强制执行它们既浪费执行开销，
+		 * 又会多次应用该子句的选择率。
 		 */
 		if (rinfo->has_clone || rinfo->is_clone)
 		{
@@ -1775,10 +1685,9 @@ get_baserel_parampathinfo(PlannerInfo *root, RelOptInfo *baserel,
 	}
 
 	/*
-	 * Add in joinclauses generated by EquivalenceClasses, too, folding their
-	 * serial numbers into pserials.  (These clauses necessarily satisfy
-	 * join_clause_is_movable_into; but in assert-enabled builds, let's verify
-	 * that.)
+	 * 也将由 EquivalenceClass 生成的连接子句加入进来，将其序列号并入
+	 * pserials。（这些子句必然满足 join_clause_is_movable_into；但在启用
+	 * 断言的构建中，还是验证一下吧。）
 	 */
 	eqclauses = generate_join_implied_equalities(root,
 												 joinrelids,
@@ -1796,10 +1705,10 @@ get_baserel_parampathinfo(PlannerInfo *root, RelOptInfo *baserel,
 	}
 	pclauses = list_concat(pclauses, eqclauses);
 
-	/* Estimate the number of rows returned by the parameterized scan */
+	/* 估算该参数化扫描返回的行数 */
 	rows = get_parameterized_baserel_size(root, baserel, pclauses);
 
-	/* And now we can build the ParamPathInfo */
+	/* 现在我们可以构建 ParamPathInfo 了 */
 	ppi = makeNode(ParamPathInfo);
 	ppi->ppi_req_outer = required_outer;
 	ppi->ppi_rows = rows;
@@ -1812,31 +1721,25 @@ get_baserel_parampathinfo(PlannerInfo *root, RelOptInfo *baserel,
 
 /*
  * get_joinrel_parampathinfo
- *		Get the ParamPathInfo for a parameterized path for a join relation,
- *		constructing one if we don't have one already.
+ * 		获取连接关系参数化路径的 ParamPathInfo；如果尚不存在，则构建一个。
  *
- * This centralizes estimating the rowcounts for parameterized paths.
- * We need to cache those to be sure we use the same rowcount for all paths
- * of the same parameterization for a given rel.  This is also a convenient
- * place to determine which movable join clauses the parameterized path will
- * be responsible for evaluating.
+ * 这将参数化路径的行数估算集中处理。我们需要缓存这些估算值，以确保
+ * 对给定关系中具有相同参数化的所有路径使用相同的行数。这里也是确定
+ * 参数化路径将负责求值哪些可移动连接子句的方便位置。
  *
- * outer_path and inner_path are a pair of input paths that can be used to
- * construct the join, and restrict_clauses is the list of regular join
- * clauses (including clauses derived from EquivalenceClasses) that must be
- * applied at the join node when using these inputs.
+ * outer_path 和 inner_path 是可用于构建连接的一对输入路径，而
+ * restrict_clauses 是使用这些输入时必须在连接节点处应用的常规连接子句
+ * （包括从 EquivalenceClass 派生的子句）列表。
  *
- * Unlike the situation for base rels, the set of movable join clauses to be
- * enforced at a join varies with the selected pair of input paths, so we
- * must calculate that and pass it back, even if we already have a matching
- * ParamPathInfo.  We handle this by adding any clauses moved down to this
- * join to *restrict_clauses, which is an in/out parameter.  (The addition
- * is done in such a way as to not modify the passed-in List structure.)
+ * 与基本关系的情况不同，在连接处要强制执行的可移动连接子句集合会随所选
+ * 输入路径对而变化，因此即使我们已经有了匹配的 ParamPathInfo，也必须
+ * 计算该集合并返回它。我们通过将下移到此连接的所有子句添加到输入/输出
+ * 参数 *restrict_clauses 中来处理这一点。（添加方式不会修改传入的 List
+ * 结构。）
  *
- * Note: when considering a nestloop join, the caller must have removed from
- * restrict_clauses any movable clauses that are themselves scheduled to be
- * pushed into the right-hand path.  We do not do that here since it's
- * unnecessary for other join types.
+ * 注意：在考虑嵌套循环连接时，调用方必须已从 restrict_clauses 中移除了
+ * 所有本身预定推入右侧路径的可移动子句。由于其他连接类型不需要这样做，
+ * 我们不在此处处理。
  */
 ParamPathInfo *
 get_joinrel_parampathinfo(PlannerInfo *root, RelOptInfo *joinrel,
@@ -1857,35 +1760,32 @@ get_joinrel_parampathinfo(PlannerInfo *root, RelOptInfo *joinrel,
 	double		rows;
 	ListCell   *lc;
 
-	/* If rel has LATERAL refs, every path for it should account for them */
+	/* 如果关系有 LATERAL 引用，则它的每条路径都应考虑这些引用 */
 	Assert(bms_is_subset(joinrel->lateral_relids, required_outer));
 
-	/* Unparameterized paths have no ParamPathInfo or extra join clauses */
+	/* 非参数化路径没有 ParamPathInfo 或额外的连接子句 */
 	if (bms_is_empty(required_outer))
 		return NULL;
 
 	Assert(!bms_overlap(joinrel->relids, required_outer));
 
 	/*
-	 * Identify all joinclauses that are movable to this join rel given this
-	 * parameterization.  These are the clauses that are movable into this
-	 * join, but not movable into either input path.  Treat an unparameterized
-	 * input path as not accepting parameterized clauses (because it won't,
-	 * per the shortcut exit above), even though the joinclause movement rules
-	 * might allow the same clauses to be moved into a parameterized path for
-	 * that rel.
+	 * 找出在给定此参数化下可移动到该连接关系的所有连接子句。这些子句可以
+	 * 移动到此连接，但不能移动到任一输入路径。将非参数化输入路径视为不接受
+	 * 参数化子句（按上面的快捷退出逻辑，它确实不会接受），即使连接子句移动
+	 * 规则可能允许将同样的子句移动到该关系的参数化路径中。
 	 */
 	join_and_req = bms_union(joinrel->relids, required_outer);
 	if (outer_path->param_info)
 		outer_and_req = bms_union(outer_path->parent->relids,
 								  PATH_REQ_OUTER(outer_path));
 	else
-		outer_and_req = NULL;	/* outer path does not accept parameters */
+		outer_and_req = NULL;	/* 外侧路径不接受参数 */
 	if (inner_path->param_info)
 		inner_and_req = bms_union(inner_path->parent->relids,
 								  PATH_REQ_OUTER(inner_path));
 	else
-		inner_and_req = NULL;	/* inner path does not accept parameters */
+		inner_and_req = NULL;	/* 内侧路径不接受参数 */
 
 	pclauses = NIL;
 	pserials = NULL;
@@ -1904,7 +1804,7 @@ get_joinrel_parampathinfo(PlannerInfo *root, RelOptInfo *joinrel,
 										inner_and_req))
 			continue;
 
-		/* As above, apply only one variant of a clone clause */
+		/* 如上所述，克隆子句仅应用一个变体 */
 		if (rinfo->has_clone || rinfo->is_clone)
 		{
 			if (bms_overlap(rinfo->incompatible_relids, join_and_req))
@@ -1917,13 +1817,13 @@ get_joinrel_parampathinfo(PlannerInfo *root, RelOptInfo *joinrel,
 		pserials = bms_add_member(pserials, rinfo->rinfo_serial);
 	}
 
-	/* Consider joinclauses generated by EquivalenceClasses, too */
+	/* 同样考虑由 EquivalenceClass 生成的连接子句 */
 	eclauses = generate_join_implied_equalities(root,
 												join_and_req,
 												required_outer,
 												joinrel,
 												NULL);
-	/* We only want ones that aren't movable to lower levels */
+	/* 我们只需要那些不能移动到更低层级的子句 */
 	dropped_ecs = NIL;
 	foreach(lc, eclauses)
 	{
@@ -1935,12 +1835,12 @@ get_joinrel_parampathinfo(PlannerInfo *root, RelOptInfo *joinrel,
 		if (join_clause_is_movable_into(rinfo,
 										outer_path->parent->relids,
 										outer_and_req))
-			continue;			/* drop if movable into LHS */
+			continue;			/* 如果可移动到 LHS 则丢弃 */
 		if (join_clause_is_movable_into(rinfo,
 										inner_path->parent->relids,
 										inner_and_req))
 		{
-			/* drop if movable into RHS, but remember EC for use below */
+			/* 如果可移动到 RHS 则丢弃，但记住 EC 以供下方使用 */
 			Assert(rinfo->left_ec == rinfo->right_ec);
 			dropped_ecs = lappend(dropped_ecs, rinfo->left_ec);
 			continue;
@@ -1949,40 +1849,30 @@ get_joinrel_parampathinfo(PlannerInfo *root, RelOptInfo *joinrel,
 	}
 
 	/*
-	 * EquivalenceClasses are harder to deal with than we could wish, because
-	 * of the fact that a given EC can generate different clauses depending on
-	 * context.  Suppose we have an EC {X.X, Y.Y, Z.Z} where X and Y are the
-	 * LHS and RHS of the current join and Z is in required_outer, and further
-	 * suppose that the inner_path is parameterized by both X and Z.  The code
-	 * above will have produced either Z.Z = X.X or Z.Z = Y.Y from that EC,
-	 * and in the latter case will have discarded it as being movable into the
-	 * RHS.  However, the EC machinery might have produced either Y.Y = X.X or
-	 * Y.Y = Z.Z as the EC enforcement clause within the inner_path; it will
-	 * not have produced both, and we can't readily tell from here which one
-	 * it did pick.  If we add no clause to this join, we'll end up with
-	 * insufficient enforcement of the EC; either Z.Z or X.X will fail to be
-	 * constrained to be equal to the other members of the EC.  (When we come
-	 * to join Z to this X/Y path, we will certainly drop whichever EC clause
-	 * is generated at that join, so this omission won't get fixed later.)
+	 * EquivalenceClass 处理起来比我们希望的更麻烦，因为给定的 EC 可以根据
+	 * 上下文生成不同的子句。假设我们有一个 EC {X.X, Y.Y, Z.Z}，其中 X 和 Y
+	 * 分别是当前连接的 LHS 和 RHS，Z 在 required_outer 中，并进一步假设
+	 * inner_path 由 X 和 Z 共同参数化。上面的代码会从该 EC 生成 Z.Z = X.X 或
+	 * Z.Z = Y.Y，在后一种情况下会因为它可以移动到 RHS 而将其丢弃。然而，
+	 * EC 机制在 inner_path 内部可能生成了 Y.Y = X.X 或 Y.Y = Z.Z 作为 EC
+	 * 强制子句；它不会同时生成两者，而我们在这里很难分辨它到底选了哪一个。
+	 * 如果不在当前连接添加任何子句，最终对 EC 的强制执行就会不足；Z.Z 或 X.X
+	 * 将无法被约束为等于该 EC 的其他成员。（当我们接下来将 Z 连接到此 X/Y
+	 * 路径时，我们肯定会丢弃在该连接处生成的任意 EC 子句，因此这个遗漏稍后
+	 * 不会得到修复。）
 	 *
-	 * To handle this, for each EC we discarded such a clause from, try to
-	 * generate a clause connecting the required_outer rels to the join's LHS
-	 * ("Z.Z = X.X" in the terms of the above example).  If successful, and if
-	 * the clause can't be moved to the LHS, add it to the current join's
-	 * restriction clauses.  (If an EC cannot generate such a clause then it
-	 * has nothing that needs to be enforced here, while if the clause can be
-	 * moved into the LHS then it should have been enforced within that path.)
+	 * 为了处理这个问题，对于我们从中丢弃了此类子句的每个 EC，尝试生成一条
+	 * 连接 required_outer 关系与连接 LHS 的子句（在上述例子中即 "Z.Z = X.X"）。
+	 * 如果成功，并且该子句不能移动到 LHS，则将其添加到当前连接的约束子句中。
+	 * （如果 EC 无法生成这样的子句，那么它在这里没有任何需要强制执行的内容；
+	 * 而如果该子句可以移动到 LHS，那么它应当已经在该路径内部被强制执行了。）
 	 *
-	 * In cases where an EC needs to constrain EC members that are newly
-	 * computable at this join, it can emit clauses that it already returned
-	 * above and we accepted into pclauses.  Hence, do a final list-membership
-	 * check before accepting more clauses.  (Pointer comparison should be
-	 * enough to detect duplicates, since ECs cache derived clauses.)
+	 * 当 EC 需要约束在该连接处新近可计算的 EC 成员时，它可能会发出上面已经
+	 * 返回并被我们收入 pclauses 的子句。因此，在接受更多子句之前执行一次最终
+	 * 的列表成员检查。（指针比较应当足以检测重复项，因为 EC 会缓存派生子句。）
 	 *
-	 * Note that we don't need similar processing for ECs whose clause was
-	 * considered to be movable into the LHS, because the LHS can't refer to
-	 * the RHS so there is no comparable ambiguity about what it might
-	 * actually be enforcing internally.
+	 * 注意，对于子句被认为可移动到 LHS 的 EC，我们不需要类似的处理，因为 LHS
+	 * 不能引用 RHS，所以在它内部实际可能强制执行什么方面不存在类似的歧义。
 	 */
 	if (dropped_ecs)
 	{
@@ -2006,25 +1896,25 @@ get_joinrel_parampathinfo(PlannerInfo *root, RelOptInfo *joinrel,
 			if (join_clause_is_movable_into(rinfo,
 											outer_path->parent->relids,
 											outer_and_req))
-				continue;		/* drop if movable into LHS */
+				continue;		/* 如果可移动到 LHS 则丢弃 */
 			if (list_member_ptr(pclauses, rinfo))
-				continue;		/* drop if already accepted */
+				continue;		/* 如果已被接受则丢弃 */
 			pclauses = lappend(pclauses, rinfo);
 		}
 	}
 
 	/*
-	 * Now, attach the identified moved-down clauses to the caller's
-	 * restrict_clauses list.  By using list_concat in this order, we leave
-	 * the original list structure of restrict_clauses undamaged.
+	 * 现在，将已识别的下移子句附着到调用方的 restrict_clauses 列表。
+	 * 按此顺序使用 list_concat，可以保持 restrict_clauses 原有的列表结构
+	 * 不被破坏。
 	 */
 	*restrict_clauses = list_concat(pclauses, *restrict_clauses);
 
-	/* If we already have a PPI for this parameterization, just return it */
+	/* 如果该参数化已经有了 PPI，直接返回它 */
 	if ((ppi = find_param_path_info(joinrel, required_outer)))
 		return ppi;
 
-	/* Estimate the number of rows returned by the parameterized join */
+	/* 估算该参数化连接返回的行数 */
 	rows = get_parameterized_joinrel_size(root, joinrel,
 										  outer_path,
 										  inner_path,
@@ -2032,11 +1922,11 @@ get_joinrel_parampathinfo(PlannerInfo *root, RelOptInfo *joinrel,
 										  *restrict_clauses);
 
 	/*
-	 * And now we can build the ParamPathInfo.  No point in saving the
-	 * input-pair-dependent clause list, though.
+	 * 现在我们可以构建 ParamPathInfo 了。不过没有必要保存依赖输入路径对的
+	 * 子句列表。
 	 *
-	 * Note: in GEQO mode, we'll be called in a temporary memory context, but
-	 * the joinrel structure is there too, so no problem.
+	 * 注意：在 GEQO 模式下，我们会在临时内存上下文中被调用，但 joinrel
+	 * 结构体也在该上下文中，因此没有问题。
 	 */
 	ppi = makeNode(ParamPathInfo);
 	ppi->ppi_req_outer = required_outer;
@@ -2050,33 +1940,32 @@ get_joinrel_parampathinfo(PlannerInfo *root, RelOptInfo *joinrel,
 
 /*
  * get_appendrel_parampathinfo
- *		Get the ParamPathInfo for a parameterized path for an append relation.
+ * 		获取追加关系参数化路径的 ParamPathInfo。
  *
- * For an append relation, the rowcount estimate will just be the sum of
- * the estimates for its children.  However, we still need a ParamPathInfo
- * to flag the fact that the path requires parameters.  So this just creates
- * a suitable struct with zero ppi_rows (and no ppi_clauses either, since
- * the Append node isn't responsible for checking quals).
+ * 对于追加关系，行数估算就是其子关系估算值的总和。然而，我们仍然需要
+ * 一个 ParamPathInfo 来标记该路径需要参数。因此这里只需创建一个合适
+ * 的结构体，其 ppi_rows 为零（也没有 ppi_clauses，因为 Append 节点
+ * 不负责检查限定条件）。
  */
 ParamPathInfo *
 get_appendrel_parampathinfo(RelOptInfo *appendrel, Relids required_outer)
 {
 	ParamPathInfo *ppi;
 
-	/* If rel has LATERAL refs, every path for it should account for them */
+	/* 如果关系有 LATERAL 引用，则它的每条路径都应考虑这些引用 */
 	Assert(bms_is_subset(appendrel->lateral_relids, required_outer));
 
-	/* Unparameterized paths have no ParamPathInfo */
+	/* 非参数化路径没有 ParamPathInfo */
 	if (bms_is_empty(required_outer))
 		return NULL;
 
 	Assert(!bms_overlap(appendrel->relids, required_outer));
 
-	/* If we already have a PPI for this parameterization, just return it */
+	/* 如果该参数化已经有了 PPI，直接返回它 */
 	if ((ppi = find_param_path_info(appendrel, required_outer)))
 		return ppi;
 
-	/* Else build the ParamPathInfo */
+	/* 否则构建 ParamPathInfo */
 	ppi = makeNode(ParamPathInfo);
 	ppi->ppi_req_outer = required_outer;
 	ppi->ppi_rows = 0;
@@ -2088,8 +1977,8 @@ get_appendrel_parampathinfo(RelOptInfo *appendrel, Relids required_outer)
 }
 
 /*
- * Returns a ParamPathInfo for the parameterization given by required_outer, if
- * already available in the given rel. Returns NULL otherwise.
+ * 如果给定关系中已存在由 required_outer 指定的参数化对应的
+ * ParamPathInfo，则返回它；否则返回 NULL。
  */
 ParamPathInfo *
 find_param_path_info(RelOptInfo *rel, Relids required_outer)
@@ -2109,18 +1998,18 @@ find_param_path_info(RelOptInfo *rel, Relids required_outer)
 
 /*
  * get_param_path_clause_serials
- *		Given a parameterized Path, return the set of pushed-down clauses
- *		(identified by rinfo_serial numbers) enforced within the Path.
+ * 		给定一条参数化 Path，返回在该 Path 内强制执行的已下推子句集合
+ * 		（由 rinfo_serial 编号标识）。
  */
 Bitmapset *
 get_param_path_clause_serials(Path *path)
 {
 	if (path->param_info == NULL)
-		return NULL;			/* not parameterized */
+		return NULL;			/* 非参数化 */
 
 	/*
-	 * We don't currently support parameterized MergeAppend paths, as
-	 * explained in the comments for generate_orderedappend_paths.
+	 * 如 generate_orderedappend_paths 的注释所述，我们目前不支持参数化的
+	 * MergeAppend 路径。
 	 */
 	Assert(!IsA(path, MergeAppendPath));
 
@@ -2129,12 +2018,11 @@ get_param_path_clause_serials(Path *path)
 		IsA(path, HashPath))
 	{
 		/*
-		 * For a join path, combine clauses enforced within either input path
-		 * with those enforced as joinrestrictinfo in this path.  Note that
-		 * joinrestrictinfo may include some non-pushed-down clauses, but for
-		 * current purposes it's okay if we include those in the result. (To
-		 * be more careful, we could check for clause_relids overlapping the
-		 * path parameterization, but it's not worth the cycles for now.)
+		 * 对于连接路径，将任一输入路径内强制执行的子句与在该路径中作为
+		 * joinrestrictinfo 强制执行的子句合并。注意 joinrestrictinfo 可能包含
+		 * 一些未下推的子句，但就当前目的而言，将它们包含在结果中是可以的。
+		 * （若要更谨慎些，可以检查 clause_relids 是否与路径参数化重叠，但目前
+		 * 不值得花费这些 CPU 周期。）
 		 */
 		JoinPath   *jpath = (JoinPath *) path;
 		Bitmapset  *pserials;
@@ -2156,8 +2044,7 @@ get_param_path_clause_serials(Path *path)
 	else if (IsA(path, AppendPath))
 	{
 		/*
-		 * For an appendrel, take the intersection of the sets of clauses
-		 * enforced in each input path.
+		 * 对于 appendrel，取每条输入路径中强制执行的子句集合的交集。
 		 */
 		AppendPath *apath = (AppendPath *) path;
 		Bitmapset  *pserials;
@@ -2180,8 +2067,7 @@ get_param_path_clause_serials(Path *path)
 	else
 	{
 		/*
-		 * Otherwise, it's a baserel path and we can use the
-		 * previously-computed set of serial numbers.
+		 * 否则，它是基本关系路径，我们可以使用先前计算的序列号集合。
 		 */
 		return path->param_info->ppi_serials;
 	}
@@ -2189,9 +2075,8 @@ get_param_path_clause_serials(Path *path)
 
 /*
  * build_joinrel_partition_info
- *		Checks if the two relations being joined can use partitionwise join
- *		and if yes, initialize partitioning information of the resulting
- *		partitioned join relation.
+ * 		检查正在连接的两个关系是否可以使用逐分区连接（partitionwise join），
+ * 		如果是，则初始化生成的分区连接关系的分区信息。
  */
 static void
 build_joinrel_partition_info(PlannerInfo *root,
@@ -2201,7 +2086,7 @@ build_joinrel_partition_info(PlannerInfo *root,
 {
 	PartitionScheme part_scheme;
 
-	/* Nothing to do if partitionwise join technique is disabled. */
+	/* 如果禁用了逐分区连接技术，则无事可做。 */
 	if ((joinrel->pgs_mask & PGS_CONSIDER_PARTITIONWISE) == 0)
 	{
 		Assert(!IS_PARTITIONED_REL(joinrel));
@@ -2209,15 +2094,14 @@ build_joinrel_partition_info(PlannerInfo *root,
 	}
 
 	/*
-	 * We can only consider this join as an input to further partitionwise
-	 * joins if (a) the input relations are partitioned and have
-	 * consider_partitionwise_join=true, (b) the partition schemes match, and
-	 * (c) we can identify an equi-join between the partition keys.  Note that
-	 * if it were possible for have_partkey_equi_join to return different
-	 * answers for the same joinrel depending on which join ordering we try
-	 * first, this logic would break.  That shouldn't happen, though, because
-	 * of the way the query planner deduces implied equalities and reorders
-	 * the joins.  Please see optimizer/README for details.
+	 * 只有满足以下条件时，我们才能将此连接视为进一步的逐分区连接的输入：
+	 * (a) 输入关系已分区且 consider_partitionwise_join=true，
+	 * (b) 分区方案匹配，且
+	 * (c) 我们能够识别分区键之间的等值连接。
+	 * 注意，如果 have_partkey_equi_join 有可能根据我们首先尝试的连接顺序
+	 * 对同一 joinrel 返回不同的答案，该逻辑就会出错。不过这不应发生，因为
+	 * 查询规划器以特定方式推导隐含等式并重排连接。详情请参阅
+	 * optimizer/README。
 	 */
 	if (outer_rel->part_scheme == NULL || inner_rel->part_scheme == NULL ||
 		!outer_rel->consider_partitionwise_join ||
@@ -2233,26 +2117,24 @@ build_joinrel_partition_info(PlannerInfo *root,
 	part_scheme = outer_rel->part_scheme;
 
 	/*
-	 * This function will be called only once for each joinrel, hence it
-	 * should not have partitioning fields filled yet.
+	 * 每个 joinrel 只会调用此函数一次，因此它此时尚不应填充任何分区字段。
 	 */
 	Assert(!joinrel->part_scheme && !joinrel->partexprs &&
 		   !joinrel->nullable_partexprs && !joinrel->part_rels &&
 		   !joinrel->boundinfo);
 
 	/*
-	 * If the join relation is partitioned, it uses the same partitioning
-	 * scheme as the joining relations.
+	 * 如果连接关系已分区，则它使用与参与连接的关系相同的分区方案。
 	 *
-	 * Note: we calculate the partition bounds, number of partitions, and
-	 * child-join relations of the join relation in try_partitionwise_join().
+	 * 注意：我们在 try_partitionwise_join() 中计算连接关系的分区边界、
+	 * 分区数量和子连接关系。
 	 */
 	joinrel->part_scheme = part_scheme;
 	set_joinrel_partition_key_exprs(joinrel, outer_rel, inner_rel,
 									sjinfo->jointype);
 
 	/*
-	 * Set the consider_partitionwise_join flag.
+	 * 设置 consider_partitionwise_join 标志。
 	 */
 	Assert(outer_rel->consider_partitionwise_join);
 	Assert(inner_rel->consider_partitionwise_join);
@@ -2262,9 +2144,8 @@ build_joinrel_partition_info(PlannerInfo *root,
 /*
  * have_partkey_equi_join
  *
- * Returns true if there exist equi-join conditions involving pairs
- * of matching partition keys of the relations being joined for all
- * partition keys.
+ * 如果所有分区键都存在涉及待连接关系匹配分区键对的等值连接条件，
+ * 则返回 true。
  */
 static bool
 have_partkey_equi_join(PlannerInfo *root, RelOptInfo *joinrel,
@@ -2277,18 +2158,17 @@ have_partkey_equi_join(PlannerInfo *root, RelOptInfo *joinrel,
 	ListCell   *lc;
 
 	/*
-	 * This function must only be called when the joined relations have same
-	 * partitioning scheme.
+	 * 仅当被连接关系具有相同的分区方案时，才可调用此函数。
 	 */
 	Assert(rel1->part_scheme == rel2->part_scheme);
 	Assert(part_scheme);
 
-	/* We use a bool array to track which partkey columns are known equal */
+	/* 我们使用一个布尔数组来跟踪哪些分区键列已知相等 */
 	memset(pk_known_equal, 0, sizeof(pk_known_equal));
-	/* ... as well as a count of how many are known equal */
+	/* ... 以及已知相等的数量计数 */
 	num_equal_pks = 0;
 
-	/* First, look through the join's restriction clauses */
+	/* 首先，遍历该连接的约束子句 */
 	foreach(lc, restrictlist)
 	{
 		RestrictInfo *rinfo = lfirst_node(RestrictInfo, lc);
@@ -2299,23 +2179,23 @@ have_partkey_equi_join(PlannerInfo *root, RelOptInfo *joinrel,
 		int			ipk1;
 		int			ipk2;
 
-		/* If processing an outer join, only use its own join clauses. */
+		/* 如果正在处理外连接，则仅使用其自身的连接子句。 */
 		if (IS_OUTER_JOIN(jointype) &&
 			RINFO_IS_PUSHED_DOWN(rinfo, joinrel->relids))
 			continue;
 
-		/* Skip clauses which can not be used for a join. */
+		/* 跳过不能用于连接的子句。 */
 		if (!rinfo->can_join)
 			continue;
 
-		/* Skip clauses which are not equality conditions. */
+		/* 跳过不是相等条件的子句。 */
 		if (!rinfo->mergeopfamilies && !OidIsValid(rinfo->hashjoinoperator))
 			continue;
 
-		/* Should be OK to assume it's an OpExpr. */
+		/* 假定它是 OpExpr 应当没问题。 */
 		opexpr = castNode(OpExpr, rinfo->clause);
 
-		/* Match the operands to the relation. */
+		/* 将操作数与关系进行匹配。 */
 		if (bms_is_subset(rinfo->left_relids, rel1->relids) &&
 			bms_is_subset(rinfo->right_relids, rel2->relids))
 		{
@@ -2332,16 +2212,15 @@ have_partkey_equi_join(PlannerInfo *root, RelOptInfo *joinrel,
 			continue;
 
 		/*
-		 * Now we need to know whether the join operator is strict; see
-		 * comments in pathnodes.h.
+		 * 现在我们需要知道连接操作符是否严格（strict）；参见 pathnodes.h 中
+		 * 的注释。
 		 */
 		strict_op = op_strict(opexpr->opno);
 
 		/*
-		 * Vars appearing in the relation's partition keys will not have any
-		 * varnullingrels, but those in expr1 and expr2 will if we're above
-		 * outer joins that could null the respective rels.  It's okay to
-		 * match anyway, if the join operator is strict.
+		 * 出现在关系分区键中的 Var 不会有任何 varnullingrels，但如果位于可能
+		 * 置空对应关系的外连接上方，expr1 和 expr2 中的 Var 则会有。只要连接
+		 * 操作符是严格的，无论如何都可以匹配。
 		 */
 		if (strict_op)
 		{
@@ -2356,8 +2235,7 @@ have_partkey_equi_join(PlannerInfo *root, RelOptInfo *joinrel,
 		}
 
 		/*
-		 * Only clauses referencing the partition keys are useful for
-		 * partitionwise join.
+		 * 只有引用分区键的子句才对逐分区连接有用。
 		 */
 		ipk1 = match_expr_to_partition_keys(expr1, rel1, strict_op);
 		if (ipk1 < 0)
@@ -2367,23 +2245,21 @@ have_partkey_equi_join(PlannerInfo *root, RelOptInfo *joinrel,
 			continue;
 
 		/*
-		 * If the clause refers to keys at different ordinal positions, it can
-		 * not be used for partitionwise join.
+		 * 如果该子句引用了不同序号位置的键，则不能用于逐分区连接。
 		 */
 		if (ipk1 != ipk2)
 			continue;
 
-		/* Ignore clause if we already proved these keys equal. */
+		/* 如果我们已经证明这些键相等，则忽略该子句。 */
 		if (pk_known_equal[ipk1])
 			continue;
 
-		/* Reject if the partition key collation differs from the clause's. */
+		/* 如果分区键排序规则与子句的排序规则不同，则拒绝。 */
 		if (rel1->part_scheme->partcollation[ipk1] != opexpr->inputcollid)
 			return false;
 
 		/*
-		 * The clause allows partitionwise join only if it uses the same
-		 * operator family as that specified by the partition key.
+		 * 仅当子句使用与分区键指定的操作符族相同的操作符族时，才允许逐分区连接。
 		 */
 		if (part_scheme->strategy == PARTITION_STRATEGY_HASH)
 		{
@@ -2396,35 +2272,32 @@ have_partkey_equi_join(PlannerInfo *root, RelOptInfo *joinrel,
 								  part_scheme->partopfamily[ipk1]))
 			continue;
 
-		/* Mark the partition key as having an equi-join clause. */
+		/* 将该分区键标记为具有等值连接子句。 */
 		pk_known_equal[ipk1] = true;
 
-		/* We can stop examining clauses once we prove all keys equal. */
+		/* 一旦证明所有键相等，就可以停止检查子句。 */
 		if (++num_equal_pks == part_scheme->partnatts)
 			return true;
 	}
 
 	/*
-	 * Also check to see if any keys are known equal by equivclass.c.  In most
-	 * cases there would have been a join restriction clause generated from
-	 * any EC that had such knowledge, but there might be no such clause, or
-	 * it might happen to constrain other members of the ECs than the ones we
-	 * are looking for.
+	 * 同时检查是否有任何键已被 equivclass.c 判定为相等。在大多数情况下，
+	 * 任何知道这一点的 EC 都已经生成了一条连接约束子句，但也可能没有这样的
+	 * 子句，或者它恰巧约束的是 EC 中除我们正在查找的成员以外的其他成员。
 	 */
 	for (int ipk = 0; ipk < part_scheme->partnatts; ipk++)
 	{
 		Oid			btree_opfamily;
 
-		/* Ignore if we already proved these keys equal. */
+		/* 如果我们已经证明这些键相等，则忽略。 */
 		if (pk_known_equal[ipk])
 			continue;
 
 		/*
-		 * We need a btree opfamily to ask equivclass.c about.  If the
-		 * partopfamily is a hash opfamily, look up its equality operator, and
-		 * select some btree opfamily that that operator is part of.  (Any
-		 * such opfamily should be good enough, since equivclass.c will track
-		 * multiple opfamilies as appropriate.)
+		 * 我们需要一个 btree 操作符族来向 equivclass.c 查询。如果 partopfamily
+		 * 是哈希操作符族，则查找其相等操作符，并选择包含该操作符的某个 btree
+		 * 操作符族。（任何这样的操作符族都足够好了，因为 equivclass.c 会视需要
+		 * 跟踪多个操作符族。）
 		 */
 		if (part_scheme->strategy == PARTITION_STRATEGY_HASH)
 		{
@@ -2436,19 +2309,18 @@ have_partkey_equi_join(PlannerInfo *root, RelOptInfo *joinrel,
 										part_scheme->partopcintype[ipk],
 										HTEqualStrategyNumber);
 			if (!OidIsValid(eq_op))
-				break;			/* we're not going to succeed */
+				break;			/* 我们不会成功 */
 			eq_opfamilies = get_mergejoin_opfamilies(eq_op);
 			if (eq_opfamilies == NIL)
-				break;			/* we're not going to succeed */
+				break;			/* 我们不会成功 */
 			btree_opfamily = linitial_oid(eq_opfamilies);
 		}
 		else
 			btree_opfamily = part_scheme->partopfamily[ipk];
 
 		/*
-		 * We consider only non-nullable partition keys here; nullable ones
-		 * would not be treated as part of the same equivalence classes as
-		 * non-nullable ones.
+		 * 我们在此处仅考虑非空分区键；可空分区键不会被视为与非空分区键属于
+		 * 同一等价类。
 		 */
 		foreach(lc, rel1->partexprs[ipk])
 		{
@@ -2464,13 +2336,10 @@ have_partkey_equi_join(PlannerInfo *root, RelOptInfo *joinrel,
 				if (exprs_known_equal(root, expr1, expr2, btree_opfamily))
 				{
 					/*
-					 * Ensure that the collation of the expression matches
-					 * that of the partition key. Checking just one collation
-					 * (partcoll1 and exprcoll1) suffices because partcoll1
-					 * and partcoll2, as well as exprcoll1 and exprcoll2,
-					 * should be identical. This holds because both rel1 and
-					 * rel2 use the same PartitionScheme and expr1 and expr2
-					 * are equal.
+					 * 确保表达式的排序规则与分区键的排序规则匹配。只检查一组排序规则
+					 * （partcoll1 和 exprcoll1）就足够了，因为 partcoll1 与 partcoll2、
+					 * 以及 exprcoll1 与 exprcoll2 应当相同。这之所以成立，是因为 rel1 和
+					 * rel2 使用相同的 PartitionScheme，且 expr1 和 expr2 相等。
 					 */
 					if (partcoll1 == exprcoll1)
 					{
@@ -2491,12 +2360,12 @@ have_partkey_equi_join(PlannerInfo *root, RelOptInfo *joinrel,
 
 		if (pk_known_equal[ipk])
 		{
-			/* We can stop examining keys once we prove all keys equal. */
+			/* 一旦证明所有键相等，就可以停止检查键。 */
 			if (++num_equal_pks == part_scheme->partnatts)
 				return true;
 		}
 		else
-			break;				/* no chance to succeed, give up */
+			break;				/* 没有成功可能，放弃 */
 	}
 
 	return false;
@@ -2505,25 +2374,23 @@ have_partkey_equi_join(PlannerInfo *root, RelOptInfo *joinrel,
 /*
  * match_expr_to_partition_keys
  *
- * Tries to match an expression to one of the nullable or non-nullable
- * partition keys of "rel".  Returns the matched key's ordinal position,
- * or -1 if the expression could not be matched to any of the keys.
+ * 尝试将表达式与 "rel" 的可空或非空分区键之一进行匹配。返回匹配键的
+ * 序号位置；如果该表达式无法与任何键匹配，则返回 -1。
  *
- * strict_op must be true if the expression will be compared with the
- * partition key using a strict operator.  This allows us to consider
- * nullable as well as nonnullable partition keys.
+ * 如果将使用严格操作符把该表达式与分区键进行比较，则 strict_op 必须为
+ * true。这使我们能够同时考虑可空和非空分区键。
  */
 static int
 match_expr_to_partition_keys(Expr *expr, RelOptInfo *rel, bool strict_op)
 {
 	int			cnt;
 
-	/* This function should be called only for partitioned relations. */
+	/* 此函数应仅对分区关系调用。 */
 	Assert(rel->part_scheme);
 	Assert(rel->partexprs);
 	Assert(rel->nullable_partexprs);
 
-	/* Remove any relabel decorations. */
+	/* 移除所有 relabel 修饰。 */
 	while (IsA(expr, RelabelType))
 		expr = (Expr *) (castNode(RelabelType, expr))->arg;
 
@@ -2531,7 +2398,7 @@ match_expr_to_partition_keys(Expr *expr, RelOptInfo *rel, bool strict_op)
 	{
 		ListCell   *lc;
 
-		/* We can always match to the non-nullable partition keys. */
+		/* 我们始终可以与非空分区键进行匹配。 */
 		foreach(lc, rel->partexprs[cnt])
 		{
 			if (equal(lfirst(lc), expr))
@@ -2542,11 +2409,9 @@ match_expr_to_partition_keys(Expr *expr, RelOptInfo *rel, bool strict_op)
 			continue;
 
 		/*
-		 * If it's a strict join operator then a NULL partition key on one
-		 * side will not join to any partition key on the other side, and in
-		 * particular such a row can't join to a row from a different
-		 * partition on the other side.  So, it's okay to search the nullable
-		 * partition keys as well.
+		 * 如果是严格连接操作符，则一侧的 NULL 分区键不会与另一侧的任何分区键
+		 * 连接，特别是这样的行不会连接到另一侧不同分区的行。因此，也可以搜索
+		 * 可空分区键。
 		 */
 		foreach(lc, rel->nullable_partexprs[cnt])
 		{
@@ -2560,7 +2425,7 @@ match_expr_to_partition_keys(Expr *expr, RelOptInfo *rel, bool strict_op)
 
 /*
  * set_joinrel_partition_key_exprs
- *		Initialize partition key expressions for a partitioned joinrel.
+ * 		为分区 joinrel 初始化分区键表达式。
  */
 static void
 set_joinrel_partition_key_exprs(RelOptInfo *joinrel,
@@ -2574,14 +2439,13 @@ set_joinrel_partition_key_exprs(RelOptInfo *joinrel,
 	joinrel->nullable_partexprs = palloc0_array(List *, partnatts);
 
 	/*
-	 * The joinrel's partition expressions are the same as those of the input
-	 * rels, but we must properly classify them as nullable or not in the
-	 * joinrel's output.  (Also, we add some more partition expressions if
-	 * it's a FULL JOIN.)
+	 * joinrel 的分区表达式与输入关系的相同，但我们必须正确地将它们分类为
+	 * 在 joinrel 输出中可空或不可空。（此外，如果是 FULL JOIN，我们还会
+	 * 添加一些额外的分区表达式。）
 	 */
 	for (int cnt = 0; cnt < partnatts; cnt++)
 	{
-		/* mark these const to enforce that we copy them properly */
+		/* 将这些标记为 const，以强制我们正确地复制它们 */
 		const List *outer_expr = outer_rel->partexprs[cnt];
 		const List *outer_null_expr = outer_rel->nullable_partexprs[cnt];
 		const List *inner_expr = inner_rel->partexprs[cnt];
@@ -2593,13 +2457,10 @@ set_joinrel_partition_key_exprs(RelOptInfo *joinrel,
 		switch (jointype)
 		{
 				/*
-				 * A join relation resulting from an INNER join may be
-				 * regarded as partitioned by either of the inner and outer
-				 * relation keys.  For example, A INNER JOIN B ON A.a = B.b
-				 * can be regarded as partitioned on either A.a or B.b.  So we
-				 * add both keys to the joinrel's partexpr lists.  However,
-				 * anything that was already nullable still has to be treated
-				 * as nullable.
+				 * 由 INNER 连接产生的连接关系可以被视为按内侧或外侧关系的任一键分区。
+				 * 例如，A INNER JOIN B ON A.a = B.b 可以被视为按 A.a 或 B.b 分区。
+				 * 因此我们将两个键都添加到 joinrel 的 partexpr 列表中。然而，原本已
+				 * 可空的任何键仍然必须视为可空。
 				 */
 			case JOIN_INNER:
 				partexpr = list_concat_copy(outer_expr, inner_expr);
@@ -2608,11 +2469,9 @@ set_joinrel_partition_key_exprs(RelOptInfo *joinrel,
 				break;
 
 				/*
-				 * A join relation resulting from a SEMI or ANTI join may be
-				 * regarded as partitioned by the outer relation keys.  The
-				 * inner relation's keys are no longer interesting; since they
-				 * aren't visible in the join output, nothing could join to
-				 * them.
+				 * 由 SEMI 或 ANTI 连接产生的连接关系可以被视为按外侧关系的键分区。
+				 * 内侧关系的键不再值得关注；由于它们在连接输出中不可见，没有任何东西
+				 * 能与它们连接。
 				 */
 			case JOIN_SEMI:
 			case JOIN_ANTI:
@@ -2621,11 +2480,9 @@ set_joinrel_partition_key_exprs(RelOptInfo *joinrel,
 				break;
 
 				/*
-				 * A join relation resulting from a LEFT OUTER JOIN likewise
-				 * may be regarded as partitioned on the (non-nullable) outer
-				 * relation keys.  The inner (nullable) relation keys are okay
-				 * as partition keys for further joins as long as they involve
-				 * strict join operators.
+				 * 由 LEFT OUTER JOIN 产生的连接关系同样可以被视为按（不可空的）外侧
+				 * 关系的键分区。只要涉及的是严格连接操作符，内侧（可空）关系的键也
+				 * 可以作为后续连接的分区键。
 				 */
 			case JOIN_LEFT:
 				partexpr = list_copy(outer_expr);
@@ -2636,10 +2493,8 @@ set_joinrel_partition_key_exprs(RelOptInfo *joinrel,
 				break;
 
 				/*
-				 * For FULL OUTER JOINs, both relations are nullable, so the
-				 * resulting join relation may be regarded as partitioned on
-				 * either of inner and outer relation keys, but only for joins
-				 * that involve strict join operators.
+				 * 对于 FULL OUTER JOIN，两个关系都是可空的，因此生成的连接关系可以被
+				 * 视为按内侧或外侧关系的键分区，但仅限于涉及严格连接操作符的连接。
 				 */
 			case JOIN_FULL:
 				nullable_partexpr = list_concat_copy(outer_expr,
@@ -2650,28 +2505,18 @@ set_joinrel_partition_key_exprs(RelOptInfo *joinrel,
 												inner_null_expr);
 
 				/*
-				 * Also add CoalesceExprs corresponding to each possible
-				 * full-join output variable (that is, left side coalesced to
-				 * right side), so that we can match equijoin expressions
-				 * using those variables.  We really only need these for
-				 * columns merged by JOIN USING, and only with the pairs of
-				 * input items that correspond to the data structures that
-				 * parse analysis would build for such variables.  But it's
-				 * hard to tell which those are, so just make all the pairs.
-				 * Extra items in the nullable_partexprs list won't cause big
-				 * problems.  (It's possible that such items will get matched
-				 * to user-written COALESCEs, but it should still be valid to
-				 * partition on those, since they're going to be either the
-				 * partition column or NULL; it's the same argument as for
-				 * partitionwise nesting of any outer join.)  We assume no
-				 * type coercions are needed to make the coalesce expressions,
-				 * since columns of different types won't have gotten
-				 * classified as the same PartitionScheme.  Note that we
-				 * intentionally leave out the varnullingrels decoration that
-				 * would ordinarily appear on the Vars inside these
-				 * CoalesceExprs, because have_partkey_equi_join will strip
-				 * varnullingrels from the expressions it will compare to the
-				 * partexprs.
+				 * 还要添加对应于每个可能的全连接输出变量（即左侧与右侧执行 coalesce）
+				 * 的 CoalesceExpr，以便我们能够匹配使用这些变量的等值连接表达式。
+				 * 实际上我们仅对由 JOIN USING 合并的列、并且仅对与解析分析为此类变量
+				 * 构建的数据结构相对应的输入项对才需要这些。但很难分辨哪些是，因此干脆
+				 * 生成所有配对。nullable_partexprs 列表中的额外项不会造成大问题。
+				 * （这类项有可能与用户编写的 COALESCE 匹配，但按它们分区仍然应当是
+				 * 有效的，因为它们的值要么是分区列要么是 NULL；这与任何外连接的逐分区
+				 * 嵌套的论证相同。）我们假设构建 coalesce 表达式时不需要类型转换，因为
+				 * 不同类型的列不会被归类为同一个 PartitionScheme。注意，我们有意省略了
+				 * 通常出现在这些 CoalesceExpr 内部 Var 上的 varnullingrels 修饰，因为
+				 * have_partkey_equi_join 会从它将要与 partexprs 比较的表达式中剥离
+				 * varnullingrels。
 				 */
 				foreach(lc, list_concat_copy(outer_expr, outer_null_expr))
 				{
@@ -2703,7 +2548,7 @@ set_joinrel_partition_key_exprs(RelOptInfo *joinrel,
 
 /*
  * build_child_join_reltarget
- *	  Set up a child-join relation's reltarget from a parent-join relation.
+ * 	  根据父连接关系设置子连接关系的 reltarget。
  */
 static void
 build_child_join_reltarget(PlannerInfo *root,
@@ -2712,13 +2557,13 @@ build_child_join_reltarget(PlannerInfo *root,
 						   int nappinfos,
 						   AppendRelInfo **appinfos)
 {
-	/* Build the targetlist */
+	/* 构建目标列表 */
 	childrel->reltarget->exprs = (List *)
 		adjust_appendrel_attrs(root,
 							   (Node *) parentrel->reltarget->exprs,
 							   nappinfos, appinfos);
 
-	/* Set the cost and width fields */
+	/* 设置代价和宽度字段 */
 	childrel->reltarget->cost.startup = parentrel->reltarget->cost.startup;
 	childrel->reltarget->cost.per_tuple = parentrel->reltarget->cost.per_tuple;
 	childrel->reltarget->width = parentrel->reltarget->width;
@@ -2726,13 +2571,11 @@ build_child_join_reltarget(PlannerInfo *root,
 
 /*
  * create_rel_agg_info
- *	  Create the RelAggInfo structure for the given relation if it can produce
- *	  grouped paths.  The given relation is the non-grouped one which has the
- *	  reltarget already constructed.
+ * 	  如果给定关系可以生成分组路径，则为其创建 RelAggInfo 结构体。
+ * 	  给定关系是已经构建好 reltarget 的非分组关系。
  *
- * calculate_grouped_rows: if true, calculate the estimated number of grouped
- * rows for the relation.  If false, skip the estimation to avoid unnecessary
- * planning overhead.
+ * calculate_grouped_rows：如果为 true，则计算该关系的估算分组行数。
+ * 如果为 false，则跳过该估算以避免不必要的规划开销。
  */
 RelAggInfo *
 create_rel_agg_info(PlannerInfo *root, RelOptInfo *rel,
@@ -2746,16 +2589,14 @@ create_rel_agg_info(PlannerInfo *root, RelOptInfo *rel,
 	List	   *group_exprs = NIL;
 
 	/*
-	 * The lists of aggregate expressions and grouping expressions should have
-	 * been constructed.
+	 * 聚合表达式列表和分组表达式列表应当已经构建好了。
 	 */
 	Assert(root->agg_clause_list != NIL);
 	Assert(root->group_expr_list != NIL);
 
 	/*
-	 * If this is a child rel, the grouped rel for its parent rel must have
-	 * been created if it can.  So we can just use parent's RelAggInfo if
-	 * there is one, with appropriate variable substitutions.
+	 * 如果这是一个子关系，其父关系的分组关系如果可以创建，必然已经创建。
+	 * 因此如果有的话，我们只需使用父关系的 RelAggInfo，并对变量进行适当替换。
 	 */
 	if (IS_OTHER_REL(rel))
 	{
@@ -2768,14 +2609,14 @@ create_rel_agg_info(PlannerInfo *root, RelOptInfo *rel,
 
 		Assert(IS_GROUPED_REL(grouped_rel));
 
-		/* Must do multi-level transformation */
+		/* 必须执行多级转换 */
 		agg_info = (RelAggInfo *)
 			adjust_appendrel_attrs_multilevel(root,
 											  (Node *) grouped_rel->agg_info,
 											  rel,
 											  rel->top_parent);
 
-		agg_info->apply_agg_at = NULL;	/* caller will change this later */
+		agg_info->apply_agg_at = NULL;	/* 调用方稍后会修改此值 */
 
 		if (calculate_grouped_rows)
 		{
@@ -2784,9 +2625,8 @@ create_rel_agg_info(PlannerInfo *root, RelOptInfo *rel,
 									rel->rows, NULL, NULL);
 
 			/*
-			 * The grouped paths for the given relation are considered useful
-			 * iff the average group size is no less than
-			 * min_eager_agg_group_size.
+			 * 当且仅当平均分组大小不小于 min_eager_agg_group_size 时，给定关系的
+			 * 分组路径才被认为有用。
 			 */
 			agg_info->agg_useful =
 				(rel->rows / agg_info->grouped_rows) >= min_eager_agg_group_size;
@@ -2795,30 +2635,28 @@ create_rel_agg_info(PlannerInfo *root, RelOptInfo *rel,
 		return agg_info;
 	}
 
-	/* Check if it's possible to produce grouped paths for this relation. */
+	/* 检查是否可以为该关系生成分组路径。 */
 	if (!eager_aggregation_possible_for_relation(root, rel))
 		return NULL;
 
 	/*
-	 * Create targets for the grouped paths and for the input paths of the
-	 * grouped paths.
+	 * 为分组路径以及分组路径的输入路径创建目标。
 	 */
 	target = create_empty_pathtarget();
 	agg_input = create_empty_pathtarget();
 
-	/* ... and initialize these targets */
+	/* ... 并初始化这些目标 */
 	if (!init_grouping_targets(root, rel, target, agg_input,
 							   &group_clauses, &group_exprs))
 		return NULL;
 
 	/*
-	 * Eager aggregation is not applicable if there are no available grouping
-	 * expressions.
+	 * 如果没有可用的分组表达式，则预先聚合不适用。
 	 */
 	if (group_clauses == NIL)
 		return NULL;
 
-	/* Add aggregates to the grouping target */
+	/* 将聚合添加到分组目标 */
 	foreach(lc, root->agg_clause_list)
 	{
 		AggClauseInfo *ac_info = lfirst_node(AggClauseInfo, lc);
@@ -2832,17 +2670,17 @@ create_rel_agg_info(PlannerInfo *root, RelOptInfo *rel,
 		add_column_to_pathtarget(target, (Expr *) aggref, 0);
 	}
 
-	/* Set the estimated eval cost and output width for both targets */
+	/* 设置两个目标的估算求值代价和输出宽度 */
 	set_pathtarget_cost_width(root, target);
 	set_pathtarget_cost_width(root, agg_input);
 
-	/* build the RelAggInfo result */
+	/* 构建 RelAggInfo 结果 */
 	result = makeNode(RelAggInfo);
 	result->target = target;
 	result->agg_input = agg_input;
 	result->group_clauses = group_clauses;
 	result->group_exprs = group_exprs;
-	result->apply_agg_at = NULL;	/* caller will change this later */
+	result->apply_agg_at = NULL;	/* 调用方稍后会修改此值 */
 
 	if (calculate_grouped_rows)
 	{
@@ -2850,8 +2688,8 @@ create_rel_agg_info(PlannerInfo *root, RelOptInfo *rel,
 												   rel->rows, NULL, NULL);
 
 		/*
-		 * The grouped paths for the given relation are considered useful iff
-		 * the average group size is no less than min_eager_agg_group_size.
+		 * 当且仅当平均分组大小不小于 min_eager_agg_group_size 时，给定关系的
+		 * 分组路径才被认为有用。
 		 */
 		result->agg_useful =
 			(rel->rows / result->grouped_rows) >= min_eager_agg_group_size;
@@ -2862,7 +2700,7 @@ create_rel_agg_info(PlannerInfo *root, RelOptInfo *rel,
 
 /*
  * eager_aggregation_possible_for_relation
- * 	  Check if it's possible to produce grouped paths for the given relation.
+ * 	  检查是否可以为给定关系生成分组路径。
  */
 static bool
 eager_aggregation_possible_for_relation(PlannerInfo *root, RelOptInfo *rel)
@@ -2871,14 +2709,10 @@ eager_aggregation_possible_for_relation(PlannerInfo *root, RelOptInfo *rel)
 	int			cur_relid;
 
 	/*
-	 * Check to see if the given relation is in the nullable side of an outer
-	 * join.  In this case, we cannot push a partial aggregation down to the
-	 * relation, because the NULL-extended rows produced by the outer join
-	 * would not be available when we perform the partial aggregation, while
-	 * with a non-eager-aggregation plan these rows are available for the
-	 * top-level aggregation.  Doing so may result in the rows being grouped
-	 * differently than expected, or produce incorrect values from the
-	 * aggregate functions.
+	 * 检查给定关系是否处于外连接的可空侧。在这种情况下，我们不能将部分聚合
+	 * 下推到该关系，因为在执行部分聚合时，外连接生成的 NULL 扩展行还不可用，
+	 * 而在非预先聚合计划中这些行对顶层聚合是可用的。这样做可能会导致行按
+	 * 与预期不同的方式分组，或导致聚合函数产生错误的值。
 	 */
 	cur_relid = -1;
 	while ((cur_relid = bms_next_member(rel->relids, cur_relid)) >= 0)
@@ -2886,24 +2720,21 @@ eager_aggregation_possible_for_relation(PlannerInfo *root, RelOptInfo *rel)
 		RelOptInfo *baserel = find_base_rel_ignore_join(root, cur_relid);
 
 		if (baserel == NULL)
-			continue;			/* ignore outer joins in rel->relids */
+			continue;			/* 忽略 rel->relids 中的外连接 */
 
 		if (!bms_is_subset(baserel->nulling_relids, rel->relids))
 			return false;
 	}
 
 	/*
-	 * Similarly, we cannot push a partial aggregation down to a relation on
-	 * the inner (RHS) side of a semi/anti join.  A semi/anti join does not
-	 * preserve its inner rows in the join output, so a partial aggregate
-	 * computed on the inner side would not survive the join and could not be
-	 * combined by the final aggregation.
+	 * 类似地，我们不能将部分聚合下推到位于半连接/反连接内侧（RHS）的关系。
+	 * 半连接/反连接不会在连接输出中保留其内侧行，因此在内侧计算的部分聚合
+	 * 无法在连接后存留，也就无法由最终聚合合并。
 	 *
-	 * Note that an anti join reduced from an outer join null-extends its
-	 * inner side, so that inner relation already carries nulling_relids and
-	 * is handled by the outer-join check above.  The case this check adds is
-	 * a semi/anti join that does not null-extend its inner side, such as one
-	 * formed from an EXISTS, IN, NOT EXISTS, or NOT IN sublink.
+	 * 注意，由外连接归约而来的反连接会对其内侧进行 NULL 扩展，因此该内侧
+	 * 关系已经带有 nulling_relids，由上面的外连接检查处理。这项检查补充的
+	 * 是不对其内侧进行 NULL 扩展的半连接/反连接，例如由 EXISTS、IN、
+	 * NOT EXISTS 或 NOT IN 子链接形成的半连接/反连接。
 	 */
 	foreach(lc, root->join_info_list)
 	{
@@ -2912,14 +2743,14 @@ eager_aggregation_possible_for_relation(PlannerInfo *root, RelOptInfo *rel)
 		if (sjinfo->jointype != JOIN_SEMI && sjinfo->jointype != JOIN_ANTI)
 			continue;
 
-		/* rel includes inner-side rels of this join but not its outer side */
+		/* rel 包含该连接的内侧关系，但不包含其外侧关系 */
 		if (bms_overlap(rel->relids, sjinfo->min_righthand) &&
 			!bms_is_subset(sjinfo->min_lefthand, rel->relids))
 			return false;
 	}
 
 	/*
-	 * For now we don't try to support PlaceHolderVars.
+	 * 目前我们不尝试支持 PlaceHolderVar。
 	 */
 	foreach(lc, rel->reltarget->exprs)
 	{
@@ -2929,13 +2760,12 @@ eager_aggregation_possible_for_relation(PlannerInfo *root, RelOptInfo *rel)
 			return false;
 	}
 
-	/* Caller should only pass base relations or joins. */
+	/* 调用方应仅传入基本关系或连接关系。 */
 	Assert(rel->reloptkind == RELOPT_BASEREL ||
 		   rel->reloptkind == RELOPT_JOINREL);
 
 	/*
-	 * Check if all aggregate expressions can be evaluated on this relation
-	 * level.
+	 * 检查所有聚合表达式是否都能在此关系层级求值。
 	 */
 	foreach(lc, root->agg_clause_list)
 	{
@@ -2944,13 +2774,10 @@ eager_aggregation_possible_for_relation(PlannerInfo *root, RelOptInfo *rel)
 		Assert(IsA(ac_info->aggref, Aggref));
 
 		/*
-		 * Give up if any aggregate requires relations other than the current
-		 * one.  If the aggregate requires the current relation plus
-		 * additional relations, grouping the current relation could make some
-		 * input rows unavailable for the higher aggregate and may reduce the
-		 * number of input rows it receives.  If the aggregate does not
-		 * require the current relation at all, it should not be grouped, as
-		 * we do not support joining two grouped relations.
+		 * 如果任何聚合需要除当前关系以外的关系，则放弃。如果聚合需要当前关系
+		 * 加上额外关系，对当前关系分组可能会使部分输入行对上层聚合不可用，并可能
+		 * 减少它接收到的输入行数。如果聚合根本不需要当前关系，就不应将其分组，
+		 * 因为我们不支持连接两个分组关系。
 		 */
 		if (!bms_is_subset(ac_info->agg_eval_at, rel->relids))
 			return false;
@@ -2961,14 +2788,13 @@ eager_aggregation_possible_for_relation(PlannerInfo *root, RelOptInfo *rel)
 
 /*
  * init_grouping_targets
- *	  Initialize the target for grouped paths (target) as well as the target
- *	  for paths that generate input for the grouped paths (agg_input).
+ * 	  初始化分组路径的目标（target）以及为分组路径生成输入的路径的
+ * 	  目标（agg_input）。
  *
- * We also construct the list of SortGroupClauses and the list of grouping
- * expressions for the partial aggregation, and return them in *group_clause
- * and *group_exprs.
+ * 我们还为部分聚合构建 SortGroupClause 列表和分组表达式列表，并通过
+ * *group_clause 和 *group_exprs 返回它们。
  *
- * Return true if the targets could be initialized, false otherwise.
+ * 如果目标能够成功初始化则返回 true，否则返回 false。
  */
 static bool
 init_grouping_targets(PlannerInfo *root, RelOptInfo *rel,
@@ -2979,7 +2805,7 @@ init_grouping_targets(PlannerInfo *root, RelOptInfo *rel,
 	List	   *possibly_dependent = NIL;
 	Index		maxSortGroupRef;
 
-	/* Identify the max sortgroupref */
+	/* 找出最大的 sortgroupref */
 	maxSortGroupRef = 0;
 	foreach(lc, root->processed_tlist)
 	{
@@ -2990,11 +2816,9 @@ init_grouping_targets(PlannerInfo *root, RelOptInfo *rel,
 	}
 
 	/*
-	 * At this point, all Vars from this relation that are needed by upper
-	 * joins or are required in the final targetlist should already be present
-	 * in its reltarget.  Therefore, we can safely iterate over this
-	 * relation's reltarget->exprs to construct the PathTarget and grouping
-	 * clauses for the grouped paths.
+	 * 此时，该关系中所有被上层连接需要或最终目标列表所需的 Var 应当已经
+	 * 存在于其 reltarget 中。因此，我们可以安全地遍历该关系的
+	 * reltarget->exprs，为分组路径构建 PathTarget 和分组子句。
 	 */
 	foreach(lc, rel->reltarget->exprs)
 	{
@@ -3002,40 +2826,37 @@ init_grouping_targets(PlannerInfo *root, RelOptInfo *rel,
 		Index		sortgroupref;
 
 		/*
-		 * Given that PlaceHolderVar currently prevents us from doing eager
-		 * aggregation, the source target cannot contain anything more complex
-		 * than a Var.
+		 * 鉴于 PlaceHolderVar 目前会阻止我们执行预先聚合，源目标不可能包含比
+		 * Var 更复杂的表达式。
 		 */
 		Assert(IsA(expr, Var));
 
 		/*
-		 * Get the sortgroupref of the expr if it is found among, or can be
-		 * deduced from, the original grouping expressions.
+		 * 如果在原始分组表达式中找到 expr 或可从中推导出 expr，则获取其
+		 * sortgroupref。
 		 */
 		sortgroupref = get_expression_sortgroupref(root, expr);
 		if (sortgroupref > 0)
 		{
 			SortGroupClause *sgc;
 
-			/* Find the matching SortGroupClause */
+			/* 查找匹配的 SortGroupClause */
 			sgc = get_sortgroupref_clause(sortgroupref, root->processed_groupClause);
 			Assert(sgc->tleSortGroupRef <= maxSortGroupRef);
 
 			/*
-			 * If the target expression is to be used as a grouping key, it
-			 * should be emitted by the grouped paths that have been pushed
-			 * down to this relation level.
+			 * 如果该目标表达式要用作分组键，它应当由已下推到此关系层级的分组路径输出。
 			 */
 			add_column_to_pathtarget(target, expr, sortgroupref);
 
 			/*
-			 * ... and it also should be emitted by the input paths.
+			 * ... 并且它也应当由输入路径输出。
 			 */
 			add_column_to_pathtarget(agg_input, expr, sortgroupref);
 
 			/*
-			 * Record this SortGroupClause and grouping expression.  Note that
-			 * this SortGroupClause might have already been recorded.
+			 * 记录此 SortGroupClause 和分组表达式。注意该 SortGroupClause 可能
+			 * 已经被记录过了。
 			 */
 			if (!list_member(*group_clauses, sgc))
 			{
@@ -3046,26 +2867,22 @@ init_grouping_targets(PlannerInfo *root, RelOptInfo *rel,
 		else if (is_var_needed_by_join(root, (Var *) expr, rel))
 		{
 			/*
-			 * The expression is needed for an upper join but is neither in
-			 * the GROUP BY clause nor derivable from it using EC (otherwise,
-			 * it would have already been included in the targets above).  We
-			 * need to create a special SortGroupClause for this expression.
+			 * 该表达式为上层连接所需，但它既不在 GROUP BY 子句中，也无法通过 EC
+			 * 从中推导出来（否则它上面就已经被包含在目标中了）。我们需要为此表达式
+			 * 创建一个特殊的 SortGroupClause。
 			 *
-			 * It is important to include such expressions in the grouping
-			 * keys.  This is essential to ensure that an aggregated row from
-			 * the partial aggregation matches the other side of the join if
-			 * and only if each row in the partial group does.  This ensures
-			 * that all rows within the same partial group share the same
-			 * 'destiny', which is crucial for maintaining correctness.
+			 * 将这些表达式包含在分组键中很重要。这能确保来自部分聚合的一条聚合行
+			 * 与连接另一侧匹配，当且仅当该部分分组中的每一行都与之匹配。这保证了
+			 * 同一部分分组中的所有行共享相同的"命运"（destiny），对于维护正确性
+			 * 至关重要。
 			 */
 			SortGroupClause *sgc;
 			TypeCacheEntry *tce;
 			Oid			equalimageproc;
 
 			/*
-			 * But first, check if equality implies image equality for this
-			 * expression.  If not, we cannot use it as a grouping key.  See
-			 * comments in create_grouping_expr_infos().
+			 * 但首先检查该表达式的相等性是否蕴含字节镜像相等性。如果不蕴含，我们就
+			 * 不能将其用作分组键。参见 create_grouping_expr_infos() 中的注释。
 			 */
 			tce = lookup_type_cache(exprType((Node *) expr),
 									TYPECACHE_BTREE_OPFAMILY);
@@ -3079,11 +2896,9 @@ init_grouping_targets(PlannerInfo *root, RelOptInfo *rel,
 											   BTEQUALIMAGE_PROC);
 
 			/*
-			 * If there is no BTEQUALIMAGE_PROC, eager aggregation is assumed
-			 * to be unsafe.  Otherwise, we call the procedure to check.  We
-			 * must be careful to pass the expression's actual collation,
-			 * rather than the data type's default collation, to ensure that
-			 * non-deterministic collations are correctly handled.
+			 * 如果不存在 BTEQUALIMAGE_PROC，则假定预先聚合不安全。否则，我们调用
+			 * 该过程进行检查。我们必须注意传入表达式的实际排序规则，而不是数据类型
+			 * 的默认排序规则，以确保正确处理非确定性排序规则。
 			 */
 			if (!OidIsValid(equalimageproc) ||
 				!DatumGetBool(OidFunctionCall1Coll(equalimageproc,
@@ -3091,50 +2906,46 @@ init_grouping_targets(PlannerInfo *root, RelOptInfo *rel,
 												   ObjectIdGetDatum(tce->btree_opintype))))
 				return false;
 
-			/* Create the SortGroupClause. */
+			/* 创建 SortGroupClause。 */
 			sgc = makeNode(SortGroupClause);
 
-			/* Initialize the SortGroupClause. */
+			/* 初始化 SortGroupClause。 */
 			sgc->tleSortGroupRef = ++maxSortGroupRef;
 			get_sort_group_operators(exprType((Node *) expr),
 									 false, true, false,
 									 &sgc->sortop, &sgc->eqop, NULL,
 									 &sgc->hashable);
 
-			/* This expression should be emitted by the grouped paths */
+			/* 此表达式应由分组路径输出 */
 			add_column_to_pathtarget(target, expr, sgc->tleSortGroupRef);
 
-			/* ... and it also should be emitted by the input paths. */
+			/* ... 并且它也应当由输入路径输出。 */
 			add_column_to_pathtarget(agg_input, expr, sgc->tleSortGroupRef);
 
-			/* Record this SortGroupClause and grouping expression */
+			/* 记录此 SortGroupClause 和分组表达式 */
 			*group_clauses = lappend(*group_clauses, sgc);
 			*group_exprs = lappend(*group_exprs, expr);
 		}
 		else if (is_var_in_aggref_only(root, (Var *) expr))
 		{
 			/*
-			 * The expression is referenced by an aggregate function pushed
-			 * down to this relation and does not appear elsewhere in the
-			 * targetlist or havingQual.  Add it to 'agg_input' but not to
-			 * 'target'.
+			 * 该表达式被下推到此关系的聚合函数所引用，且未出现在目标列表或
+			 * havingQual 的其他地方。将其添加到 'agg_input' 而不添加到 'target'。
 			 */
 			add_new_column_to_pathtarget(agg_input, expr);
 		}
 		else
 		{
 			/*
-			 * The expression may be functionally dependent on other
-			 * expressions in the target, but we cannot verify this until all
-			 * target expressions have been constructed.
+			 * 该表达式可能函数依赖于目标中的其他表达式，但在所有目标表达式构建完毕
+			 * 之前，我们无法验证这一点。
 			 */
 			possibly_dependent = lappend(possibly_dependent, expr);
 		}
 	}
 
 	/*
-	 * Now we can verify whether an expression is functionally dependent on
-	 * others.
+	 * 现在我们可以验证某个表达式是否函数依赖于其他表达式。
 	 */
 	foreach(lc, possibly_dependent)
 	{
@@ -3150,10 +2961,8 @@ init_grouping_targets(PlannerInfo *root, RelOptInfo *rel,
 									  target->exprs, &deps))
 		{
 			/*
-			 * The expression is functionally dependent on other target
-			 * expressions, so it can be included in the targets.  Since it
-			 * will not be used as a grouping key, a sortgroupref is not
-			 * needed for it.
+			 * 该表达式函数依赖于其他目标表达式，因此可以包含在目标中。由于它不会
+			 * 用作分组键，因此不需要为它设置 sortgroupref。
 			 */
 			add_new_column_to_pathtarget(target, (Expr *) tvar);
 			add_new_column_to_pathtarget(agg_input, (Expr *) tvar);
@@ -3161,14 +2970,13 @@ init_grouping_targets(PlannerInfo *root, RelOptInfo *rel,
 		else
 		{
 			/*
-			 * We may arrive here with a grouping expression that is proven
-			 * redundant by EquivalenceClass processing, such as 't1.a' in the
-			 * query below.
+			 * 我们可能会带着一个经 EquivalenceClass 处理证明为冗余的分组表达式
+			 * 到达此处，例如下面查询中的 't1.a'。
 			 *
 			 * select max(t1.c) from t t1, t t2 where t1.a = 1 group by t1.a,
 			 * t1.b;
 			 *
-			 * For now we just give up in this case.
+			 * 目前在这种情况下我们直接放弃。
 			 */
 			return false;
 		}
@@ -3179,8 +2987,8 @@ init_grouping_targets(PlannerInfo *root, RelOptInfo *rel,
 
 /*
  * is_var_in_aggref_only
- *	  Check whether the given Var appears in aggregate expressions and not
- *	  elsewhere in the targetlist or havingQual.
+ * 	  检查给定的 Var 是否仅出现在聚合表达式中，而未出现在目标列表或
+ * 	  havingQual 的其他地方。
  */
 static bool
 is_var_in_aggref_only(PlannerInfo *root, Var *var)
@@ -3188,7 +2996,7 @@ is_var_in_aggref_only(PlannerInfo *root, Var *var)
 	ListCell   *lc;
 
 	/*
-	 * Search the list of aggregate expressions for the Var.
+	 * 在聚合表达式列表中搜索该 Var。
 	 */
 	foreach(lc, root->agg_clause_list)
 	{
@@ -3219,7 +3027,7 @@ is_var_in_aggref_only(PlannerInfo *root, Var *var)
 
 /*
  * is_var_needed_by_join
- *	  Check if the given Var is needed by joins above the current rel.
+ * 	  检查给定的 Var 是否被当前关系上方的连接所需要。
  */
 static bool
 is_var_needed_by_join(PlannerInfo *root, Var *var, RelOptInfo *rel)
@@ -3229,9 +3037,8 @@ is_var_needed_by_join(PlannerInfo *root, Var *var, RelOptInfo *rel)
 	RelOptInfo *baserel;
 
 	/*
-	 * Note that when checking if the Var is needed by joins above, we want to
-	 * exclude cases where the Var is only needed in the final targetlist.  So
-	 * include "relation 0" in the check.
+	 * 注意，检查该 Var 是否被上方连接需要时，我们希望排除仅在最终目标列表
+	 * 中需要该 Var 的情况。因此在检查中包含 "relation 0"。
 	 */
 	relids = bms_copy(rel->relids);
 	relids = bms_add_member(relids, 0);
@@ -3244,10 +3051,9 @@ is_var_needed_by_join(PlannerInfo *root, Var *var, RelOptInfo *rel)
 
 /*
  * get_expression_sortgroupref
- *	  Return the sortgroupref of the given "expr" if it is found among the
- *	  original grouping expressions, or is known equal to any of the original
- *	  grouping expressions due to equivalence relationships.  Return 0 if no
- *	  match is found.
+ * 	  如果在原始分组表达式中找到给定的 "expr"，或者由于等价关系而已知其
+ * 	  等于任何原始分组表达式，则返回其 sortgroupref。如果未找到匹配项，
+ * 	  则返回 0。
  */
 static Index
 get_expression_sortgroupref(PlannerInfo *root, Expr *expr)
@@ -3272,14 +3078,13 @@ get_expression_sortgroupref(PlannerInfo *root, Expr *expr)
 			continue;
 
 		/*
-		 * Scan the EquivalenceClass, looking for a match to the given
-		 * expression.  We ignore child members here.
+		 * 扫描 EquivalenceClass，查找与给定表达式匹配的项。我们在此处忽略子成员。
 		 */
 		foreach(lc1, ge_info->ec->ec_members)
 		{
 			EquivalenceMember *em = (EquivalenceMember *) lfirst(lc1);
 
-			/* Child members should not exist in ec_members */
+			/* 子成员不应存在于 ec_members 中 */
 			Assert(!em->em_is_child);
 
 			if (equal(expr, em->em_expr))
@@ -3287,6 +3092,6 @@ get_expression_sortgroupref(PlannerInfo *root, Expr *expr)
 		}
 	}
 
-	/* no match is found */
+	/* 未找到匹配项 */
 	return 0;
 }

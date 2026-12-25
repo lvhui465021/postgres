@@ -1,11 +1,9 @@
 /*-------------------------------------------------------------------------
  *
  * execScan.c
- *	  This code provides support for generalized relation scans. ExecScan
- *	  is passed a node and a pointer to a function to "do the right thing"
- *	  and return a tuple from the relation. ExecScan then does the tedious
- *	  stuff - checking the qualification and projecting the tuple
- *	  appropriately.
+ * 	  此代码为通用关系扫描提供支持。ExecScan 接收一个节点和一个函数指针，
+ * 	  由该函数 "完成正确的工作" 并从关系中返回一个元组。然后 ExecScan
+ * 	  负责处理繁琐的工作——检查过滤条件并适当地投影元组。
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -23,29 +21,26 @@
 #include "miscadmin.h"
 
 /* ----------------------------------------------------------------
- *		ExecScan
+ * 		ExecScan
  *
- *		Scans the relation using the 'access method' indicated and
- *		returns the next qualifying tuple.
- *		The access method returns the next tuple and ExecScan() is
- *		responsible for checking the tuple returned against the qual-clause.
+ * 		使用指定的 'access method'（访问方法）扫描关系，并返回下一个
+ * 		满足条件的元组。访问方法返回下一个元组，ExecScan() 负责根据
+ * 		qual 子句检查返回的元组。
  *
- *		A 'recheck method' must also be provided that can check an
- *		arbitrary tuple of the relation against any qual conditions
- *		that are implemented internal to the access method.
+ * 		还必须提供一个 'recheck method'（重检方法），它能够根据访问
+ * 		方法内部实现的任何过滤条件检查关系的任意元组。
  *
- *		Conditions:
- *		  -- the "cursor" maintained by the AMI is positioned at the tuple
- *			 returned previously.
+ * 		前提条件：
+ * 		  -- 由 AMI 维护的 "游标" 定位在上一次返回的元组上。
  *
- *		Initial States:
- *		  -- the relation indicated is opened for scanning so that the
- *			 "cursor" is positioned before the first qualifying tuple.
+ * 		初始状态：
+ * 		  -- 指定的关系已被打开用于扫描，使 "游标" 定位在第一个满足
+ * 			 条件的元组之前。
  * ----------------------------------------------------------------
  */
 TupleTableSlot *
 ExecScan(ScanState *node,
-		 ExecScanAccessMtd accessMtd,	/* function returning a tuple */
+		 ExecScanAccessMtd accessMtd,	/* 返回元组的函数 */
 		 ExecScanRecheckMtd recheckMtd)
 {
 	EPQState   *epqstate;
@@ -66,16 +61,14 @@ ExecScan(ScanState *node,
 
 /*
  * ExecAssignScanProjectionInfo
- *		Set up projection info for a scan node, if necessary.
+ * 		如有必要，为扫描节点设置投影信息。
  *
- * We can avoid a projection step if the requested tlist exactly matches
- * the underlying tuple type.  If so, we just set ps_ProjInfo to NULL.
- * Note that this case occurs not only for simple "SELECT * FROM ...", but
- * also in most cases where there are joins or other processing nodes above
- * the scan node, because the planner will preferentially generate a matching
- * tlist.
+ * 如果请求的 tlist 与底层元组类型完全匹配，我们可以避免投影步骤。若如此，
+ * 我们只需将 ps_ProjInfo 设为 NULL。注意，这种情况不仅出现在简单的
+ * "SELECT * FROM ..." 中，在扫描节点上方有连接或其他处理节点的大多数情况
+ * 下也会出现，因为规划器会优先生成匹配的 tlist。
  *
- * The scan slot's descriptor must have been set already.
+ * 扫描槽的描述符必须已经设置好。
  */
 void
 ExecAssignScanProjectionInfo(ScanState *node)
@@ -88,7 +81,7 @@ ExecAssignScanProjectionInfo(ScanState *node)
 
 /*
  * ExecAssignScanProjectionInfoWithVarno
- *		As above, but caller can specify varno expected in Vars in the tlist.
+ * 		同上，但调用方可以指定 tlist 中 Var 预期的 varno。
  */
 void
 ExecAssignScanProjectionInfoWithVarno(ScanState *node, int varno)
@@ -101,8 +94,7 @@ ExecAssignScanProjectionInfoWithVarno(ScanState *node, int varno)
 /*
  * ExecScanReScan
  *
- * This must be called within the ReScan function of any plan node type
- * that uses ExecScan().
+ * 必须在任何使用 ExecScan() 的计划节点类型的 ReScan 函数中调用此函数。
  */
 void
 ExecScanReScan(ScanState *node)
@@ -110,14 +102,14 @@ ExecScanReScan(ScanState *node)
 	EState	   *estate = node->ps.state;
 
 	/*
-	 * We must clear the scan tuple so that observers (e.g., execCurrent.c)
-	 * can tell that this plan node is not positioned on a tuple.
+	 * 我们必须清空扫描元组，以便观察者（例如 execCurrent.c）能够判断此计划
+	 * 节点当前未定位在任何元组上。
 	 */
 	ExecClearTuple(node->ss_ScanTupleSlot);
 
 	/*
-	 * Rescan EvalPlanQual tuple(s) if we're inside an EvalPlanQual recheck.
-	 * But don't lose the "blocked" status of blocked target relations.
+	 * 如果我们处于 EvalPlanQual 重检内部，则重新扫描 EvalPlanQual 元组。但不要
+	 * 丢失被阻塞的目标关系的 "blocked" 状态。
 	 */
 	if (estate->es_epq_active != NULL)
 	{
@@ -133,9 +125,8 @@ ExecScanReScan(ScanState *node)
 			int			rtindex = -1;
 
 			/*
-			 * If an FDW or custom scan provider has replaced the join with a
-			 * scan, there are multiple RTIs; reset the relsubs_done flag for
-			 * all of them.
+			 * 如果 FDW 或自定义扫描提供程序已用扫描替换了连接，则存在多个 RTI；为
+			 * 所有这些 RTI 重置 relsubs_done 标志。
 			 */
 			if (IsA(node->ps.plan, ForeignScan))
 				relids = ((ForeignScan *) node->ps.plan)->fs_base_relids;

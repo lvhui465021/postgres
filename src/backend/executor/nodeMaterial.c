@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * nodeMaterial.c
- *	  Routines to handle materialization nodes.
+ * 	  处理物化节点的例程。
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -13,11 +13,10 @@
  *-------------------------------------------------------------------------
  */
 /*
- * INTERFACE ROUTINES
- *		ExecMaterial			- materialize the result of a subplan
- *		ExecInitMaterial		- initialize node and subnodes
- *		ExecEndMaterial			- shutdown node and subnodes
- *
+ * 接口例程
+ * 		ExecMaterial			- 物化子计划的结果
+ * 		ExecInitMaterial		- 初始化节点和子节点
+ * 		ExecEndMaterial			- 关闭节点和子节点
  */
 #include "postgres.h"
 
@@ -27,16 +26,15 @@
 #include "utils/tuplestore.h"
 
 /* ----------------------------------------------------------------
- *		ExecMaterial
+ * 		ExecMaterial
  *
- *		As long as we are at the end of the data collected in the tuplestore,
- *		we collect one new row from the subplan on each call, and stash it
- *		aside in the tuplestore before returning it.  The tuplestore is
- *		only read if we are asked to scan backwards, rescan, or mark/restore.
+ * 		只要我们处于 tuplestore 中已收集数据的末尾，每次调用就从子计划收集
+ * 		一个新行，并在返回它之前将其暂存到 tuplestore 中。仅当要求我们反向
+ * 		扫描、重新扫描或 mark/restore 时，才会读取 tuplestore。
  *
  * ----------------------------------------------------------------
  */
-static TupleTableSlot *			/* result tuple from subplan */
+static TupleTableSlot *			/* 来自子计划的结果元组 */
 ExecMaterial(PlanState *pstate)
 {
 	MaterialState *node = castNode(MaterialState, pstate);
@@ -50,7 +48,7 @@ ExecMaterial(PlanState *pstate)
 	CHECK_FOR_INTERRUPTS();
 
 	/*
-	 * get state info from node
+	 * 从节点获取状态信息
 	 */
 	estate = node->ss.ps.state;
 	dir = estate->es_direction;
@@ -58,7 +56,7 @@ ExecMaterial(PlanState *pstate)
 	tuplestorestate = node->tuplestorestate;
 
 	/*
-	 * If first time through, and we need a tuplestore, initialize it.
+	 * 如果是首次经过且需要 tuplestore，则初始化它。
 	 */
 	if (tuplestorestate == NULL && node->eflags != 0)
 	{
@@ -67,8 +65,7 @@ ExecMaterial(PlanState *pstate)
 		if (node->eflags & EXEC_FLAG_MARK)
 		{
 			/*
-			 * Allocate a second read pointer to serve as the mark. We know it
-			 * must have index 1, so needn't store that.
+			 * 分配第二个读指针作为标记。我们知道其索引必为 1，因此无需存储它。
 			 */
 			int			ptrno PG_USED_FOR_ASSERTS_ONLY;
 
@@ -80,8 +77,8 @@ ExecMaterial(PlanState *pstate)
 	}
 
 	/*
-	 * If we are not at the end of the tuplestore, or are going backwards, try
-	 * to fetch a tuple from tuplestore.
+	 * 如果不在 tuplestore 的末尾或正在向后扫描，则尝试从 tuplestore 获取
+	 * 一个元组。
 	 */
 	eof_tuplestore = (tuplestorestate == NULL) ||
 		tuplestore_ateof(tuplestorestate);
@@ -91,19 +88,18 @@ ExecMaterial(PlanState *pstate)
 		if (!node->eof_underlying)
 		{
 			/*
-			 * When reversing direction at tuplestore EOF, the first
-			 * gettupleslot call will fetch the last-added tuple; but we want
-			 * to return the one before that, if possible. So do an extra
-			 * fetch.
+			 * 在 tuplestore EOF 处反转方向时，第一次 gettupleslot 调用将获取最后
+			 * 添加的元组；但如果可能，我们希望返回它之前的那个元组。因此再额外获取
+			 * 一次。
 			 */
 			if (!tuplestore_advance(tuplestorestate, forward))
-				return NULL;	/* the tuplestore must be empty */
+				return NULL;	/* tuplestore 必定为空 */
 		}
 		eof_tuplestore = false;
 	}
 
 	/*
-	 * If we can fetch another tuple from the tuplestore, return it.
+	 * 如果能从 tuplestore 获取另一个元组，则返回它。
 	 */
 	slot = node->ss.ps.ps_ResultTupleSlot;
 	if (!eof_tuplestore)
@@ -115,12 +111,10 @@ ExecMaterial(PlanState *pstate)
 	}
 
 	/*
-	 * If necessary, try to fetch another row from the subplan.
+	 * 如有必要，尝试从子计划获取另一行。
 	 *
-	 * Note: the eof_underlying state variable exists to short-circuit further
-	 * subplan calls.  It's not optional, unfortunately, because some plan
-	 * node types are not robust about being called again when they've already
-	 * returned NULL.
+	 * 注意：eof_underlying 状态变量用于短路后续的子计划调用。不幸的是它
+	 * 并非可选，因为某些计划节点类型在已返回 NULL 后再次被调用时不够健壮。
 	 */
 	if (eof_tuplestore && !node->eof_underlying)
 	{
@@ -128,8 +122,7 @@ ExecMaterial(PlanState *pstate)
 		TupleTableSlot *outerslot;
 
 		/*
-		 * We can only get here with forward==true, so no need to worry about
-		 * which direction the subplan will go.
+		 * 只有在 forward==true 时我们才会到达此处，因此无需担心子计划的扫描方向。
 		 */
 		outerNode = outerPlanState(node);
 		outerslot = ExecProcNode(outerNode);
@@ -140,9 +133,8 @@ ExecMaterial(PlanState *pstate)
 		}
 
 		/*
-		 * Append a copy of the returned tuple to tuplestore.  NOTE: because
-		 * the tuplestore is certainly in EOF state, its read position will
-		 * move forward over the added tuple.  This is what we want.
+		 * 将返回元组的副本追加到 tuplestore。注意：由于 tuplestore 肯定处于
+		 * EOF 状态，其读位置将越过新添加的元组向前移动。这正是我们想要的。
 		 */
 		if (tuplestorestate)
 			tuplestore_puttupleslot(tuplestorestate, outerslot);
@@ -152,13 +144,13 @@ ExecMaterial(PlanState *pstate)
 	}
 
 	/*
-	 * Nothing left ...
+	 * 没有剩余元组了 ...
 	 */
 	return ExecClearTuple(slot);
 }
 
 /* ----------------------------------------------------------------
- *		ExecInitMaterial
+ * 		ExecInitMaterial
  * ----------------------------------------------------------------
  */
 MaterialState *
@@ -168,7 +160,7 @@ ExecInitMaterial(Material *node, EState *estate, int eflags)
 	Plan	   *outerPlan;
 
 	/*
-	 * create state structure
+	 * 创建状态结构体
 	 */
 	matstate = makeNode(MaterialState);
 	matstate->ss.ps.plan = (Plan *) node;
@@ -176,21 +168,19 @@ ExecInitMaterial(Material *node, EState *estate, int eflags)
 	matstate->ss.ps.ExecProcNode = ExecMaterial;
 
 	/*
-	 * We must have a tuplestore buffering the subplan output to do backward
-	 * scan or mark/restore.  We also prefer to materialize the subplan output
-	 * if we might be called on to rewind and replay it many times. However,
-	 * if none of these cases apply, we can skip storing the data.
+	 * 要执行反向扫描或 mark/restore，我们必须用 tuplestore 缓冲子计划输出。
+	 * 如果我们可能会被要求多次回退并重放子计划输出，我们也更倾向于将其物化。
+	 * 不过，如果上述情况均不适用，我们可以跳过存储数据。
 	 */
 	matstate->eflags = (eflags & (EXEC_FLAG_REWIND |
 								  EXEC_FLAG_BACKWARD |
 								  EXEC_FLAG_MARK));
 
 	/*
-	 * Tuplestore's interpretation of the flag bits is subtly different from
-	 * the general executor meaning: it doesn't think BACKWARD necessarily
-	 * means "backwards all the way to start".  If told to support BACKWARD we
-	 * must include REWIND in the tuplestore eflags, else tuplestore_trim
-	 * might throw away too much.
+	 * tuplestore 对标志位的解释与通用执行器含义存在细微差别：它不认为
+	 * BACKWARD 必然意味着 "一路倒回开头"。如果被要求支持 BACKWARD，我们必须
+	 * 在 tuplestore 的 eflags 中包含 REWIND，否则 tuplestore_trim 可能会丢弃
+	 * 过多数据。
 	 */
 	if (eflags & EXEC_FLAG_BACKWARD)
 		matstate->eflags |= EXEC_FLAG_REWIND;
@@ -199,17 +189,15 @@ ExecInitMaterial(Material *node, EState *estate, int eflags)
 	matstate->tuplestorestate = NULL;
 
 	/*
-	 * Miscellaneous initialization
+	 * 杂项初始化
 	 *
-	 * Materialization nodes don't need ExprContexts because they never call
-	 * ExecQual or ExecProject.
+	 * 物化节点不需要 ExprContext，因为它们从不调用 ExecQual 或 ExecProject。
 	 */
 
 	/*
-	 * initialize child nodes
+	 * 初始化子节点
 	 *
-	 * We shield the child node from the need to support REWIND, BACKWARD, or
-	 * MARK/RESTORE.
+	 * 我们屏蔽掉子节点支持 REWIND、BACKWARD 或 MARK/RESTORE 的需求。
 	 */
 	eflags &= ~(EXEC_FLAG_REWIND | EXEC_FLAG_BACKWARD | EXEC_FLAG_MARK);
 
@@ -217,16 +205,15 @@ ExecInitMaterial(Material *node, EState *estate, int eflags)
 	outerPlanState(matstate) = ExecInitNode(outerPlan, estate, eflags);
 
 	/*
-	 * Initialize result type and slot. No need to initialize projection info
-	 * because this node doesn't do projections.
+	 * 初始化结果类型和槽。无需初始化投影信息，因为此节点不执行投影。
 	 *
-	 * material nodes only return tuples from their materialized relation.
+	 * 物化节点仅返回其物化关系中的元组。
 	 */
 	ExecInitResultTupleSlotTL(&matstate->ss.ps, &TTSOpsMinimalTuple);
 	matstate->ss.ps.ps_ProjInfo = NULL;
 
 	/*
-	 * initialize tuple type.
+	 * 初始化元组类型。
 	 */
 	ExecCreateScanSlotFromOuterPlan(estate, &matstate->ss, &TTSOpsMinimalTuple);
 
@@ -234,29 +221,29 @@ ExecInitMaterial(Material *node, EState *estate, int eflags)
 }
 
 /* ----------------------------------------------------------------
- *		ExecEndMaterial
+ * 		ExecEndMaterial
  * ----------------------------------------------------------------
  */
 void
 ExecEndMaterial(MaterialState *node)
 {
 	/*
-	 * Release tuplestore resources
+	 * 释放 tuplestore 资源
 	 */
 	if (node->tuplestorestate != NULL)
 		tuplestore_end(node->tuplestorestate);
 	node->tuplestorestate = NULL;
 
 	/*
-	 * shut down the subplan
+	 * 关闭子计划
 	 */
 	ExecEndNode(outerPlanState(node));
 }
 
 /* ----------------------------------------------------------------
- *		ExecMaterialMarkPos
+ * 		ExecMaterialMarkPos
  *
- *		Calls tuplestore to save the current position in the stored file.
+ * 		调用 tuplestore 保存所存储文件中的当前位置。
  * ----------------------------------------------------------------
  */
 void
@@ -265,26 +252,26 @@ ExecMaterialMarkPos(MaterialState *node)
 	Assert(node->eflags & EXEC_FLAG_MARK);
 
 	/*
-	 * if we haven't materialized yet, just return.
+	 * 如果尚未物化，则直接返回。
 	 */
 	if (!node->tuplestorestate)
 		return;
 
 	/*
-	 * copy the active read pointer to the mark.
+	 * 将活动读指针复制到标记。
 	 */
 	tuplestore_copy_read_pointer(node->tuplestorestate, 0, 1);
 
 	/*
-	 * since we may have advanced the mark, try to truncate the tuplestore.
+	 * 由于我们可能已推进标记，尝试截断 tuplestore。
 	 */
 	tuplestore_trim(node->tuplestorestate);
 }
 
 /* ----------------------------------------------------------------
- *		ExecMaterialRestrPos
+ * 		ExecMaterialRestrPos
  *
- *		Calls tuplestore to restore the last saved file position.
+ * 		调用 tuplestore 恢复上次保存的文件位置。
  * ----------------------------------------------------------------
  */
 void
@@ -293,21 +280,21 @@ ExecMaterialRestrPos(MaterialState *node)
 	Assert(node->eflags & EXEC_FLAG_MARK);
 
 	/*
-	 * if we haven't materialized yet, just return.
+	 * 如果尚未物化，则直接返回。
 	 */
 	if (!node->tuplestorestate)
 		return;
 
 	/*
-	 * copy the mark to the active read pointer.
+	 * 将标记复制到活动读指针。
 	 */
 	tuplestore_copy_read_pointer(node->tuplestorestate, 1, 0);
 }
 
 /* ----------------------------------------------------------------
- *		ExecReScanMaterial
+ * 		ExecReScanMaterial
  *
- *		Rescans the materialized relation.
+ * 		重新扫描物化关系。
  * ----------------------------------------------------------------
  */
 void
@@ -320,22 +307,19 @@ ExecReScanMaterial(MaterialState *node)
 	if (node->eflags != 0)
 	{
 		/*
-		 * If we haven't materialized yet, just return. If outerplan's
-		 * chgParam is not NULL then it will be re-scanned by ExecProcNode,
-		 * else no reason to re-scan it at all.
+		 * 如果尚未物化，则直接返回。如果 outerplan 的 chgParam 不为 NULL，则
+		 * 它将由 ExecProcNode 重新扫描，否则根本没有理由重新扫描它。
 		 */
 		if (!node->tuplestorestate)
 			return;
 
 		/*
-		 * If subnode is to be rescanned then we forget previous stored
-		 * results; we have to re-read the subplan and re-store.  Also, if we
-		 * told tuplestore it needn't support rescan, we lose and must
-		 * re-read.  (This last should not happen in common cases; else our
-		 * caller lied by not passing EXEC_FLAG_REWIND to us.)
+		 * 如果子节点要被重新扫描，我们就忘记之前存储的结果；必须重新读取子计划并
+		 * 重新存储。此外，如果我们曾告知 tuplestore 不需要支持重新扫描，我们也会
+		 * 丢失数据并必须重新读取。（在常见情况下这不应发生；否则调用方通过未向
+		 * 我们传递 EXEC_FLAG_REWIND 撒了谎。）
 		 *
-		 * Otherwise we can just rewind and rescan the stored output. The
-		 * state of the subnode does not change.
+		 * 否则我们可以直接回退并重新扫描已存储的输出。子节点的状态不发生改变。
 		 */
 		if (outerPlan->chgParam != NULL ||
 			(node->eflags & EXEC_FLAG_REWIND) == 0)
@@ -351,11 +335,10 @@ ExecReScanMaterial(MaterialState *node)
 	}
 	else
 	{
-		/* In this case we are just passing on the subquery's output */
+		/* 在这种情况下，我们只是透传子查询的输出 */
 
 		/*
-		 * if chgParam of subnode is not null then plan will be re-scanned by
-		 * first ExecProcNode.
+		 * 如果子节点的 chgParam 不为 NULL，则计划将由第一次 ExecProcNode 重新扫描。
 		 */
 		if (outerPlan->chgParam == NULL)
 			ExecReScan(outerPlan);

@@ -1,18 +1,18 @@
 /*------------------------------------------------------------------------
-*
-* geqo_pmx.c
-*
-*	 partially matched crossover [PMX] routines;
-*	 PMX operator according to Goldberg & Lingle
-*	 (Proc Int'l Conf on GA's)
-*
-* src/backend/optimizer/geqo/geqo_pmx.c
-*
-*-------------------------------------------------------------------------
+ *
+ * geqo_pmx.c
+ *
+ * 	 部分匹配交叉 [PMX] 例程；
+ * 	 根据 Goldberg & Lingle 提出的 PMX 操作符
+ * 	 (Proc Int'l Conf on GA's)
+ *
+ * src/backend/optimizer/geqo/geqo_pmx.c
+ *
+ * -------------------------------------------------------------------------
 */
 
 /*
- * contributed by:
+ * 贡献者：
  * =*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=
  * *  Martin Utesch				 * Institute of Automatic Control	   *
  * =							 = University of Mining and Technology =
@@ -20,17 +20,17 @@
  * =*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=
  */
 
-/* the pmx algorithm is adopted from Genitor : */
+/* PMX 算法引自 Genitor： */
 /*************************************************************/
 /*															 */
-/*	Copyright (c) 1990										 */
-/*	Darrell L. Whitley										 */
-/*	Computer Science Department								 */
-/*	Colorado State University								 */
+/* Copyright (c) 1990 */
+/* Darrell L. Whitley */
+/* Computer Science Department */
+/* Colorado State University */
 /*															 */
-/*	Permission is hereby granted to copy all or any part of  */
-/*	this program for free distribution.   The author's name  */
-/*	and this copyright notice must be included in any copy.  */
+/* 版权声明：Permission is hereby granted to copy all or any part of */
+/* 版权声明：this program for free distribution.   The author's name */
+/* 版权声明：and this copyright notice must be included in any copy. */
 /*															 */
 /*************************************************************/
 
@@ -45,7 +45,7 @@
 /*
  * pmx
  *
- *	 partially matched crossover
+ * 	 部分匹配交叉
  */
 void
 pmx(PlannerInfo *root, Gene *tour1, Gene *tour2, Gene *offspring, int num_gene)
@@ -66,8 +66,8 @@ pmx(PlannerInfo *root, Gene *tour1, Gene *tour2, Gene *offspring, int num_gene)
 				mx_hold;
 
 
-/* no mutation so start up the pmx replacement algorithm */
-/* initialize failed[], from[], check_list[] */
+/* 无变异，因此启动 PMX 替换算法 */
+/* 初始化 failed[]、from[]、check_list[] */
 	for (k = 0; k < num_gene; k++)
 	{
 		failed[k] = -1;
@@ -75,7 +75,7 @@ pmx(PlannerInfo *root, Gene *tour1, Gene *tour2, Gene *offspring, int num_gene)
 		check_list[k + 1] = 0;
 	}
 
-/* locate crossover points */
+/* 定位交叉点 */
 	left = geqo_randint(root, num_gene - 1, 0);
 	right = geqo_randint(root, num_gene - 1, 0);
 
@@ -87,7 +87,7 @@ pmx(PlannerInfo *root, Gene *tour1, Gene *tour2, Gene *offspring, int num_gene)
 	}
 
 
-/* copy tour2 into offspring */
+/* 复制 tour2 到 offspring */
 	for (k = 0; k < num_gene; k++)
 	{
 		offspring[k] = tour2[k];
@@ -95,7 +95,7 @@ pmx(PlannerInfo *root, Gene *tour1, Gene *tour2, Gene *offspring, int num_gene)
 		check_list[tour2[k]]++;
 	}
 
-/* copy tour1 into offspring */
+/* 复制 tour1 到 offspring */
 	for (k = left; k <= right; k++)
 	{
 		check_list[offspring[k]]--;
@@ -105,21 +105,21 @@ pmx(PlannerInfo *root, Gene *tour1, Gene *tour2, Gene *offspring, int num_gene)
 	}
 
 
-/* pmx main part */
+/* PMX 主体部分 */
 
 	mx_fail = 0;
 
 /* STEP 1 */
 
 	for (k = left; k <= right; k++)
-	{							/* for all elements in the tour1-2 */
+	{							/* 对于 tour1-2 中的所有元素 */
 
 		if (tour1[k] == tour2[k])
-			found = 1;			/* find match in tour2 */
+			found = 1;			/* 在 tour2 中查找匹配项 */
 
 		else
 		{
-			found = 0;			/* substitute elements */
+			found = 0;			/* 替换元素 */
 
 			j = 0;
 			while (!(found) && (j < num_gene))
@@ -138,7 +138,7 @@ pmx(PlannerInfo *root, Gene *tour1, Gene *tour2, Gene *offspring, int num_gene)
 		}
 
 		if (!(found))
-		{						/* failed to replace gene */
+		{						/* 替换基因失败 */
 			failed[mx_fail] = (int) tour1[k];
 			indx[mx_fail] = k;
 			mx_fail++;
@@ -148,7 +148,7 @@ pmx(PlannerInfo *root, Gene *tour1, Gene *tour2, Gene *offspring, int num_gene)
 
 /* STEP 2 */
 
-	/* see if any genes could not be replaced */
+	/* 检查是否有任何基因无法替换 */
 	if (mx_fail > 0)
 	{
 		mx_hold = mx_fail;
@@ -209,7 +209,7 @@ pmx(PlannerInfo *root, Gene *tour1, Gene *tour2, Gene *offspring, int num_gene)
 				}				/* ... if	 */
 
 				i++;
-			}					/* end while */
+			}					/* while 结束 */
 		}
 	}							/* ... for	 */
 

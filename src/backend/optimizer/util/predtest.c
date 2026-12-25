@@ -1,8 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * predtest.c
- *	  Routines to attempt to prove logical implications between predicate
- *	  expressions.
+ * 	  用于尝试证明谓词表达式之间逻辑蕴含关系的例程。
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -32,41 +31,38 @@
 
 
 /*
- * Proof attempts involving large arrays in ScalarArrayOpExpr nodes are
- * likely to require O(N^2) time, and more often than not fail anyway.
- * So we set an arbitrary limit on the number of array elements that
- * we will allow to be treated as an AND or OR clause.
- * XXX is it worth exposing this as a GUC knob?
+ * 涉及 ScalarArrayOpExpr 节点中大型数组的证明尝试可能需要 O(N^2) 时间，
+ * 而且多半最终还是会失败。因此我们设定一个经验上限，限制允许被视为 AND
+ * 或 OR 子句的数组元素数量。
+ * XXX 是否值得将其暴露为 GUC 参数？
  */
 #define MAX_SAOP_ARRAY_SIZE		100
 
 /*
- * To avoid redundant coding in predicate_implied_by_recurse and
- * predicate_refuted_by_recurse, we need to abstract out the notion of
- * iterating over the components of an expression that is logically an AND
- * or OR structure.  There are multiple sorts of expression nodes that can
- * be treated as ANDs or ORs, and we don't want to code each one separately.
- * Hence, these types and support routines.
+ * 为避免在 predicate_implied_by_recurse 和 predicate_refuted_by_recurse
+ * 中编写冗余代码，我们需要抽象出遍历逻辑上呈 AND 或 OR 结构的表达式各
+ * 组成部分的概念。有多种表达式节点可被视为 AND 或 OR，而我们不希望分别
+ * 为每一种编写代码。因此引入这些类型和支持例程。
  */
 typedef enum
 {
-	CLASS_ATOM,					/* expression that's not AND or OR */
-	CLASS_AND,					/* expression with AND semantics */
-	CLASS_OR,					/* expression with OR semantics */
+	CLASS_ATOM,					/* 既不是 AND 也不是 OR 的表达式 */
+	CLASS_AND,					/* 具有 AND 语义的表达式 */
+	CLASS_OR,					/* 具有 OR 语义的表达式 */
 } PredClass;
 
 typedef struct PredIterInfoData *PredIterInfo;
 
 typedef struct PredIterInfoData
 {
-	/* node-type-specific iteration state */
+	/* 特定于节点类型的迭代状态 */
 	void	   *state;
 	List	   *state_list;
-	/* initialize to do the iteration */
+	/* 初始化以执行迭代 */
 	void		(*startup_fn) (Node *clause, PredIterInfo info);
-	/* next-component iteration function */
+	/* 获取下一组成部分的迭代函数 */
 	Node	   *(*next_fn) (PredIterInfo info);
-	/* release resources when done with iteration */
+	/* 迭代结束时释放资源 */
 	void		(*cleanup_fn) (PredIterInfo info);
 } PredIterInfoData;
 
@@ -116,39 +112,30 @@ static void InvalidateOprProofCacheCallBack(Datum arg, SysCacheIdentifier cachei
 
 /*
  * predicate_implied_by
- *	  Recursively checks whether the clauses in clause_list imply that the
- *	  given predicate is true.
+ * 	  递归检查 clause_list 中的子句是否蕴含给定谓词为真。
  *
- * We support two definitions of implication:
+ * 我们支持两种蕴含定义：
  *
- * "Strong" implication: A implies B means that truth of A implies truth of B.
- * We use this to prove that a row satisfying one WHERE clause or index
- * predicate must satisfy another one.
+ * "强"蕴含：A 蕴含 B 意味着 A 为真可推出 B 为真。我们用它来证明满足某个
+ * WHERE 子句或索引谓词的行必定满足另一个子句或谓词。
  *
- * "Weak" implication: A implies B means that non-falsity of A implies
- * non-falsity of B ("non-false" means "either true or NULL").  We use this to
- * prove that a row satisfying one CHECK constraint must satisfy another one.
+ * "弱"蕴含：A 蕴含 B 意味着 A 不为假可推出 B 不为假（"不为假"意为"为真或
+ * 为 NULL"）。我们用它来证明满足某个 CHECK 约束的行必定满足另一个 CHECK 约束。
  *
- * Strong implication can also be used to prove that a WHERE clause implies a
- * CHECK constraint, although it will fail to prove a few cases where we could
- * safely conclude that the implication holds.  There's no support for proving
- * the converse case, since only a few kinds of CHECK constraint would allow
- * deducing anything.
+ * 强蕴含也可用于证明 WHERE 子句蕴含 CHECK 约束，尽管在少数本可安全得出
+ * 蕴含结论的情况下它会证明失败。不支持证明反向情况，因为只有极少数
+ * CHECK 约束允许推导出任何结论。
  *
- * The top-level List structure of each list corresponds to an AND list.
- * We assume that eval_const_expressions() has been applied and so there
- * are no un-flattened ANDs or ORs (e.g., no AND immediately within an AND,
- * including AND just below the top-level List structure).
- * If this is not true we might fail to prove an implication that is
- * valid, but no worse consequences will ensue.
+ * 每个列表的顶层 List 结构对应一个 AND 列表。我们假设已经应用了
+ * eval_const_expressions()，因此不存在未展平的 AND 或 OR（例如 AND 内
+ * 紧接着出现 AND，包括顶层 List 结构之下的 AND）。如果情况并非如此，我们
+ * 可能会无法证明某个有效的蕴含关系，但不会产生更坏的后果。
  *
- * We assume the predicate has already been checked to contain only
- * immutable functions and operators.  (In many current uses this is known
- * true because the predicate is part of an index predicate that has passed
- * CheckPredicate(); otherwise, the caller must check it.)  We dare not make
- * deductions based on non-immutable functions, because they might change
- * answers between the time we make the plan and the time we execute the plan.
- * Immutability of functions in the clause_list is checked here, if necessary.
+ * 我们假设已经检查过谓词仅包含不可变（immutable）函数和操作符。（在许多
+ * 当前用法中，已知这一点为真，因为谓词是已通过 CheckPredicate() 的索引
+ * 谓词的一部分；否则调用方必须自行检查。）我们不敢基于非不可变函数进行
+ * 推导，因为它们可能在规划时刻与执行时刻之间改变结果。必要时在此处检查
+ * clause_list 中函数的不可变性。
  */
 bool
 predicate_implied_by(List *predicate_list, List *clause_list,
@@ -158,15 +145,14 @@ predicate_implied_by(List *predicate_list, List *clause_list,
 			   *c;
 
 	if (predicate_list == NIL)
-		return true;			/* no predicate: implication is vacuous */
+		return true;			/* 无谓词：蕴含空洞成立 */
 	if (clause_list == NIL)
-		return false;			/* no restriction: implication must fail */
+		return false;			/* 无约束：蕴含必定失败 */
 
 	/*
-	 * If either input is a single-element list, replace it with its lone
-	 * member; this avoids one useless level of AND-recursion.  We only need
-	 * to worry about this at top level, since eval_const_expressions should
-	 * have gotten rid of any trivial ANDs or ORs below that.
+	 * 如果任一输入是单元素列表，就将其替换为它唯一的成员；这可以避免一层无用
+	 * 的 AND 递归。我们只需在顶层关心这一点，因为 eval_const_expressions
+	 * 应当已经清除了其下方任何平凡的 AND 或 OR。
 	 */
 	if (list_length(predicate_list) == 1)
 		p = (Node *) linitial(predicate_list);
@@ -177,48 +163,38 @@ predicate_implied_by(List *predicate_list, List *clause_list,
 	else
 		c = (Node *) clause_list;
 
-	/* And away we go ... */
+	/* 开始递归证明 ... */
 	return predicate_implied_by_recurse(c, p, weak);
 }
 
 /*
  * predicate_refuted_by
- *	  Recursively checks whether the clauses in clause_list refute the given
- *	  predicate (that is, prove it false).
+ * 	  递归检查 clause_list 中的子句是否反驳给定谓词（即证明其为假）。
  *
- * This is NOT the same as !(predicate_implied_by), though it is similar
- * in the technique and structure of the code.
+ * 这与 !(predicate_implied_by) 不同，尽管在技术和代码结构上相似。
  *
- * We support two definitions of refutation:
+ * 我们支持两种反驳定义：
  *
- * "Strong" refutation: A refutes B means truth of A implies falsity of B.
- * We use this to disprove a CHECK constraint given a WHERE clause, i.e.,
- * prove that any row satisfying the WHERE clause would violate the CHECK
- * constraint.  (Observe we must prove B yields false, not just not-true.)
+ * "强"反驳：A 反驳 B 意味着 A 为真可推出 B 为假。我们用它来在给定 WHERE
+ * 子句下证伪 CHECK 约束，即证明满足该 WHERE 子句的任何行都会违反该 CHECK
+ * 约束。（注意，必须证明 B 返回 false，而不只是非 true。）
  *
- * "Weak" refutation: A refutes B means truth of A implies non-truth of B
- * (i.e., B must yield false or NULL).  We use this to detect mutually
- * contradictory WHERE clauses.
+ * "弱"反驳：A 反驳 B 意味着 A 为真可推出 B 不为真（即 B 必须返回 false 或
+ * NULL）。我们用它来检测相互矛盾的 WHERE 子句。
  *
- * Weak refutation can be proven in some cases where strong refutation doesn't
- * hold, so it's useful to use it when possible.  We don't currently have
- * support for disproving one CHECK constraint based on another one, nor for
- * disproving WHERE based on CHECK.  (As with implication, the last case
- * doesn't seem very practical.  CHECK-vs-CHECK might be useful, but isn't
- * currently needed anywhere.)
+ * 在强反驳不成立的某些情况下，弱反驳可以被证明，因此尽可能使用它是很有用
+ * 的。目前我们不支持基于一个 CHECK 约束证伪另一个，也不支持基于 CHECK 证伪
+ * WHERE。（与蕴含一样，后一种情况似乎不太实用。CHECK 对 CHECK 可能有用，
+ * 但目前任何地方都不需要。）
  *
- * The top-level List structure of each list corresponds to an AND list.
- * We assume that eval_const_expressions() has been applied and so there
- * are no un-flattened ANDs or ORs (e.g., no AND immediately within an AND,
- * including AND just below the top-level List structure).
- * If this is not true we might fail to prove an implication that is
- * valid, but no worse consequences will ensue.
+ * 每个列表的顶层 List 结构对应一个 AND 列表。我们假设已经应用了
+ * eval_const_expressions()，因此不存在未展平的 AND 或 OR（例如 AND 内
+ * 紧接着出现 AND，包括顶层 List 结构之下的 AND）。如果情况并非如此，我们
+ * 可能会无法证明某个有效的蕴含关系，但不会产生更坏的后果。
  *
- * We assume the predicate has already been checked to contain only
- * immutable functions and operators.  We dare not make deductions based on
- * non-immutable functions, because they might change answers between the
- * time we make the plan and the time we execute the plan.
- * Immutability of functions in the clause_list is checked here, if necessary.
+ * 我们假设已经检查过谓词仅包含不可变（immutable）函数和操作符。我们不敢
+ * 基于非不可变函数进行推导，因为它们可能在规划时刻与执行时刻之间改变结果。
+ * 必要时在此处检查 clause_list 中函数的不可变性。
  */
 bool
 predicate_refuted_by(List *predicate_list, List *clause_list,
@@ -228,15 +204,14 @@ predicate_refuted_by(List *predicate_list, List *clause_list,
 			   *c;
 
 	if (predicate_list == NIL)
-		return false;			/* no predicate: no refutation is possible */
+		return false;			/* 无谓词：无法进行反驳 */
 	if (clause_list == NIL)
-		return false;			/* no restriction: refutation must fail */
+		return false;			/* 无约束：反驳必定失败 */
 
 	/*
-	 * If either input is a single-element list, replace it with its lone
-	 * member; this avoids one useless level of AND-recursion.  We only need
-	 * to worry about this at top level, since eval_const_expressions should
-	 * have gotten rid of any trivial ANDs or ORs below that.
+	 * 如果任一输入是单元素列表，就将其替换为它唯一的成员；这可以避免一层无用
+	 * 的 AND 递归。我们只需在顶层关心这一点，因为 eval_const_expressions
+	 * 应当已经清除了其下方任何平凡的 AND 或 OR。
 	 */
 	if (list_length(predicate_list) == 1)
 		p = (Node *) linitial(predicate_list);
@@ -247,46 +222,43 @@ predicate_refuted_by(List *predicate_list, List *clause_list,
 	else
 		c = (Node *) clause_list;
 
-	/* And away we go ... */
+	/* 开始递归证明 ... */
 	return predicate_refuted_by_recurse(c, p, weak);
 }
 
 /*----------
  * predicate_implied_by_recurse
- *	  Does the predicate implication test for non-NULL restriction and
- *	  predicate clauses.
+ * 	  对非 NULL 的约束子句和谓词子句执行谓词蕴含测试。
  *
- * The logic followed here is ("=>" means "implies"):
- *	atom A => atom B iff:			predicate_implied_by_simple_clause says so
- *	atom A => AND-expr B iff:		A => each of B's components
- *	atom A => OR-expr B iff:		A => any of B's components
- *	AND-expr A => atom B iff:		any of A's components => B
- *	AND-expr A => AND-expr B iff:	A => each of B's components
- *	AND-expr A => OR-expr B iff:	A => any of B's components,
- *									*or* any of A's components => B
- *	OR-expr A => atom B iff:		each of A's components => B
- *	OR-expr A => AND-expr B iff:	A => each of B's components
- *	OR-expr A => OR-expr B iff:		each of A's components => any of B's
+ * 这里遵循的逻辑如下（"=>" 表示"蕴含"）：
+ * 	原子 A => 原子 B 当且仅当：			predicate_implied_by_simple_clause 返回 true
+ * 	原子 A => AND 表达式 B 当且仅当：	A => B 的每个分量
+ * 	原子 A => OR 表达式 B 当且仅当：	A => B 的任一分量
+ * 	AND 表达式 A => 原子 B 当且仅当：	A 的任一分量 => B
+ * 	AND 表达式 A => AND 表达式 B 当且仅当：A => B 的每个分量
+ * 	AND 表达式 A => OR 表达式 B 当且仅当： A => B 的任一分量，
+ * 										*或* A 的任一分量 => B
+ * 	OR 表达式 A => 原子 B 当且仅当：	A 的每个分量 => B
+ * 	OR 表达式 A => AND 表达式 B 当且仅当： A => B 的每个分量
+ * 	OR 表达式 A => OR 表达式 B 当且仅当：  A 的每个分量 => B 的任一分量
  *
- * An "atom" is anything other than an AND or OR node.  Notice that we don't
- * have any special logic to handle NOT nodes; these should have been pushed
- * down or eliminated where feasible during eval_const_expressions().
+ * "原子"指除 AND 或 OR 节点以外的任何表达式。注意，我们没有任何用于处理
+ * NOT 节点的特殊逻辑；在 eval_const_expressions() 期间，可行之处应已将它们
+ * 下推或消除。
  *
- * All of these rules apply equally to strong or weak implication.
+ * 以上所有规则同样适用于强蕴含和弱蕴含。
  *
- * We can't recursively expand either side first, but have to interleave
- * the expansions per the above rules, to be sure we handle all of these
- * examples:
- *		(x OR y) => (x OR y OR z)
- *		(x AND y AND z) => (x AND y)
- *		(x AND y) => ((x AND y) OR z)
- *		((x OR y) AND z) => (x OR y)
- * This is still not an exhaustive test, but it handles most normal cases
- * under the assumption that both inputs have been AND/OR flattened.
+ * 我们不能先递归展开其中一侧，而必须按上述规则交错展开，以确保能处理所有
+ * 这些示例：
+ * 		(x OR y) => (x OR y OR z)
+ * 		(x AND y AND z) => (x AND y)
+ * 		(x AND y) => ((x AND y) OR z)
+ * 		((x OR y) AND z) => (x OR y)
+ * 这仍不是穷尽测试，但在假设两个输入都已做过 AND/OR 展平的前提下，它能
+ * 处理大多数常规情况。
  *
- * We have to be prepared to handle RestrictInfo nodes in the restrictinfo
- * tree, though not in the predicate tree.
- *----------
+ * 我们必须准备好在 restrictinfo 树中处理 RestrictInfo 节点，但在谓词树中则不必。
+ * ----------
  */
 static bool
 predicate_implied_by_recurse(Node *clause, Node *predicate,
@@ -297,7 +269,7 @@ predicate_implied_by_recurse(Node *clause, Node *predicate,
 	PredClass	pclass;
 	bool		result;
 
-	/* skip through RestrictInfo */
+	/* 跳过 RestrictInfo */
 	Assert(clause != NULL);
 	if (IsA(clause, RestrictInfo))
 		clause = (Node *) ((RestrictInfo *) clause)->clause;
@@ -312,7 +284,7 @@ predicate_implied_by_recurse(Node *clause, Node *predicate,
 				case CLASS_AND:
 
 					/*
-					 * AND-clause => AND-clause if A implies each of B's items
+					 * 如果 A 蕴含 B 的每一项，则 AND 子句 => AND 子句
 					 */
 					result = true;
 					iterate_begin(pitem, predicate, pred_info)
@@ -330,9 +302,9 @@ predicate_implied_by_recurse(Node *clause, Node *predicate,
 				case CLASS_OR:
 
 					/*
-					 * AND-clause => OR-clause if A implies any of B's items
+					 * 如果 A 蕴含 B 的任一项，则 AND 子句 => OR 子句
 					 *
-					 * Needed to handle (x AND y) => ((x AND y) OR z)
+					 * 用于处理 (x AND y) => ((x AND y) OR z)
 					 */
 					result = false;
 					iterate_begin(pitem, predicate, pred_info)
@@ -349,9 +321,9 @@ predicate_implied_by_recurse(Node *clause, Node *predicate,
 						return result;
 
 					/*
-					 * Also check if any of A's items implies B
+					 * 同时检查 A 的任一项是否蕴含 B
 					 *
-					 * Needed to handle ((x OR y) AND z) => (x OR y)
+					 * 用于处理 ((x OR y) AND z) => (x OR y)
 					 */
 					iterate_begin(citem, clause, clause_info)
 					{
@@ -368,7 +340,7 @@ predicate_implied_by_recurse(Node *clause, Node *predicate,
 				case CLASS_ATOM:
 
 					/*
-					 * AND-clause => atom if any of A's items implies B
+					 * 如果 A 的任一项蕴含 B，则 AND 子句 => 原子
 					 */
 					result = false;
 					iterate_begin(citem, clause, clause_info)
@@ -391,8 +363,8 @@ predicate_implied_by_recurse(Node *clause, Node *predicate,
 				case CLASS_OR:
 
 					/*
-					 * OR-clause => OR-clause if each of A's items implies any
-					 * of B's items.  Messy but can't do it any more simply.
+					 * 如果 A 的每一项蕴含 B 的任一项，则 OR 子句 => OR 子句。
+					 * 虽然繁琐，但没有更简单的做法。
 					 */
 					result = true;
 					iterate_begin(citem, clause, clause_info)
@@ -411,7 +383,7 @@ predicate_implied_by_recurse(Node *clause, Node *predicate,
 						iterate_end(pred_info);
 						if (!presult)
 						{
-							result = false; /* doesn't imply any of B's */
+							result = false; /* 不蕴含 B 的任何一项 */
 							break;
 						}
 					}
@@ -422,9 +394,9 @@ predicate_implied_by_recurse(Node *clause, Node *predicate,
 				case CLASS_ATOM:
 
 					/*
-					 * OR-clause => AND-clause if each of A's items implies B
+					 * 如果 A 的每一项蕴含 B，则 OR 子句 => AND 子句
 					 *
-					 * OR-clause => atom if each of A's items implies B
+					 * 如果 A 的每一项蕴含 B，则 OR 子句 => 原子
 					 */
 					result = true;
 					iterate_begin(citem, clause, clause_info)
@@ -447,7 +419,7 @@ predicate_implied_by_recurse(Node *clause, Node *predicate,
 				case CLASS_AND:
 
 					/*
-					 * atom => AND-clause if A implies each of B's items
+					 * 如果 A 蕴含 B 的每一项，则原子 => AND 子句
 					 */
 					result = true;
 					iterate_begin(pitem, predicate, pred_info)
@@ -465,7 +437,7 @@ predicate_implied_by_recurse(Node *clause, Node *predicate,
 				case CLASS_OR:
 
 					/*
-					 * atom => OR-clause if A implies any of B's items
+					 * 如果 A 蕴含 B 的任一项，则原子 => OR 子句
 					 */
 					result = false;
 					iterate_begin(pitem, predicate, pred_info)
@@ -483,7 +455,7 @@ predicate_implied_by_recurse(Node *clause, Node *predicate,
 				case CLASS_ATOM:
 
 					/*
-					 * atom => atom is the base case
+					 * 原子 => 原子 是基本情况
 					 */
 					return
 						predicate_implied_by_simple_clause((Expr *) predicate,
@@ -493,41 +465,40 @@ predicate_implied_by_recurse(Node *clause, Node *predicate,
 			break;
 	}
 
-	/* can't get here */
+	/* 不可能到达此处 */
 	elog(ERROR, "predicate_classify returned a bogus value");
 	return false;
 }
 
 /*----------
  * predicate_refuted_by_recurse
- *	  Does the predicate refutation test for non-NULL restriction and
- *	  predicate clauses.
+ * 	  对非 NULL 的约束子句和谓词子句执行谓词反驳测试。
  *
- * The logic followed here is ("R=>" means "refutes"):
- *	atom A R=> atom B iff:			predicate_refuted_by_simple_clause says so
- *	atom A R=> AND-expr B iff:		A R=> any of B's components
- *	atom A R=> OR-expr B iff:		A R=> each of B's components
- *	AND-expr A R=> atom B iff:		any of A's components R=> B
- *	AND-expr A R=> AND-expr B iff:	A R=> any of B's components,
- *									*or* any of A's components R=> B
- *	AND-expr A R=> OR-expr B iff:	A R=> each of B's components
- *	OR-expr A R=> atom B iff:		each of A's components R=> B
- *	OR-expr A R=> AND-expr B iff:	each of A's components R=> any of B's
- *	OR-expr A R=> OR-expr B iff:	A R=> each of B's components
+ * 这里遵循的逻辑如下（"R=>" 表示"反驳"）：
+ * 	原子 A R=> 原子 B 当且仅当：			predicate_refuted_by_simple_clause 返回 true
+ * 	原子 A R=> AND 表达式 B 当且仅当：		A R=> B 的任一分量
+ * 	原子 A R=> OR 表达式 B 当且仅当：		A R=> B 的每个分量
+ * 	AND 表达式 A R=> 原子 B 当且仅当：		A 的任一分量 R=> B
+ * 	AND 表达式 A R=> AND 表达式 B 当且仅当：A R=> B 的任一分量，
+ * 											*或* A 的任一分量 R=> B
+ * 	AND 表达式 A R=> OR 表达式 B 当且仅当： A R=> B 的每个分量
+ * 	OR 表达式 A R=> 原子 B 当且仅当：		A 的每个分量 R=> B
+ * 	OR 表达式 A R=> AND 表达式 B 当且仅当： A 的每个分量 R=> B 的任一分量
+ * 	OR 表达式 A R=> OR 表达式 B 当且仅当：  A R=> B 的每个分量
  *
- * All of the above rules apply equally to strong or weak refutation.
+ * 以上所有规则同样适用于强反驳和弱反驳。
  *
- * In addition, if the predicate is a NOT-clause then we can use
- *	A R=> NOT B if:					A => B
- * This works for several different SQL constructs that assert the non-truth
- * of their argument, ie NOT, IS FALSE, IS NOT TRUE, IS UNKNOWN, although some
- * of them require that we prove strong implication.  Likewise, we can use
- *	NOT A R=> B if:					B => A
- * but here we must be careful about strong vs. weak refutation and make
- * the appropriate type of implication proof (weak or strong respectively).
+ * 此外，如果谓词是 NOT 子句，则可以使用
+ * 	A R=> NOT B 如果：						A => B
+ * 这适用于断言其参数不为真的几种不同 SQL 构造，即 NOT、IS FALSE、
+ * IS NOT TRUE、IS UNKNOWN，不过其中某些构造要求我们证明强蕴含。同样地，
+ * 也可以使用
+ * 	NOT A R=> B 如果：						B => A
+ * 但这里必须小心区分强反驳与弱反驳，并相应地执行适当类型的蕴含证明
+ * （分别是弱蕴含或强蕴含）。
  *
- * Other comments are as for predicate_implied_by_recurse().
- *----------
+ * 其他注释与 predicate_implied_by_recurse() 相同。
+ * ----------
  */
 static bool
 predicate_refuted_by_recurse(Node *clause, Node *predicate,
@@ -539,7 +510,7 @@ predicate_refuted_by_recurse(Node *clause, Node *predicate,
 	Node	   *not_arg;
 	bool		result;
 
-	/* skip through RestrictInfo */
+	/* 跳过 RestrictInfo */
 	Assert(clause != NULL);
 	if (IsA(clause, RestrictInfo))
 		clause = (Node *) ((RestrictInfo *) clause)->clause;
@@ -554,9 +525,9 @@ predicate_refuted_by_recurse(Node *clause, Node *predicate,
 				case CLASS_AND:
 
 					/*
-					 * AND-clause R=> AND-clause if A refutes any of B's items
+					 * 如果 A 反驳 B 的任一项，则 AND 子句 R=> AND 子句
 					 *
-					 * Needed to handle (x AND y) R=> ((!x OR !y) AND z)
+					 * 用于处理 (x AND y) R=> ((!x OR !y) AND z)
 					 */
 					result = false;
 					iterate_begin(pitem, predicate, pred_info)
@@ -573,9 +544,9 @@ predicate_refuted_by_recurse(Node *clause, Node *predicate,
 						return result;
 
 					/*
-					 * Also check if any of A's items refutes B
+					 * 同时检查 A 的任一项是否反驳 B
 					 *
-					 * Needed to handle ((x OR y) AND z) R=> (!x AND !y)
+					 * 用于处理 ((x OR y) AND z) R=> (!x AND !y)
 					 */
 					iterate_begin(citem, clause, clause_info)
 					{
@@ -592,7 +563,7 @@ predicate_refuted_by_recurse(Node *clause, Node *predicate,
 				case CLASS_OR:
 
 					/*
-					 * AND-clause R=> OR-clause if A refutes each of B's items
+					 * 如果 A 反驳 B 的每一项，则 AND 子句 R=> OR 子句
 					 */
 					result = true;
 					iterate_begin(pitem, predicate, pred_info)
@@ -610,14 +581,12 @@ predicate_refuted_by_recurse(Node *clause, Node *predicate,
 				case CLASS_ATOM:
 
 					/*
-					 * If B is a NOT-type clause, A R=> B if A => B's arg
+					 * 如果 B 是 NOT 类子句，且 A => B 的参数，则 A R=> B
 					 *
-					 * Since, for either type of refutation, we are starting
-					 * with the premise that A is true, we can use a strong
-					 * implication test in all cases.  That proves B's arg is
-					 * true, which is more than we need for weak refutation if
-					 * B is a simple NOT, but it allows not worrying about
-					 * exactly which kind of negation clause we have.
+					 * 由于对于两种反驳类型，我们都从 A 为真这一前提出发，因此在所有情况下
+					 * 都可以使用强蕴含测试。这证明了 B 的参数为真；若 B 是简单 NOT，对于
+					 * 弱反驳来说这比所需条件更强，但它使我们不必关心面对的究竟是哪一种否定
+					 * 子句。
 					 */
 					not_arg = extract_not_arg(predicate);
 					if (not_arg &&
@@ -626,7 +595,7 @@ predicate_refuted_by_recurse(Node *clause, Node *predicate,
 						return true;
 
 					/*
-					 * AND-clause R=> atom if any of A's items refutes B
+					 * 如果 A 的任一项反驳 B，则 AND 子句 R=> 原子
 					 */
 					result = false;
 					iterate_begin(citem, clause, clause_info)
@@ -649,7 +618,7 @@ predicate_refuted_by_recurse(Node *clause, Node *predicate,
 				case CLASS_OR:
 
 					/*
-					 * OR-clause R=> OR-clause if A refutes each of B's items
+					 * 如果 A 反驳 B 的每一项，则 OR 子句 R=> OR 子句
 					 */
 					result = true;
 					iterate_begin(pitem, predicate, pred_info)
@@ -667,8 +636,7 @@ predicate_refuted_by_recurse(Node *clause, Node *predicate,
 				case CLASS_AND:
 
 					/*
-					 * OR-clause R=> AND-clause if each of A's items refutes
-					 * any of B's items.
+					 * 如果 A 的每一项反驳 B 的任一项，则 OR 子句 R=> AND 子句。
 					 */
 					result = true;
 					iterate_begin(citem, clause, clause_info)
@@ -687,7 +655,7 @@ predicate_refuted_by_recurse(Node *clause, Node *predicate,
 						iterate_end(pred_info);
 						if (!presult)
 						{
-							result = false; /* citem refutes nothing */
+							result = false; /* citem 不反驳任何项 */
 							break;
 						}
 					}
@@ -697,9 +665,9 @@ predicate_refuted_by_recurse(Node *clause, Node *predicate,
 				case CLASS_ATOM:
 
 					/*
-					 * If B is a NOT-type clause, A R=> B if A => B's arg
+					 * 如果 B 是 NOT 类子句，且 A => B 的参数，则 A R=> B
 					 *
-					 * Same logic as for the AND-clause case above.
+					 * 与上方 AND 子句情况的逻辑相同。
 					 */
 					not_arg = extract_not_arg(predicate);
 					if (not_arg &&
@@ -708,7 +676,7 @@ predicate_refuted_by_recurse(Node *clause, Node *predicate,
 						return true;
 
 					/*
-					 * OR-clause R=> atom if each of A's items refutes B
+					 * 如果 A 的每一项反驳 B，则 OR 子句 R=> 原子
 					 */
 					result = true;
 					iterate_begin(citem, clause, clause_info)
@@ -728,13 +696,11 @@ predicate_refuted_by_recurse(Node *clause, Node *predicate,
 		case CLASS_ATOM:
 
 			/*
-			 * If A is a strong NOT-clause, A R=> B if B => A's arg
+			 * 如果 A 是强 NOT 子句，且 B => A 的参数，则 A R=> B
 			 *
-			 * Since A is strong, we may assume A's arg is false (not just
-			 * not-true).  If B weakly implies A's arg, then B can be neither
-			 * true nor null, so that strong refutation is proven.  If B
-			 * strongly implies A's arg, then B cannot be true, so that weak
-			 * refutation is proven.
+			 * 由于 A 是强的，我们可以假设 A 的参数为假（而不只是非真）。如果 B 弱蕴含
+			 * A 的参数，则 B 既不可能为真也不可能为 NULL，因此强反驳成立。如果 B 强蕴含
+			 * A 的参数，则 B 不可能为真，因此弱反驳成立。
 			 */
 			not_arg = extract_strong_not_arg(clause);
 			if (not_arg &&
@@ -747,7 +713,7 @@ predicate_refuted_by_recurse(Node *clause, Node *predicate,
 				case CLASS_AND:
 
 					/*
-					 * atom R=> AND-clause if A refutes any of B's items
+					 * 如果 A 反驳 B 的任一项，则原子 R=> AND 子句
 					 */
 					result = false;
 					iterate_begin(pitem, predicate, pred_info)
@@ -765,7 +731,7 @@ predicate_refuted_by_recurse(Node *clause, Node *predicate,
 				case CLASS_OR:
 
 					/*
-					 * atom R=> OR-clause if A refutes each of B's items
+					 * 如果 A 反驳 B 的每一项，则原子 R=> OR 子句
 					 */
 					result = true;
 					iterate_begin(pitem, predicate, pred_info)
@@ -783,9 +749,9 @@ predicate_refuted_by_recurse(Node *clause, Node *predicate,
 				case CLASS_ATOM:
 
 					/*
-					 * If B is a NOT-type clause, A R=> B if A => B's arg
+					 * 如果 B 是 NOT 类子句，且 A => B 的参数，则 A R=> B
 					 *
-					 * Same logic as for the AND-clause case above.
+					 * 与上方 AND 子句情况的逻辑相同。
 					 */
 					not_arg = extract_not_arg(predicate);
 					if (not_arg &&
@@ -794,7 +760,7 @@ predicate_refuted_by_recurse(Node *clause, Node *predicate,
 						return true;
 
 					/*
-					 * atom R=> atom is the base case
+					 * 原子 R=> 原子 是基本情况
 					 */
 					return
 						predicate_refuted_by_simple_clause((Expr *) predicate,
@@ -804,7 +770,7 @@ predicate_refuted_by_recurse(Node *clause, Node *predicate,
 			break;
 	}
 
-	/* can't get here */
+	/* 不可能到达此处 */
 	elog(ERROR, "predicate_classify returned a bogus value");
 	return false;
 }
@@ -812,28 +778,27 @@ predicate_refuted_by_recurse(Node *clause, Node *predicate,
 
 /*
  * predicate_classify
- *	  Classify an expression node as AND-type, OR-type, or neither (an atom).
+ * 	  将表达式节点分类为 AND 类型、OR 类型，或两者皆非（原子）。
  *
- * If the expression is classified as AND- or OR-type, then *info is filled
- * in with the functions needed to iterate over its components.
+ * 如果表达式被分类为 AND 或 OR 类型，则会填充 *info，提供遍历其组成部分
+ * 所需的函数。
  *
- * This function also implements enforcement of MAX_SAOP_ARRAY_SIZE: if a
- * ScalarArrayOpExpr's array has too many elements, we just classify it as an
- * atom.  (This will result in its being passed as-is to the simple_clause
- * functions, many of which will fail to prove anything about it.) Note that we
- * cannot just stop after considering MAX_SAOP_ARRAY_SIZE elements; in general
- * that would result in wrong proofs, rather than failing to prove anything.
+ * 此函数还负责执行 MAX_SAOP_ARRAY_SIZE 限制：如果 ScalarArrayOpExpr 的
+ * 数组包含过多元素，我们直接将其分类为原子。（这会导致它被原样传递给
+ * simple_clause 函数，其中大多数函数将无法证明有关它的任何结论。）注意，
+ * 我们不能只在检查完 MAX_SAOP_ARRAY_SIZE 个元素后直接停止；一般而言，
+ * 那样会导致错误的证明，而不只是无法证明任何结论。
  */
 static PredClass
 predicate_classify(Node *clause, PredIterInfo info)
 {
-	/* Caller should not pass us NULL, nor a RestrictInfo clause */
+	/* 调用方不应传入 NULL，也不应传入 RestrictInfo 子句 */
 	Assert(clause != NULL);
 	Assert(!IsA(clause, RestrictInfo));
 
 	/*
-	 * If we see a List, assume it's an implicit-AND list; this is the correct
-	 * semantics for lists of RestrictInfo nodes.
+	 * 如果看到 List，假设它是一个隐式 AND 列表；对于 RestrictInfo 节点列表，
+	 * 这是正确的语义。
 	 */
 	if (IsA(clause, List))
 	{
@@ -843,7 +808,7 @@ predicate_classify(Node *clause, PredIterInfo info)
 		return CLASS_AND;
 	}
 
-	/* Handle normal AND and OR boolean clauses */
+	/* 处理常规的 AND 和 OR 布尔子句 */
 	if (is_andclause(clause))
 	{
 		info->startup_fn = boolexpr_startup_fn;
@@ -859,17 +824,15 @@ predicate_classify(Node *clause, PredIterInfo info)
 		return CLASS_OR;
 	}
 
-	/* Handle ScalarArrayOpExpr */
+	/* 处理 ScalarArrayOpExpr */
 	if (IsA(clause, ScalarArrayOpExpr))
 	{
 		ScalarArrayOpExpr *saop = (ScalarArrayOpExpr *) clause;
 		Node	   *arraynode = (Node *) lsecond(saop->args);
 
 		/*
-		 * We can break this down into an AND or OR structure, but only if we
-		 * know how to iterate through expressions for the array's elements.
-		 * We can do that if the array operand is a non-null constant or a
-		 * simple ArrayExpr.
+		 * 我们可以将其分解为 AND 或 OR 结构，但前提是我们知道如何遍历数组元素的
+		 * 表达式。如果数组操作数是非空常量或简单的 ArrayExpr，我们就可以做到。
 		 */
 		if (arraynode && IsA(arraynode, Const) &&
 			!((Const *) arraynode)->constisnull)
@@ -898,13 +861,13 @@ predicate_classify(Node *clause, PredIterInfo info)
 		}
 	}
 
-	/* None of the above, so it's an atom */
+	/* 以上皆非，因此它是原子 */
 	return CLASS_ATOM;
 }
 
 /*
- * PredIterInfo routines for iterating over regular Lists.  The iteration
- * state variable is the next ListCell to visit.
+ * 用于遍历常规 List 的 PredIterInfo 例程。迭代状态变量是下一个要访问的
+ * ListCell。
  */
 static void
 list_startup_fn(Node *clause, PredIterInfo info)
@@ -929,12 +892,11 @@ list_next_fn(PredIterInfo info)
 static void
 list_cleanup_fn(PredIterInfo info)
 {
-	/* Nothing to clean up */
+	/* 无需清理 */
 }
 
 /*
- * BoolExpr needs its own startup function, but can use list_next_fn and
- * list_cleanup_fn.
+ * BoolExpr 需要自己的启动函数，但可以复用 list_next_fn 和 list_cleanup_fn。
  */
 static void
 boolexpr_startup_fn(Node *clause, PredIterInfo info)
@@ -944,8 +906,7 @@ boolexpr_startup_fn(Node *clause, PredIterInfo info)
 }
 
 /*
- * PredIterInfo routines for iterating over a ScalarArrayOpExpr with a
- * constant array operand.
+ * 用于遍历带常量数组操作数的 ScalarArrayOpExpr 的 PredIterInfo 例程。
  */
 typedef struct
 {
@@ -968,11 +929,11 @@ arrayconst_startup_fn(Node *clause, PredIterInfo info)
 	bool		elmbyval;
 	char		elmalign;
 
-	/* Create working state struct */
+	/* 创建工作状态结构体 */
 	state = palloc_object(ArrayConstIterState);
 	info->state = state;
 
-	/* Deconstruct the array literal */
+	/* 解构数组字面值 */
 	arrayconst = (Const *) lsecond(saop->args);
 	arrayval = DatumGetArrayTypeP(arrayconst->constvalue);
 	get_typlenbyvalalign(ARR_ELEMTYPE(arrayval),
@@ -983,7 +944,7 @@ arrayconst_startup_fn(Node *clause, PredIterInfo info)
 					  &state->elem_values, &state->elem_nulls,
 					  &state->num_elems);
 
-	/* Set up a dummy OpExpr to return as the per-item node */
+	/* 设置一个临时 OpExpr 作为每项返回的节点 */
 	state->opexpr.xpr.type = T_OpExpr;
 	state->opexpr.opno = saop->opno;
 	state->opexpr.opfuncid = saop->opfuncid;
@@ -993,7 +954,7 @@ arrayconst_startup_fn(Node *clause, PredIterInfo info)
 	state->opexpr.inputcollid = saop->inputcollid;
 	state->opexpr.args = list_copy(saop->args);
 
-	/* Set up a dummy Const node to hold the per-element values */
+	/* 设置一个临时 Const 节点以保存每个元素的值 */
 	state->const_expr.xpr.type = T_Const;
 	state->const_expr.consttype = ARR_ELEMTYPE(arrayval);
 	state->const_expr.consttypmod = -1;
@@ -1002,7 +963,7 @@ arrayconst_startup_fn(Node *clause, PredIterInfo info)
 	state->const_expr.constbyval = elmbyval;
 	lsecond(state->opexpr.args) = &state->const_expr;
 
-	/* Initialize iteration state */
+	/* 初始化迭代状态 */
 	state->next_elem = 0;
 }
 
@@ -1031,8 +992,7 @@ arrayconst_cleanup_fn(PredIterInfo info)
 }
 
 /*
- * PredIterInfo routines for iterating over a ScalarArrayOpExpr with a
- * one-dimensional ArrayExpr array operand.
+ * 用于遍历带一维 ArrayExpr 数组操作数的 ScalarArrayOpExpr 的 PredIterInfo 例程。
  */
 typedef struct
 {
@@ -1047,11 +1007,11 @@ arrayexpr_startup_fn(Node *clause, PredIterInfo info)
 	ArrayExprIterState *state;
 	ArrayExpr  *arrayexpr;
 
-	/* Create working state struct */
+	/* 创建工作状态结构体 */
 	state = palloc_object(ArrayExprIterState);
 	info->state = state;
 
-	/* Set up a dummy OpExpr to return as the per-item node */
+	/* 设置一个临时 OpExpr 作为每项返回的节点 */
 	state->opexpr.xpr.type = T_OpExpr;
 	state->opexpr.opno = saop->opno;
 	state->opexpr.opfuncid = saop->opfuncid;
@@ -1061,7 +1021,7 @@ arrayexpr_startup_fn(Node *clause, PredIterInfo info)
 	state->opexpr.inputcollid = saop->inputcollid;
 	state->opexpr.args = list_copy(saop->args);
 
-	/* Initialize iteration variable to first member of ArrayExpr */
+	/* 将迭代变量初始化为 ArrayExpr 的第一个成员 */
 	arrayexpr = (ArrayExpr *) lsecond(saop->args);
 	info->state_list = arrayexpr->elements;
 	state->next = list_head(arrayexpr->elements);
@@ -1091,29 +1051,26 @@ arrayexpr_cleanup_fn(PredIterInfo info)
 
 /*
  * predicate_implied_by_simple_clause
- *	  Does the predicate implication test for a "simple clause" predicate
- *	  and a "simple clause" restriction.
+ * 	  对"简单子句"谓词和"简单子句"约束执行谓词蕴含测试。
  *
- * We return true if able to prove the implication, false if not.
+ * 如果能够证明蕴含关系则返回 true，否则返回 false。
  */
 static bool
 predicate_implied_by_simple_clause(Expr *predicate, Node *clause,
 								   bool weak)
 {
-	/* Allow interrupting long proof attempts */
+	/* 允许中断耗时较长的证明尝试 */
 	CHECK_FOR_INTERRUPTS();
 
 	/*
-	 * A simple and general rule is that a clause implies itself, hence we
-	 * check if they are equal(); this works for any kind of expression, and
-	 * for either implication definition.  (Actually, there is an implied
-	 * assumption that the functions in the expression are immutable --- but
-	 * this was checked for the predicate by the caller.)
+	 * 一条简单且通用的规则是子句蕴含其自身，因此我们检查它们是否满足 equal()；
+	 * 这对任何类型的表达式以及两种蕴含定义都有效。（实际上，这隐含了一个假设，
+	 * 即表达式中的函数都是不可变的（immutable）——但调用方已对谓词检查过这一点。）
 	 */
 	if (equal((Node *) predicate, clause))
 		return true;
 
-	/* Next we have some clause-type-specific strategies */
+	/* 接下来是一些特定于子句类型的策略 */
 	switch (nodeTag(clause))
 	{
 		case T_OpExpr:
@@ -1121,17 +1078,13 @@ predicate_implied_by_simple_clause(Expr *predicate, Node *clause,
 				OpExpr	   *op = (OpExpr *) clause;
 
 				/*----------
-				 * For boolean x, "x = TRUE" is equivalent to "x", likewise
-				 * "x = FALSE" is equivalent to "NOT x".  These can be worth
-				 * checking because, while we preferentially simplify boolean
-				 * comparisons down to "x" and "NOT x", the other form has to
-				 * be dealt with anyway in the context of index conditions.
+				 * 对于布尔值 x，"x = TRUE" 等价于 "x"，同样 "x = FALSE" 等价于 "NOT x"。
+				 * 这些情况值得检查，因为尽管我们优先将布尔比较化简为 "x" 和 "NOT x"，
+				 * 但在索引条件的上下文中仍必须处理另一种形式。
 				 *
-				 * We could likewise check whether the predicate is boolean
-				 * equality to a constant; but there are no known use-cases
-				 * for that at the moment, assuming that the predicate has
-				 * been through constant-folding.
-				 *----------
+				 * 同样，我们也可以检查谓词是否是与常量的布尔相等比较；但假设谓词已经过
+				 * 常量折叠，目前没有已知的使用场景需要这样做。
+				 * ----------
 				 */
 				if (op->opno == BooleanEqualOperator)
 				{
@@ -1139,7 +1092,7 @@ predicate_implied_by_simple_clause(Expr *predicate, Node *clause,
 
 					Assert(list_length(op->args) == 2);
 					rightop = lsecond(op->args);
-					/* We might never see null Consts here, but better check */
+					/* 也许在这里永远看不到空值 Const，但最好还是检查一下 */
 					if (rightop && IsA(rightop, Const) &&
 						!((Const *) rightop)->constisnull)
 					{
@@ -1147,13 +1100,13 @@ predicate_implied_by_simple_clause(Expr *predicate, Node *clause,
 
 						if (DatumGetBool(((Const *) rightop)->constvalue))
 						{
-							/* X = true implies X */
+							/* X = true 蕴含 X */
 							if (equal(predicate, leftop))
 								return true;
 						}
 						else
 						{
-							/* X = false implies NOT X */
+							/* X = false 蕴含 NOT X */
 							if (is_notclause(predicate) &&
 								equal(get_notclausearg(predicate), leftop))
 								return true;
@@ -1166,7 +1119,7 @@ predicate_implied_by_simple_clause(Expr *predicate, Node *clause,
 			break;
 	}
 
-	/* ... and some predicate-type-specific ones */
+	/* ... 以及一些特定于谓词类型的策略 */
 	switch (nodeTag(predicate))
 	{
 		case T_NullTest:
@@ -1178,16 +1131,12 @@ predicate_implied_by_simple_clause(Expr *predicate, Node *clause,
 					case IS_NOT_NULL:
 
 						/*
-						 * If the predicate is of the form "foo IS NOT NULL",
-						 * and we are considering strong implication, we can
-						 * conclude that the predicate is implied if the
-						 * clause is strict for "foo", i.e., it must yield
-						 * false or NULL when "foo" is NULL.  In that case
-						 * truth of the clause ensures that "foo" isn't NULL.
-						 * (Again, this is a safe conclusion because "foo"
-						 * must be immutable.)  This doesn't work for weak
-						 * implication, though.  Also, "row IS NOT NULL" does
-						 * not act in the simple way we have in mind.
+						 * 如果谓词形如 "foo IS NOT NULL"，且我们正在考虑强蕴含，那么如果子句对
+						 * "foo" 是严格的（strict，即当 "foo" 为 NULL 时必定返回 false 或 NULL），
+						 * 就可以得出该谓词被蕴含的结论。在这种情况下，子句为真确保了 "foo" 不为
+						 * NULL。（同样，这是一个安全的结论，因为 "foo" 必须是不可变的。）不过，
+						 * 这对弱蕴含不适用。此外，"row IS NOT NULL" 并不以我们考虑的这种简单
+						 * 方式工作。
 						 */
 						if (!weak &&
 							!predntest->argisrow &&
@@ -1206,49 +1155,47 @@ predicate_implied_by_simple_clause(Expr *predicate, Node *clause,
 	}
 
 	/*
-	 * Finally, if both clauses are binary operator expressions, we may be
-	 * able to prove something using the system's knowledge about operators;
-	 * those proof rules are encapsulated in operator_predicate_proof().
+	 * 最后，如果两个子句都是二元操作符表达式，我们或许能够利用系统关于操作符
+	 * 的知识证明某些结论；这些证明规则封装在 operator_predicate_proof() 中。
 	 */
 	return operator_predicate_proof(predicate, clause, false, weak);
 }
 
 /*
  * predicate_refuted_by_simple_clause
- *	  Does the predicate refutation test for a "simple clause" predicate
- *	  and a "simple clause" restriction.
+ * 	  对"简单子句"谓词和"简单子句"约束执行谓词反驳测试。
  *
- * We return true if able to prove the refutation, false if not.
+ * 如果能够证明反驳关系则返回 true，否则返回 false。
  *
- * The main motivation for covering IS [NOT] NULL cases is to support using
- * IS NULL/IS NOT NULL as partition-defining constraints.
+ * 覆盖 IS [NOT] NULL 情况的主要动机，是为了支持使用 IS NULL/IS NOT NULL
+ * 作为分区定义约束。
  */
 static bool
 predicate_refuted_by_simple_clause(Expr *predicate, Node *clause,
 								   bool weak)
 {
-	/* Allow interrupting long proof attempts */
+	/* 允许中断耗时较长的证明尝试 */
 	CHECK_FOR_INTERRUPTS();
 
 	/*
-	 * A simple clause can't refute itself, so unlike the implication case,
-	 * checking for equal() clauses isn't helpful.
+	 * 简单子句不能反驳自身，因此与蕴含情况不同，检查子句是否满足 equal()
+	 * 没有帮助。
 	 *
-	 * But relation_excluded_by_constraints() checks for self-contradictions
-	 * in a list of clauses, so that we may get here with predicate and clause
-	 * being actually pointer-equal, and that is worth eliminating quickly.
+	 * 但是，relation_excluded_by_constraints() 会检查子句列表中的自相矛盾，
+	 * 因此到达此处时 predicate 和 clause 实际上可能指针相等，快速排除这种
+	 * 情况是值得的。
 	 */
 	if ((Node *) predicate == clause)
 		return false;
 
-	/* Next we have some clause-type-specific strategies */
+	/* 接下来是一些特定于子句类型的策略 */
 	switch (nodeTag(clause))
 	{
 		case T_NullTest:
 			{
 				NullTest   *clausentest = (NullTest *) clause;
 
-				/* row IS NULL does not act in the simple way we have in mind */
+				/* row IS NULL 并不以我们考虑的这种简单方式工作 */
 				if (clausentest->argisrow)
 					return false;
 
@@ -1263,16 +1210,14 @@ predicate_refuted_by_simple_clause(Expr *predicate, Node *clause,
 										NullTest   *predntest = (NullTest *) predicate;
 
 										/*
-										 * row IS NULL does not act in the
-										 * simple way we have in mind
+										 * row IS NULL 并不以我们考虑的这种简单方式工作
 										 */
 										if (predntest->argisrow)
 											return false;
 
 										/*
-										 * foo IS NULL refutes foo IS NOT
-										 * NULL, at least in the non-row case,
-										 * for both strong and weak refutation
+										 * 至少在非行情况下，无论是强反驳还是弱反驳，foo IS NULL 都反驳
+										 * foo IS NOT NULL
 										 */
 										if (predntest->nulltesttype == IS_NOT_NULL &&
 											equal(predntest->arg, clausentest->arg))
@@ -1284,10 +1229,8 @@ predicate_refuted_by_simple_clause(Expr *predicate, Node *clause,
 							}
 
 							/*
-							 * foo IS NULL weakly refutes any predicate that
-							 * is strict for foo, since then the predicate
-							 * must yield false or NULL (and since foo appears
-							 * in the predicate, it's known immutable).
+							 * foo IS NULL 弱反驳任何对 foo 严格的谓词，因为此时谓词必定返回 false
+							 * 或 NULL（且由于 foo 出现在谓词中，已知它是不可变的）。
 							 */
 							if (weak &&
 								clause_is_strict_for((Node *) predicate,
@@ -1295,7 +1238,7 @@ predicate_refuted_by_simple_clause(Expr *predicate, Node *clause,
 													 true))
 								return true;
 
-							return false;	/* we can't succeed below... */
+							return false;	/* 下方不可能成功... */
 						}
 						break;
 					case IS_NOT_NULL:
@@ -1307,14 +1250,14 @@ predicate_refuted_by_simple_clause(Expr *predicate, Node *clause,
 			break;
 	}
 
-	/* ... and some predicate-type-specific ones */
+	/* ... 以及一些特定于谓词类型的策略 */
 	switch (nodeTag(predicate))
 	{
 		case T_NullTest:
 			{
 				NullTest   *predntest = (NullTest *) predicate;
 
-				/* row IS NULL does not act in the simple way we have in mind */
+				/* row IS NULL 并不以我们考虑的这种简单方式工作 */
 				if (predntest->argisrow)
 					return false;
 
@@ -1329,15 +1272,13 @@ predicate_refuted_by_simple_clause(Expr *predicate, Node *clause,
 										NullTest   *clausentest = (NullTest *) clause;
 
 										/*
-										 * row IS NULL does not act in the
-										 * simple way we have in mind
+										 * row IS NULL 并不以我们考虑的这种简单方式工作
 										 */
 										if (clausentest->argisrow)
 											return false;
 
 										/*
-										 * foo IS NOT NULL refutes foo IS NULL
-										 * for both strong and weak refutation
+										 * 无论是强反驳还是弱反驳，foo IS NOT NULL 都反驳 foo IS NULL
 										 */
 										if (clausentest->nulltesttype == IS_NOT_NULL &&
 											equal(clausentest->arg, predntest->arg))
@@ -1349,11 +1290,8 @@ predicate_refuted_by_simple_clause(Expr *predicate, Node *clause,
 							}
 
 							/*
-							 * When the predicate is of the form "foo IS
-							 * NULL", we can conclude that the predicate is
-							 * refuted if the clause is strict for "foo" (see
-							 * notes for implication case).  That works for
-							 * either strong or weak refutation.
+							 * 当谓词形如 "foo IS NULL" 时，如果子句对 "foo" 是严格的（参见蕴含情况
+							 * 的注释），我们可以得出谓词被反驳的结论。这对强反驳和弱反驳都适用。
 							 */
 							if (clause_is_strict_for(clause,
 													 (Node *) predntest->arg,
@@ -1365,7 +1303,7 @@ predicate_refuted_by_simple_clause(Expr *predicate, Node *clause,
 						break;
 				}
 
-				return false;	/* we can't succeed below... */
+				return false;	/* 下方不可能成功... */
 			}
 			break;
 		default:
@@ -1373,16 +1311,15 @@ predicate_refuted_by_simple_clause(Expr *predicate, Node *clause,
 	}
 
 	/*
-	 * Finally, if both clauses are binary operator expressions, we may be
-	 * able to prove something using the system's knowledge about operators.
+	 * 最后，如果两个子句都是二元操作符表达式，我们或许能够利用系统关于操作符
+	 * 的知识证明某些结论。
 	 */
 	return operator_predicate_proof(predicate, clause, true, weak);
 }
 
 
 /*
- * If clause asserts the non-truth of a subclause, return that subclause;
- * otherwise return NULL.
+ * 如果子句断言某个子句不为真，则返回该子句；否则返回 NULL。
  */
 static Node *
 extract_not_arg(Node *clause)
@@ -1409,8 +1346,7 @@ extract_not_arg(Node *clause)
 }
 
 /*
- * If clause asserts the falsity of a subclause, return that subclause;
- * otherwise return NULL.
+ * 如果子句断言某个子句为假，则返回该子句；否则返回 NULL。
  */
 static Node *
 extract_strong_not_arg(Node *clause)
@@ -1436,56 +1372,50 @@ extract_strong_not_arg(Node *clause)
 
 
 /*
- * Can we prove that "clause" returns NULL (or FALSE) if "subexpr" is
- * assumed to yield NULL?
+ * 如果假设 "subexpr" 求值为 NULL，我们能否证明 "clause" 返回 NULL（或 FALSE）？
  *
- * In most places in the planner, "strictness" refers to a guarantee that
- * an expression yields NULL output for a NULL input, and that's mostly what
- * we're looking for here.  However, at top level where the clause is known
- * to yield boolean, it may be sufficient to prove that it cannot return TRUE
- * when "subexpr" is NULL.  The caller should pass allow_false = true when
- * this weaker property is acceptable.  (When this function recurses
- * internally, we pass down allow_false = false since we need to prove actual
- * nullness of the subexpression.)
+ * 在规划器的大多数地方，"严格性"指保证表达式在输入为 NULL 时输出 NULL，
+ * 这主要也是我们此处寻找的性质。但是，在已知子句返回布尔值的顶层，只要能
+ * 证明它在 "subexpr" 为 NULL 时不能返回 TRUE 可能就足够了。当这一较弱性质
+ * 可以接受时，调用方应传入 allow_false = true。（当此函数在内部递归时，
+ * 我们向下传入 allow_false = false，因为我们需要证明子表达式确实为 NULL。）
  *
- * We assume that the caller checked that least one of the input expressions
- * is immutable.  All of the proof rules here involve matching "subexpr" to
- * some portion of "clause", so that this allows assuming that "subexpr" is
- * immutable without a separate check.
+ * 我们假设调用方已检查过至少有一个输入表达式是不可变的。此处的所有证明规则
+ * 都涉及将 "subexpr" 匹配到 "clause" 的某一部分，因此这允许我们在不单独
+ * 检查的情况下假设 "subexpr" 是不可变的。
  *
- * The base case is that clause and subexpr are equal().
+ * 基本情况是 clause 和 subexpr 满足 equal()。
  *
- * We can also report success if the subexpr appears as a subexpression
- * of "clause" in a place where it'd force nullness of the overall result.
+ * 如果 subexpr 作为 "clause" 的子表达式出现在会强制整体结果为 NULL 的位置，
+ * 我们也可以报告成功。
  */
 static bool
 clause_is_strict_for(Node *clause, Node *subexpr, bool allow_false)
 {
 	ListCell   *lc;
 
-	/* safety checks */
+	/* 安全性检查 */
 	if (clause == NULL || subexpr == NULL)
 		return false;
 
 	/*
-	 * Look through any RelabelType nodes, so that we can match, say,
-	 * varcharcol with lower(varcharcol::text).  (In general we could recurse
-	 * through any nullness-preserving, immutable operation.)  We should not
-	 * see stacked RelabelTypes here.
+	 * 穿透任何 RelabelType 节点，以便能够匹配例如 varcharcol 与
+	 * lower(varcharcol::text)。（一般而言，我们可以递归穿过任何保持空值性质的
+	 * 不可变操作。）此处不应看到堆叠的 RelabelType。
 	 */
 	if (IsA(clause, RelabelType))
 		clause = (Node *) ((RelabelType *) clause)->arg;
 	if (IsA(subexpr, RelabelType))
 		subexpr = (Node *) ((RelabelType *) subexpr)->arg;
 
-	/* Base case */
+	/* 基本情况 */
 	if (equal(clause, subexpr))
 		return true;
 
 	/*
-	 * If we have a strict operator or function, a NULL result is guaranteed
-	 * if any input is forced NULL by subexpr.  This is OK even if the op or
-	 * func isn't immutable, since it won't even be called on NULL input.
+	 * 如果是一个严格的操作符或函数，那么只要有任何输入被 subexpr 强制为 NULL，
+	 * 就能保证结果为 NULL。即使该操作符或函数不是不可变的也没关系，因为面对
+	 * NULL 输入时它根本不会被调用。
 	 */
 	if (is_opclause(clause) &&
 		op_strict(((OpExpr *) clause)->opno))
@@ -1509,12 +1439,11 @@ clause_is_strict_for(Node *clause, Node *subexpr, bool allow_false)
 	}
 
 	/*
-	 * CoerceViaIO is strict (whether or not the I/O functions it calls are).
-	 * Likewise, ArrayCoerceExpr is strict for its array argument (regardless
-	 * of what the per-element expression is), ConvertRowtypeExpr is strict at
-	 * the row level, and CoerceToDomain is strict too.  These are worth
-	 * checking mainly because it saves us having to explain to users why some
-	 * type coercions are known strict and others aren't.
+	 * CoerceViaIO 是严格的（无论它调用的 I/O 函数是否严格）。同样地，
+	 * ArrayCoerceExpr 对其数组参数是严格的（无论逐元素表达式是什么），
+	 * ConvertRowtypeExpr 在行级别是严格的，CoerceToDomain 也是严格的。
+	 * 这些情况值得检查，主要是因为这省去了向用户解释为什么某些类型强制转换
+	 * 已知是严格的而另一些不是。
 	 */
 	if (IsA(clause, CoerceViaIO))
 		return clause_is_strict_for((Node *) ((CoerceViaIO *) clause)->arg,
@@ -1530,9 +1459,8 @@ clause_is_strict_for(Node *clause, Node *subexpr, bool allow_false)
 									subexpr, false);
 
 	/*
-	 * ScalarArrayOpExpr is a special case.  Note that we'd only reach here
-	 * with a ScalarArrayOpExpr clause if we failed to deconstruct it into an
-	 * AND or OR tree, as for example if it has too many array elements.
+	 * ScalarArrayOpExpr 是一个特例。注意，只有当我们未能将 ScalarArrayOpExpr
+	 * 子句解构为 AND 或 OR 树（例如它的数组元素过多）时，才会到达此处。
 	 */
 	if (IsA(clause, ScalarArrayOpExpr))
 	{
@@ -1541,12 +1469,10 @@ clause_is_strict_for(Node *clause, Node *subexpr, bool allow_false)
 		Node	   *arraynode = (Node *) lsecond(saop->args);
 
 		/*
-		 * If we can prove the scalar input to be null, and the operator is
-		 * strict, then the SAOP result has to be null --- unless the array is
-		 * empty.  For an empty array, we'd get either false (for ANY) or true
-		 * (for ALL).  So if allow_false = true then the proof succeeds anyway
-		 * for the ANY case; otherwise we can only make the proof if we can
-		 * prove the array non-empty.
+		 * 如果能证明标量输入为 NULL 且操作符是严格的，那么 SAOP 的结果必定为
+		 * NULL——除非数组为空。对于空数组，我们会得到 false（对于 ANY）或 true
+		 * （对于 ALL）。因此，如果 allow_false = true，对于 ANY 情况证明无论如何
+		 * 都能成功；否则，只有在能证明数组非空时才能完成证明。
 		 */
 		if (clause_is_strict_for(scalarnode, subexpr, false) &&
 			op_strict(saop->opno))
@@ -1554,7 +1480,7 @@ clause_is_strict_for(Node *clause, Node *subexpr, bool allow_false)
 			int			nelems = 0;
 
 			if (allow_false && saop->useOr)
-				return true;	/* can succeed even if array is empty */
+				return true;	/* 即使数组为空也能成功 */
 
 			if (arraynode && IsA(arraynode, Const))
 			{
@@ -1562,13 +1488,12 @@ clause_is_strict_for(Node *clause, Node *subexpr, bool allow_false)
 				ArrayType  *arrval;
 
 				/*
-				 * If array is constant NULL then we can succeed, as in the
-				 * case below.
+				 * 如果数组是常量 NULL，则可以像下方情况一样成功。
 				 */
 				if (arrayconst->constisnull)
 					return true;
 
-				/* Otherwise, we can compute the number of elements. */
+				/* 否则，我们可以计算元素个数。 */
 				arrval = DatumGetArrayTypeP(arrayconst->constvalue);
 				nelems = ArrayGetNItems(ARR_NDIM(arrval), ARR_DIMS(arrval));
 			}
@@ -1576,28 +1501,26 @@ clause_is_strict_for(Node *clause, Node *subexpr, bool allow_false)
 					 !((ArrayExpr *) arraynode)->multidims)
 			{
 				/*
-				 * We can also reliably count the number of array elements if
-				 * the input is a non-multidim ARRAY[] expression.
+				 * 如果输入是非多维的 ARRAY[] 表达式，我们也可以可靠地计算数组元素个数。
 				 */
 				nelems = list_length(((ArrayExpr *) arraynode)->elements);
 			}
 
-			/* Proof succeeds if array is definitely non-empty */
+			/* 如果数组确定非空，则证明成功 */
 			if (nelems > 0)
 				return true;
 		}
 
 		/*
-		 * If we can prove the array input to be null, the proof succeeds in
-		 * all cases, since ScalarArrayOpExpr will always return NULL for a
-		 * NULL array.  Otherwise, we're done here.
+		 * 如果能证明数组输入为 NULL，则在所有情况下证明都成功，因为面对 NULL 数组
+		 * 时 ScalarArrayOpExpr 始终返回 NULL。否则，此处处理结束。
 		 */
 		return clause_is_strict_for(arraynode, subexpr, false);
 	}
 
 	/*
-	 * When recursing into an expression, we might find a NULL constant.
-	 * That's certainly NULL, whether it matches subexpr or not.
+	 * 递归深入表达式时，可能会遇到 NULL 常量。无论它是否匹配 subexpr，
+	 * 它无疑都是 NULL。
 	 */
 	if (IsA(clause, Const))
 		return ((Const *) clause)->constisnull;
@@ -1607,58 +1530,51 @@ clause_is_strict_for(Node *clause, Node *subexpr, bool allow_false)
 
 
 /*
- * Define "operator implication tables" for index operators ("cmptypes"),
- * and similar tables for refutation.
+ * 为索引操作符（"cmptypes"）定义"操作符蕴含表"，并为反驳定义类似的表格。
  *
- * The row compare numbers defined by indexes (see access/cmptype.h) are:
- *		1 <		2 <=	3 =		4 >=	5 >		6 <>
- * and in addition we use 6 to represent <>.  <> is not a btree-indexable
- * operator, but we assume here that if an equality operator of a btree
- * opfamily has a negator operator, the negator behaves as <> for the opfamily.
- * (This convention is also known to get_op_index_interpretation().)
+ * 索引定义的行比较编号（参见 access/cmptype.h）为：
+ * 		1 <		2 <=	3 =		4 >=	5 >		6 <>
+ * 此外我们用 6 表示 <>。<> 不是 B-树可索引的操作符，但此处假设如果 B-树
+ * 操作符族的相等操作符存在否定子操作符，则该否定子对于该操作符族的行为与 <>
+ * 一致。（这一约定也为 get_op_index_interpretation() 所知。）
  *
- * RC_implies_table[] and RC_refutes_table[] are used for cases where we have
- * two identical subexpressions and we want to know whether one operator
- * expression implies or refutes the other.  That is, if the "clause" is
- * EXPR1 clause_op EXPR2 and the "predicate" is EXPR1 pred_op EXPR2 for the
- * same two (immutable) subexpressions:
- *		RC_implies_table[clause_op-1][pred_op-1]
- *			is true if the clause implies the predicate
- *		RC_refutes_table[clause_op-1][pred_op-1]
- *			is true if the clause refutes the predicate
- * where clause_op and pred_op are cmptype numbers (from 1 to 6) in the
- * same opfamily.  For example, "x < y" implies "x <= y" and refutes
- * "x > y".
+ * RC_implies_table[] 和 RC_refutes_table[] 用于拥有两个相同子表达式、
+ * 并希望判断一个操作符表达式是否蕴含或反驳另一个操作符表达式的情况。即，
+ * 如果对于相同的两个（不可变）子表达式，"clause" 是 EXPR1 clause_op EXPR2
+ * 且 "predicate" 是 EXPR1 pred_op EXPR2：
+ * 		RC_implies_table[clause_op-1][pred_op-1]
+ * 			若子句蕴含谓词，则为 true
+ * 		RC_refutes_table[clause_op-1][pred_op-1]
+ * 			若子句反驳谓词，则为 true
+ * 其中 clause_op 和 pred_op 是同一操作符族中的 cmptype 编号（从 1 到 6）。
+ * 例如，"x < y" 蕴含 "x <= y" 并反驳 "x > y"。
  *
- * RC_implic_table[] and RC_refute_table[] are used where we have two
- * constants that we need to compare.  The interpretation of:
+ * RC_implic_table[] 和 RC_refute_table[] 用于需要比较两个常量的情况。
  *
- *		test_op = RC_implic_table[clause_op-1][pred_op-1]
+ * 		test_op = RC_implic_table[clause_op-1][pred_op-1]
  *
- * where test_op, clause_op and pred_op are cmptypes (from 1 to 6)
- * of index operators, is as follows:
+ * （其中 test_op、clause_op 和 pred_op 是索引操作符的 cmptype，范围 1 到 6）
+ * 的含义如下：
  *
- *	 If you know, for some EXPR, that "EXPR clause_op CONST1" is true, and you
- *	 want to determine whether "EXPR pred_op CONST2" must also be true, then
- *	 you can use "CONST2 test_op CONST1" as a test.  If this test returns true,
- *	 then the predicate expression must be true; if the test returns false,
- *	 then the predicate expression may be false.
+ * 	 如果对于某个 EXPR，已知 "EXPR clause_op CONST1" 为真，且想要确定
+ * 	 "EXPR pred_op CONST2" 是否也必定为真，则可以用 "CONST2 test_op CONST1"
+ * 	 作为测试。如果该测试返回 true，则谓词表达式必定为真；如果返回 false，
+ * 	 则谓词表达式可能为假。
  *
- * For example, if clause is "Quantity > 10" and pred is "Quantity > 5"
- * then we test "5 <= 10" which evals to true, so clause implies pred.
+ * 例如，如果子句是 "Quantity > 10" 且谓词是 "Quantity > 5"，则我们测试
+ * "5 <= 10"，结果为 true，因此子句蕴含谓词。
  *
- * Similarly, the interpretation of a RC_refute_table entry is:
+ * 类似地，RC_refute_table 表项的含义是：
  *
- *	 If you know, for some EXPR, that "EXPR clause_op CONST1" is true, and you
- *	 want to determine whether "EXPR pred_op CONST2" must be false, then
- *	 you can use "CONST2 test_op CONST1" as a test.  If this test returns true,
- *	 then the predicate expression must be false; if the test returns false,
- *	 then the predicate expression may be true.
+ * 	 如果对于某个 EXPR，已知 "EXPR clause_op CONST1" 为真，且想要确定
+ * 	 "EXPR pred_op CONST2" 是否必定为假，则可以用 "CONST2 test_op CONST1"
+ * 	 作为测试。如果该测试返回 true，则谓词表达式必定为假；如果返回 false，
+ * 	 则谓词表达式可能为真。
  *
- * For example, if clause is "Quantity > 10" and pred is "Quantity < 5"
- * then we test "5 <= 10" which evals to true, so clause refutes pred.
+ * 例如，如果子句是 "Quantity > 10" 且谓词是 "Quantity < 5"，则我们测试
+ * "5 <= 10"，结果为 true，因此子句反驳谓词。
  *
- * An entry where test_op == 0 means the implication cannot be determined.
+ * test_op == 0 的表项表示无法确定蕴含关系。
  */
 
 #define RCLT COMPARE_LT
@@ -1668,13 +1584,13 @@ clause_is_strict_for(Node *clause, Node *subexpr, bool allow_false)
 #define RCGT COMPARE_GT
 #define RCNE COMPARE_NE
 
-/* We use "none" for 0/false to make the tables align nicely */
+/* 我们用 "none" 表示 0/false，以使表格对齐美观 */
 #define none 0
 
 static const bool RC_implies_table[6][6] = {
 /*
- *			The predicate operator:
- *	 LT    LE	 EQ    GE	 GT    NE
+ * 			谓词操作符：
+ * 	 LT    LE	 EQ    GE	 GT    NE
  */
 	{true, true, none, none, none, true},	/* LT */
 	{none, true, none, none, none, none},	/* LE */
@@ -1686,8 +1602,8 @@ static const bool RC_implies_table[6][6] = {
 
 static const bool RC_refutes_table[6][6] = {
 /*
- *			The predicate operator:
- *	 LT    LE	 EQ    GE	 GT    NE
+ * 			谓词操作符：
+ * 	 LT    LE	 EQ    GE	 GT    NE
  */
 	{none, none, true, true, true, none},	/* LT */
 	{none, none, none, none, true, none},	/* LE */
@@ -1699,8 +1615,8 @@ static const bool RC_refutes_table[6][6] = {
 
 static const CompareType RC_implic_table[6][6] = {
 /*
- *			The predicate operator:
- *	 LT    LE	 EQ    GE	 GT    NE
+ * 			谓词操作符：
+ * 	 LT    LE	 EQ    GE	 GT    NE
  */
 	{RCGE, RCGE, none, none, none, RCGE},	/* LT */
 	{RCGT, RCGE, none, none, none, RCGT},	/* LE */
@@ -1712,8 +1628,8 @@ static const CompareType RC_implic_table[6][6] = {
 
 static const CompareType RC_refute_table[6][6] = {
 /*
- *			The predicate operator:
- *	 LT    LE	 EQ    GE	 GT    NE
+ * 			谓词操作符：
+ * 	 LT    LE	 EQ    GE	 GT    NE
  */
 	{none, none, RCGE, RCGE, RCGE, none},	/* LT */
 	{none, none, RCGT, RCGT, RCGE, none},	/* LE */
@@ -1726,56 +1642,43 @@ static const CompareType RC_refute_table[6][6] = {
 
 /*
  * operator_predicate_proof
- *	  Does the predicate implication or refutation test for a "simple clause"
- *	  predicate and a "simple clause" restriction, when both are operator
- *	  clauses using related operators and identical input expressions.
+ * 	  当谓词和约束都是使用相关操作符和相同输入表达式的操作符子句时，
+ * 	  对"简单子句"谓词和"简单子句"约束执行谓词蕴含或反驳测试。
  *
- * When refute_it == false, we want to prove the predicate true;
- * when refute_it == true, we want to prove the predicate false.
- * (There is enough common code to justify handling these two cases
- * in one routine.)  We return true if able to make the proof, false
- * if not able to prove it.
+ * 当 refute_it == false 时，我们希望证明谓词为真；当 refute_it == true 时，
+ * 我们希望证明谓词为假。（公共代码足够多，适合在一个例程中处理这两种情况。）
+ * 如果能够完成证明则返回 true，无法证明则返回 false。
  *
- * We mostly need not distinguish strong vs. weak implication/refutation here.
- * This depends on the assumption that a pair of related operators (i.e.,
- * commutators, negators, or btree opfamily siblings) will not return one NULL
- * and one non-NULL result for the same inputs.  Then, for the proof types
- * where we start with an assumption of truth of the clause, the predicate
- * operator could not return NULL either, so it doesn't matter whether we are
- * trying to make a strong or weak proof.  For weak implication, it could be
- * that the clause operator returned NULL, but then the predicate operator
- * would as well, so that the weak implication still holds.  This argument
- * doesn't apply in the case where we are considering two different constant
- * values, since then the operators aren't being given identical inputs.  But
- * we only support that for btree operators, for which we can assume that all
- * non-null inputs result in non-null outputs, so that it doesn't matter which
- * two non-null constants we consider.  If either constant is NULL, we have
- * to think harder, but sometimes the proof still works, as explained below.
+ * 这里大多无需区分强与弱的蕴含/反驳。这依赖如下假设：一对相关操作符
+ * （即交换子、否定子或同一 B-树操作符族中的成员）对相同输入不会返回一个
+ * NULL 和一个非 NULL。那么，对于以子句为真作为前提的证明类型，谓词操作符
+ * 也不可能返回 NULL，因此我们试图做的究竟是强证明还是弱证明无关紧要。对于
+ * 弱蕴含，子句操作符可能返回 NULL，但那样谓词操作符也会返回 NULL，因此
+ * 弱蕴含依然成立。这一论证不适用于考虑两个不同常量值的情况，因为那时传给
+ * 操作符的输入并不相同。但我们只对 B-树操作符支持这种情况，对于它们可以
+ * 假设所有非 NULL 输入都会产生非 NULL 输出，因此考虑哪两个非 NULL 常量
+ * 无关紧要。如果任一常量为 NULL，我们就必须更仔细地思考，不过有时证明
+ * 仍能成立，如下所述。
  *
- * We can make proofs involving several expression forms (here "foo" and "bar"
- * represent subexpressions that are identical according to equal()):
- *	"foo op1 bar" refutes "foo op2 bar" if op1 is op2's negator
- *	"foo op1 bar" implies "bar op2 foo" if op1 is op2's commutator
- *	"foo op1 bar" refutes "bar op2 foo" if op1 is negator of op2's commutator
- *	"foo op1 bar" can imply/refute "foo op2 bar" based on btree semantics
- *	"foo op1 bar" can imply/refute "bar op2 foo" based on btree semantics
- *	"foo op1 const1" can imply/refute "foo op2 const2" based on btree semantics
+ * 我们可以对以下几种表达式形式进行证明（此处 "foo" 和 "bar" 表示按 equal()
+ * 判断相同的子表达式）：
+ * 	如果 op1 是 op2 的否定子，"foo op1 bar" 反驳 "foo op2 bar"
+ * 	如果 op1 是 op2 的交换子，"foo op1 bar" 蕴含 "bar op2 foo"
+ * 	如果 op1 是 op2 交换子的否定子，"foo op1 bar" 反驳 "bar op2 foo"
+ * 	"foo op1 bar" 可基于 B-树语义蕴含/反驳 "foo op2 bar"
+ * 	"foo op1 bar" 可基于 B-树语义蕴含/反驳 "bar op2 foo"
+ * 	"foo op1 const1" 可基于 B-树语义蕴含/反驳 "foo op2 const2"
  *
- * For the last three cases, op1 and op2 have to be members of the same btree
- * operator family.  When both subexpressions are identical, the idea is that,
- * for instance, x < y implies x <= y, independently of exactly what x and y
- * are.  If we have two different constants compared to the same expression
- * foo, we have to execute a comparison between the two constant values
- * in order to determine the result; for instance, foo < c1 implies foo < c2
- * if c1 <= c2.  We assume it's safe to compare the constants at plan time
- * if the comparison operator is immutable.
+ * 对于后三种情况，op1 和 op2 必须是同一 B-树操作符族的成员。当两个子表达式
+ * 相同时，思路是：例如 x < y 蕴含 x <= y，这与 x 和 y 具体是什么无关。
+ * 如果将两个不同的常量与同一表达式 foo 比较，我们就必须执行两个常量值之间
+ * 的比较以确定结果；例如，若 c1 <= c2，则 foo < c1 蕴含 foo < c2。我们假设
+ * 只要比较操作符是不可变的（immutable），在规划期比较常量就是安全的。
  *
- * Note: all the operators and subexpressions have to be immutable for the
- * proof to be safe.  We assume the predicate expression is entirely immutable,
- * so no explicit check on the subexpressions is needed here, but in some
- * cases we need an extra check of operator immutability.  In particular,
- * btree opfamilies can contain cross-type operators that are merely stable,
- * and we dare not make deductions with those.
+ * 注意：所有操作符和子表达式都必须是不可变的，证明才是安全的。我们假设
+ * 谓词表达式完全不可变，因此此处无需对子表达式做显式检查，但在某些情况下
+ * 需要对操作符的不可变性做额外检查。特别是，B-树操作符族可能包含仅是
+ * stable 的跨类型操作符，我们不敢用它们进行推导。
  */
 static bool
 operator_predicate_proof(Expr *predicate, Node *clause,
@@ -1802,12 +1705,11 @@ operator_predicate_proof(Expr *predicate, Node *clause,
 	MemoryContext oldcontext;
 
 	/*
-	 * Both expressions must be binary opclauses, else we can't do anything.
+	 * 两个表达式都必须是二元操作符子句，否则无能为力。
 	 *
-	 * Note: in future we might extend this logic to other operator-based
-	 * constructs such as DistinctExpr.  But the planner isn't very smart
-	 * about DistinctExpr in general, and this probably isn't the first place
-	 * to fix if you want to improve that.
+	 * 注意：未来我们或许可以将此逻辑扩展到其他基于操作符的构造，例如
+	 * DistinctExpr。但规划器通常对 DistinctExpr 并不算聪明，如果想改进那一点，
+	 * 此处大概不是第一个需要修改的地方。
 	 */
 	if (!is_opclause(predicate))
 		return false;
@@ -1821,20 +1723,20 @@ operator_predicate_proof(Expr *predicate, Node *clause,
 		return false;
 
 	/*
-	 * If they're marked with different collations then we can't do anything.
-	 * This is a cheap test so let's get it out of the way early.
+	 * 如果它们标记有不同的排序规则，我们就无能为力。这是一个低开销检查，
+	 * 因此尽早把它排除掉。
 	 */
 	pred_collation = pred_opexpr->inputcollid;
 	clause_collation = clause_opexpr->inputcollid;
 	if (pred_collation != clause_collation)
 		return false;
 
-	/* Grab the operator OIDs now too.  We may commute these below. */
+	/* 现在也取出操作符 OID。下文可能会交换它们。 */
 	pred_op = pred_opexpr->opno;
 	clause_op = clause_opexpr->opno;
 
 	/*
-	 * We have to match up at least one pair of input expressions.
+	 * 我们必须至少匹配上一对输入表达式。
 	 */
 	pred_leftop = (Node *) linitial(pred_opexpr->args);
 	pred_rightop = (Node *) lsecond(pred_opexpr->args);
@@ -1845,12 +1747,12 @@ operator_predicate_proof(Expr *predicate, Node *clause,
 	{
 		if (equal(pred_rightop, clause_rightop))
 		{
-			/* We have x op1 y and x op2 y */
+			/* 形式为 x op1 y 和 x op2 y */
 			return operator_same_subexprs_proof(pred_op, clause_op, refute_it);
 		}
 		else
 		{
-			/* Fail unless rightops are both Consts */
+			/* 除非右侧操作数都是 Const，否则失败 */
 			if (pred_rightop == NULL || !IsA(pred_rightop, Const))
 				return false;
 			pred_const = (Const *) pred_rightop;
@@ -1861,14 +1763,14 @@ operator_predicate_proof(Expr *predicate, Node *clause,
 	}
 	else if (equal(pred_rightop, clause_rightop))
 	{
-		/* Fail unless leftops are both Consts */
+		/* 除非左侧操作数都是 Const，否则失败 */
 		if (pred_leftop == NULL || !IsA(pred_leftop, Const))
 			return false;
 		pred_const = (Const *) pred_leftop;
 		if (clause_leftop == NULL || !IsA(clause_leftop, Const))
 			return false;
 		clause_const = (Const *) clause_leftop;
-		/* Commute both operators so we can assume Consts are on the right */
+		/* 交换两个操作符，以便可以假设 Const 在右侧 */
 		pred_op = get_commutator(pred_op);
 		if (!OidIsValid(pred_op))
 			return false;
@@ -1880,8 +1782,8 @@ operator_predicate_proof(Expr *predicate, Node *clause,
 	{
 		if (equal(pred_rightop, clause_leftop))
 		{
-			/* We have x op1 y and y op2 x */
-			/* Commute pred_op that we can treat this like a straight match */
+			/* 形式为 x op1 y 和 y op2 x */
+			/* 交换 pred_op，以便将其当作直接匹配处理 */
 			pred_op = get_commutator(pred_op);
 			if (!OidIsValid(pred_op))
 				return false;
@@ -1889,14 +1791,14 @@ operator_predicate_proof(Expr *predicate, Node *clause,
 		}
 		else
 		{
-			/* Fail unless pred_rightop/clause_leftop are both Consts */
+			/* 除非 pred_rightop/clause_leftop 都是 Const，否则失败 */
 			if (pred_rightop == NULL || !IsA(pred_rightop, Const))
 				return false;
 			pred_const = (Const *) pred_rightop;
 			if (clause_leftop == NULL || !IsA(clause_leftop, Const))
 				return false;
 			clause_const = (Const *) clause_leftop;
-			/* Commute clause_op so we can assume Consts are on the right */
+			/* 交换 clause_op，以便可以假设 Const 在右侧 */
 			clause_op = get_commutator(clause_op);
 			if (!OidIsValid(clause_op))
 				return false;
@@ -1904,90 +1806,84 @@ operator_predicate_proof(Expr *predicate, Node *clause,
 	}
 	else if (equal(pred_rightop, clause_leftop))
 	{
-		/* Fail unless pred_leftop/clause_rightop are both Consts */
+		/* 除非 pred_leftop/clause_rightop 都是 Const，否则失败 */
 		if (pred_leftop == NULL || !IsA(pred_leftop, Const))
 			return false;
 		pred_const = (Const *) pred_leftop;
 		if (clause_rightop == NULL || !IsA(clause_rightop, Const))
 			return false;
 		clause_const = (Const *) clause_rightop;
-		/* Commute pred_op so we can assume Consts are on the right */
+		/* 交换 pred_op，以便可以假设 Const 在右侧 */
 		pred_op = get_commutator(pred_op);
 		if (!OidIsValid(pred_op))
 			return false;
 	}
 	else
 	{
-		/* Failed to match up any of the subexpressions, so we lose */
+		/* 未能匹配任何子表达式，因此放弃 */
 		return false;
 	}
 
 	/*
-	 * We have two identical subexpressions, and two other subexpressions that
-	 * are not identical but are both Consts; and we have commuted the
-	 * operators if necessary so that the Consts are on the right.  We'll need
-	 * to compare the Consts' values.  If either is NULL, we can't do that, so
-	 * usually the proof fails ... but in some cases we can claim success.
+	 * 我们有两个相同的子表达式，以及两个不相同但都是 Const 的子表达式；
+	 * 并且在必要时已交换操作符，使 Const 位于右侧。我们需要比较这两个 Const
+	 * 的值。如果其中任一为 NULL，就无法比较，因此证明通常失败……但在某些情况
+	 * 下仍可宣告成功。
 	 */
 	if (clause_const->constisnull)
 	{
-		/* If clause_op isn't strict, we can't prove anything */
+		/* 如果 clause_op 不严格，则无法证明任何结论 */
 		if (!op_strict(clause_op))
 			return false;
 
 		/*
-		 * At this point we know that the clause returns NULL.  For proof
-		 * types that assume truth of the clause, this means the proof is
-		 * vacuously true (a/k/a "false implies anything").  That's all proof
-		 * types except weak implication.
+		 * 此时已知子句返回 NULL。对于假设子句为真的证明类型，这意味着证明空洞
+		 * 成立（又称"假蕴含一切"）。这涵盖了除弱蕴含之外的所有证明类型。
 		 */
 		if (!(weak && !refute_it))
 			return true;
 
 		/*
-		 * For weak implication, it's still possible for the proof to succeed,
-		 * if the predicate can also be proven NULL.  In that case we've got
-		 * NULL => NULL which is valid for this proof type.
+		 * 对于弱蕴含，如果谓词也可被证明为 NULL，证明仍有可能成功。在那种情况下，
+		 * 我们得到 NULL => NULL，这对该证明类型是有效的。
 		 */
 		if (pred_const->constisnull && op_strict(pred_op))
 			return true;
-		/* Else the proof fails */
+		/* 否则证明失败 */
 		return false;
 	}
 	if (pred_const->constisnull)
 	{
 		/*
-		 * If the pred_op is strict, we know the predicate yields NULL, which
-		 * means the proof succeeds for either weak implication or weak
-		 * refutation.
+		 * 如果 pred_op 是严格的，我们知道谓词返回 NULL，这意味着对于弱蕴含或弱反驳
+		 * 证明都成立。
 		 */
 		if (weak && op_strict(pred_op))
 			return true;
-		/* Else the proof fails */
+		/* 否则证明失败 */
 		return false;
 	}
 
 	/*
-	 * Lookup the constant-comparison operator using the system catalogs and
-	 * the operator implication tables.
+	 * 使用系统目录和操作符蕴含表查找常量比较操作符。
 	 */
 	test_op = get_btree_test_op(pred_op, clause_op, refute_it);
 
 	if (!OidIsValid(test_op))
 	{
-		/* couldn't find a suitable comparison operator */
+		/* 未能找到合适的比较操作符 */
 		return false;
 	}
 
 	/*
-	 * Evaluate the test.  For this we need an EState.
+	 * 对测试求值。为此我们需要一个 EState。
 	 */
 	estate = CreateExecutorState();
 
-	/* We can use the estate's working context to avoid memory leaks. */
+	/* 我们可以使用 estate 的工作内存上下文以避免内存泄漏。 */
 	oldcontext = MemoryContextSwitchTo(estate->es_query_cxt);
 
-	/* Build expression tree */
+	/* 构建表达式树 */
 	test_expr = make_opclause(test_op,
 							  BOOLOID,
 							  false,
@@ -1996,26 +1892,26 @@ operator_predicate_proof(Expr *predicate, Node *clause,
 							  InvalidOid,
 							  pred_collation);
 
-	/* Fill in opfuncids */
+	/* 填入 opfuncid */
 	fix_opfuncids((Node *) test_expr);
 
-	/* Prepare it for execution */
+	/* 为其执行做准备 */
 	test_exprstate = ExecInitExpr(test_expr, NULL);
 
-	/* And execute it. */
+	/* 并执行它。 */
 	test_result = ExecEvalExprSwitchContext(test_exprstate,
 											GetPerTupleExprContext(estate),
 											&isNull);
 
-	/* Get back to outer memory context */
+	/* 切回外层内存上下文 */
 	MemoryContextSwitchTo(oldcontext);
 
-	/* Release all the junk we just created */
+	/* 释放刚才创建的所有临时对象 */
 	FreeExecutorState(estate);
 
 	if (isNull)
 	{
-		/* Treat a null result as non-proof ... but it's a tad fishy ... */
+		/* 将空值结果视为未能证明……不过这有点可疑…… */
 		elog(DEBUG2, "null predicate test result");
 		return false;
 	}
@@ -2025,26 +1921,24 @@ operator_predicate_proof(Expr *predicate, Node *clause,
 
 /*
  * operator_same_subexprs_proof
- *	  Assuming that EXPR1 clause_op EXPR2 is true, try to prove or refute
- *	  EXPR1 pred_op EXPR2.
+ * 	  假设 EXPR1 clause_op EXPR2 为真，尝试证明或反驳 EXPR1 pred_op EXPR2。
  *
- * Return true if able to make the proof, false if not able to prove it.
+ * 如果能够完成证明则返回 true，无法证明则返回 false。
  */
 static bool
 operator_same_subexprs_proof(Oid pred_op, Oid clause_op, bool refute_it)
 {
 	/*
-	 * A simple and general rule is that the predicate is proven if clause_op
-	 * and pred_op are the same, or refuted if they are each other's negators.
-	 * We need not check immutability since the pred_op is already known
-	 * immutable.  (Actually, by this point we may have the commutator of a
-	 * known-immutable pred_op, but that should certainly be immutable too.
-	 * Likewise we don't worry whether the pred_op's negator is immutable.)
+	 * 一条简单且通用的规则是：如果 clause_op 和 pred_op 相同则谓词得证，
+	 * 如果它们互为否定子则谓词被反驳。我们无需检查不可变性，因为已知 pred_op
+	 * 是不可变的。（实际上，此时我们可能持有已知不可变的 pred_op 的交换子，
+	 * 但那当然也应当是不可变的。同样，我们也不必担心 pred_op 的否定子是否
+	 * 不可变。）
 	 *
-	 * Note: the "same" case won't get here if we actually had EXPR1 clause_op
-	 * EXPR2 and EXPR1 pred_op EXPR2, because the overall-expression-equality
-	 * test in predicate_implied_by_simple_clause would have caught it.  But
-	 * we can see the same operator after having commuted the pred_op.
+	 * 注意：如果实际输入就是 EXPR1 clause_op EXPR2 和 EXPR1 pred_op EXPR2，
+	 * "相同"的情况不会到达此处，因为 predicate_implied_by_simple_clause 中的
+	 * 整体表达式相等测试早已捕获了它。但在交换 pred_op 之后，我们可能会遇到
+	 * 相同的操作符。
 	 */
 	if (refute_it)
 	{
@@ -2058,38 +1952,36 @@ operator_same_subexprs_proof(Oid pred_op, Oid clause_op, bool refute_it)
 	}
 
 	/*
-	 * Otherwise, see if we can determine the implication by finding the
-	 * operators' relationship via some btree opfamily.
+	 * 否则，尝试通过某个 B-树操作符族找出两个操作符之间的关系，看能否确定
+	 * 蕴含关系。
 	 */
 	return operator_same_subexprs_lookup(pred_op, clause_op, refute_it);
 }
 
 
 /*
- * We use a lookaside table to cache the result of btree proof operator
- * lookups, since the actual lookup is pretty expensive and doesn't change
- * for any given pair of operators (at least as long as pg_amop doesn't
- * change).  A single hash entry stores both implication and refutation
- * results for a given pair of operators; but note we may have determined
- * only one of those sets of results as yet.
+ * 我们使用旁路查找表来缓存 B-树证明操作符查找的结果，因为实际查找代价
+ * 相当高，而且对于任意给定的操作符对，结果不会改变（至少只要 pg_amop
+ * 不变）。单个哈希项同时存储给定操作符对的蕴含和反驳结果；但请注意，
+ * 目前我们可能只确定了其中一组结果。
  */
 typedef struct OprProofCacheKey
 {
-	Oid			pred_op;		/* predicate operator */
-	Oid			clause_op;		/* clause operator */
+	Oid			pred_op;		/* 谓词操作符 */
+	Oid			clause_op;		/* 子句操作符 */
 } OprProofCacheKey;
 
 typedef struct OprProofCacheEntry
 {
-	/* the hash lookup key MUST BE FIRST */
+	/* 哈希查找键必须位于首位 */
 	OprProofCacheKey key;
 
-	bool		have_implic;	/* do we know the implication result? */
-	bool		have_refute;	/* do we know the refutation result? */
-	bool		same_subexprs_implies;	/* X clause_op Y implies X pred_op Y? */
-	bool		same_subexprs_refutes;	/* X clause_op Y refutes X pred_op Y? */
-	Oid			implic_test_op; /* OID of the test operator, or 0 if none */
-	Oid			refute_test_op; /* OID of the test operator, or 0 if none */
+	bool		have_implic;	/* 是否已知蕴含结果？ */
+	bool		have_refute;	/* 是否已知反驳结果？ */
+	bool		same_subexprs_implies;	/* X clause_op Y 是否蕴含 X pred_op Y？ */
+	bool		same_subexprs_refutes;	/* X clause_op Y 是否反驳 X pred_op Y？ */
+	Oid			implic_test_op; /* 测试操作符的 OID；如果没有则为 0 */
+	Oid			refute_test_op; /* 测试操作符的 OID；如果没有则为 0 */
 } OprProofCacheEntry;
 
 static HTAB *OprProofCacheHash = NULL;
@@ -2097,7 +1989,7 @@ static HTAB *OprProofCacheHash = NULL;
 
 /*
  * lookup_proof_cache
- *	  Get, and fill in if necessary, the appropriate cache entry.
+ * 	  获取并在必要时填充对应的缓存条目。
  */
 static OprProofCacheEntry *
 lookup_proof_cache(Oid pred_op, Oid clause_op, bool refute_it)
@@ -2114,11 +2006,11 @@ lookup_proof_cache(Oid pred_op, Oid clause_op, bool refute_it)
 			   *lcc;
 
 	/*
-	 * Find or make a cache entry for this pair of operators.
+	 * 为这对操作符查找或创建缓存条目。
 	 */
 	if (OprProofCacheHash == NULL)
 	{
-		/* First time through: initialize the hash table */
+		/* 首次调用：初始化哈希表 */
 		HASHCTL		ctl;
 
 		ctl.keysize = sizeof(OprProofCacheKey);
@@ -2126,7 +2018,7 @@ lookup_proof_cache(Oid pred_op, Oid clause_op, bool refute_it)
 		OprProofCacheHash = hash_create("Btree proof lookup cache", 256,
 										&ctl, HASH_ELEM | HASH_BLOBS);
 
-		/* Arrange to flush cache on pg_amop changes */
+		/* 注册回调，在 pg_amop 变更时刷新缓存 */
 		CacheRegisterSyscacheCallback(AMOPOPID,
 									  InvalidateOprProofCacheCallBack,
 									  (Datum) 0);
@@ -2139,38 +2031,36 @@ lookup_proof_cache(Oid pred_op, Oid clause_op, bool refute_it)
 													 HASH_ENTER, &cfound);
 	if (!cfound)
 	{
-		/* new cache entry, set it invalid */
+		/* 新建缓存条目，将其设为无效 */
 		cache_entry->have_implic = false;
 		cache_entry->have_refute = false;
 	}
 	else
 	{
-		/* pre-existing cache entry, see if we know the answer yet */
+		/* 已有缓存条目，检查是否已获知答案 */
 		if (refute_it ? cache_entry->have_refute : cache_entry->have_implic)
 			return cache_entry;
 	}
 
 	/*
-	 * Try to find a btree opfamily containing the given operators.
+	 * 尝试查找包含给定两个操作符的 B-树操作符族。
 	 *
-	 * We must find a btree opfamily that contains both operators, else the
-	 * implication can't be determined.  Also, the opfamily must contain a
-	 * suitable test operator taking the operators' righthand datatypes.
+	 * 我们必须找到一个同时包含这两个操作符的 B-树操作符族，否则无法确定
+	 * 蕴含关系。此外，该操作符族必须包含一个接收这两个操作符右侧数据类型的
+	 * 合适测试操作符。
 	 *
-	 * If there are multiple matching opfamilies, assume we can use any one to
-	 * determine the logical relationship of the two operators and the correct
-	 * corresponding test operator.  This should work for any logically
-	 * consistent opfamilies.
+	 * 如果存在多个匹配的操作符族，假设我们可以使用其中任意一个来确定这两个
+	 * 操作符的逻辑关系以及对应的正确测试操作符。这对任何逻辑一致的操作符族
+	 * 都应当成立。
 	 *
-	 * Note that we can determine the operators' relationship for
-	 * same-subexprs cases even from an opfamily that lacks a usable test
-	 * operator.  This can happen in cases with incomplete sets of cross-type
-	 * comparison operators.
+	 * 注意：即使某个操作符族缺乏可用的测试操作符，我们也能从该操作符族确定
+	 * 同子表达式情况下的操作符关系。这在跨类型比较操作符集合不完整的情况下
+	 * 可能会发生。
 	 */
 	clause_op_infos = get_op_index_interpretation(clause_op);
 	if (clause_op_infos)
 		pred_op_infos = get_op_index_interpretation(pred_op);
-	else						/* no point in looking */
+	else						/* 没有必要继续查找 */
 		pred_op_infos = NIL;
 
 	foreach(lcp, pred_op_infos)
@@ -2185,18 +2075,17 @@ lookup_proof_cache(Oid pred_op, Oid clause_op, bool refute_it)
 						clause_cmptype,
 						test_cmptype;
 
-			/* Must find them in same opfamily */
+			/* 必须在同一操作符族中找到它们 */
 			if (opfamily_id != clause_op_info->opfamily_id)
 				continue;
-			/* Lefttypes should match */
+			/* 左侧类型应当匹配 */
 			Assert(clause_op_info->oplefttype == pred_op_info->oplefttype);
 
 			pred_cmptype = pred_op_info->cmptype;
 			clause_cmptype = clause_op_info->cmptype;
 
 			/*
-			 * Check to see if we can make a proof for same-subexpressions
-			 * cases based on the operators' relationship in this opfamily.
+			 * 检查能否根据这两个操作符在该操作符族中的关系，为同子表达式情况完成证明。
 			 */
 			if (refute_it)
 				same_subexprs |= RC_refutes_table[clause_cmptype - 1][pred_cmptype - 1];
@@ -2204,7 +2093,7 @@ lookup_proof_cache(Oid pred_op, Oid clause_op, bool refute_it)
 				same_subexprs |= RC_implies_table[clause_cmptype - 1][pred_cmptype - 1];
 
 			/*
-			 * Look up the "test" cmptype number in the implication table
+			 * 在蕴含表中查找"测试" cmptype 编号
 			 */
 			if (refute_it)
 				test_cmptype = RC_refute_table[clause_cmptype - 1][pred_cmptype - 1];
@@ -2213,13 +2102,12 @@ lookup_proof_cache(Oid pred_op, Oid clause_op, bool refute_it)
 
 			if (test_cmptype == 0)
 			{
-				/* Can't determine implication using this interpretation */
+				/* 无法使用此解释确定蕴含关系 */
 				continue;
 			}
 
 			/*
-			 * See if opfamily has an operator for the test cmptype and the
-			 * datatypes.
+			 * 查看操作符族是否包含对应于该测试 cmptype 和数据类型的操作符。
 			 */
 			if (test_cmptype == RCNE)
 			{
@@ -2242,13 +2130,11 @@ lookup_proof_cache(Oid pred_op, Oid clause_op, bool refute_it)
 				continue;
 
 			/*
-			 * Last check: test_op must be immutable.
+			 * 最后一项检查：test_op 必须是不可变的（immutable）。
 			 *
-			 * Note that we require only the test_op to be immutable, not the
-			 * original clause_op.  (pred_op is assumed to have been checked
-			 * immutable by the caller.)  Essentially we are assuming that the
-			 * opfamily is consistent even if it contains operators that are
-			 * merely stable.
+			 * 注意，我们只要求 test_op 是不可变的，而不要求原始的 clause_op 是不可变的。
+			 * （假定调用方已检查过 pred_op 是不可变的。）本质上，我们假设即使操作符族
+			 * 包含仅是 stable 的操作符，该操作符族也是一致的。
 			 */
 			if (op_volatile(test_op) == PROVOLATILE_IMMUTABLE)
 			{
@@ -2266,22 +2152,20 @@ lookup_proof_cache(Oid pred_op, Oid clause_op, bool refute_it)
 
 	if (!found)
 	{
-		/* couldn't find a suitable comparison operator */
+		/* 未能找到合适的比较操作符 */
 		test_op = InvalidOid;
 	}
 
 	/*
-	 * If we think we were able to prove something about same-subexpressions
-	 * cases, check to make sure the clause_op is immutable before believing
-	 * it completely.  (Usually, the clause_op would be immutable if the
-	 * pred_op is, but it's not entirely clear that this must be true in all
-	 * cases, so let's check.)
+	 * 如果我们认为自己能够证明同子表达式情况的某些结论，在完全采信之前先检查
+	 * 确保 clause_op 是不可变的。（通常，如果 pred_op 是不可变的，clause_op
+	 * 也会是不可变的，但并不完全清楚这在所有情况下都必然成立，因此检查一下。）
 	 */
 	if (same_subexprs &&
 		op_volatile(clause_op) != PROVOLATILE_IMMUTABLE)
 		same_subexprs = false;
 
-	/* Cache the results, whether positive or negative */
+	/* 缓存结果，无论正反 */
 	if (refute_it)
 	{
 		cache_entry->refute_test_op = test_op;
@@ -2300,8 +2184,7 @@ lookup_proof_cache(Oid pred_op, Oid clause_op, bool refute_it)
 
 /*
  * operator_same_subexprs_lookup
- *	  Convenience subroutine to look up the cached answer for
- *	  same-subexpressions cases.
+ * 	  用于查找同子表达式情况缓存答案的便捷子例程。
  */
 static bool
 operator_same_subexprs_lookup(Oid pred_op, Oid clause_op, bool refute_it)
@@ -2317,16 +2200,13 @@ operator_same_subexprs_lookup(Oid pred_op, Oid clause_op, bool refute_it)
 
 /*
  * get_btree_test_op
- *	  Identify the comparison operator needed for a btree-operator
- *	  proof or refutation involving comparison of constants.
+ * 	  识别涉及常量比较的 B-树操作符证明或反驳所需的比较操作符。
  *
- * Given the truth of a clause "var clause_op const1", we are attempting to
- * prove or refute a predicate "var pred_op const2".  The identities of the
- * two operators are sufficient to determine the operator (if any) to compare
- * const2 to const1 with.
+ * 给定子句 "var clause_op const1" 为真，我们试图证明或反驳谓词
+ * "var pred_op const2"。两个操作符的身份足以确定用哪一个操作符（如果有）
+ * 将 const2 与 const1 进行比较。
  *
- * Returns the OID of the operator to use, or InvalidOid if no proof is
- * possible.
+ * 返回要使用的操作符 OID；如果无法证明，则返回 InvalidOid。
  */
 static Oid
 get_btree_test_op(Oid pred_op, Oid clause_op, bool refute_it)
@@ -2342,7 +2222,7 @@ get_btree_test_op(Oid pred_op, Oid clause_op, bool refute_it)
 
 
 /*
- * Callback for pg_amop inval events
+ * pg_amop 失效事件的回调
  */
 static void
 InvalidateOprProofCacheCallBack(Datum arg, SysCacheIdentifier cacheid,
@@ -2353,7 +2233,7 @@ InvalidateOprProofCacheCallBack(Datum arg, SysCacheIdentifier cacheid,
 
 	Assert(OprProofCacheHash != NULL);
 
-	/* Currently we just reset all entries; hard to be smarter ... */
+	/* 目前我们只是重置所有条目；很难做得更聪明…… */
 	hash_seq_init(&status, OprProofCacheHash);
 
 	while ((hentry = (OprProofCacheEntry *) hash_seq_search(&status)) != NULL)

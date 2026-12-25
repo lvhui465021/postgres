@@ -1,10 +1,10 @@
 /*-------------------------------------------------------------------------
  *
  * nodeSubqueryscan.c
- *	  Support routines for scanning subqueries (subselects in rangetable).
+ * 	  用于扫描子查询（范围表中的子选择）的支持例程。
  *
- * This is just enough different from sublinks (nodeSubplan.c) to mean that
- * we need two sets of code.  Ought to look at trying to unify the cases.
+ * 这与子链接（nodeSubplan.c）的差异恰好大到需要两套代码。应该考虑尝试
+ * 统一这两种情况。
  *
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
@@ -17,13 +17,12 @@
  *-------------------------------------------------------------------------
  */
 /*
- * INTERFACE ROUTINES
- *		ExecSubqueryScan			scans a subquery.
- *		ExecSubqueryNext			retrieve next tuple in sequential order.
- *		ExecInitSubqueryScan		creates and initializes a subqueryscan node.
- *		ExecEndSubqueryScan			releases any storage allocated.
- *		ExecReScanSubqueryScan		rescans the relation
- *
+ * 接口例程
+ * 		ExecSubqueryScan			扫描子查询。
+ * 		ExecSubqueryNext			按顺序获取下一个元组。
+ * 		ExecInitSubqueryScan		创建并初始化子查询扫描节点。
+ * 		ExecEndSubqueryScan			释放已分配的任何存储空间。
+ * 		ExecReScanSubqueryScan		重新扫描关系
  */
 #include "postgres.h"
 
@@ -33,13 +32,13 @@
 static TupleTableSlot *SubqueryNext(SubqueryScanState *node);
 
 /* ----------------------------------------------------------------
- *						Scan Support
+ * 						扫描支持
  * ----------------------------------------------------------------
  */
 /* ----------------------------------------------------------------
- *		SubqueryNext
+ * 		SubqueryNext
  *
- *		This is a workhorse for ExecSubqueryScan
+ * 		这是 ExecSubqueryScan 的核心工作函数
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -48,35 +47,32 @@ SubqueryNext(SubqueryScanState *node)
 	TupleTableSlot *slot;
 
 	/*
-	 * Get the next tuple from the sub-query.
+	 * 从子查询中获取下一个元组。
 	 */
 	slot = ExecProcNode(node->subplan);
 
 	/*
-	 * We just return the subplan's result slot, rather than expending extra
-	 * cycles for ExecCopySlot().  (Our own ScanTupleSlot is used only for
-	 * EvalPlanQual rechecks.)
+	 * 我们直接返回子计划的结果槽，而不是耗费额外的 CPU 周期去调用
+	 * ExecCopySlot()。（我们自己的 ScanTupleSlot 仅用于 EvalPlanQual 复检。）
 	 */
 	return slot;
 }
 
 /*
- * SubqueryRecheck -- access method routine to recheck a tuple in EvalPlanQual
+ * SubqueryRecheck -- 在 EvalPlanQual 中复检元组的访问方法例程
  */
 static bool
 SubqueryRecheck(SubqueryScanState *node, TupleTableSlot *slot)
 {
-	/* nothing to check */
+	/* 无需检查 */
 	return true;
 }
 
 /* ----------------------------------------------------------------
- *		ExecSubqueryScan(node)
+ * 		ExecSubqueryScan(node)
  *
- *		Scans the subquery sequentially and returns the next qualifying
- *		tuple.
- *		We call the ExecScan() routine and pass it the appropriate
- *		access method functions.
+ * 		顺序扫描子查询并返回下一个符合条件的元组。我们调用 ExecScan() 例程，
+ * 		并向其传入合适的访问方法函数。
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -90,7 +86,7 @@ ExecSubqueryScan(PlanState *pstate)
 }
 
 /* ----------------------------------------------------------------
- *		ExecInitSubqueryScan
+ * 		ExecInitSubqueryScan
  * ----------------------------------------------------------------
  */
 SubqueryScanState *
@@ -98,15 +94,15 @@ ExecInitSubqueryScan(SubqueryScan *node, EState *estate, int eflags)
 {
 	SubqueryScanState *subquerystate;
 
-	/* check for unsupported flags */
+	/* 检查不支持的标志 */
 	Assert(!(eflags & EXEC_FLAG_MARK));
 
-	/* SubqueryScan should not have any "normal" children */
+	/* SubqueryScan 不应当有任何"普通"子节点 */
 	Assert(outerPlan(node) == NULL);
 	Assert(innerPlan(node) == NULL);
 
 	/*
-	 * create state structure
+	 * 创建状态结构
 	 */
 	subquerystate = makeNode(SubqueryScanState);
 	subquerystate->ss.ps.plan = (Plan *) node;
@@ -114,19 +110,19 @@ ExecInitSubqueryScan(SubqueryScan *node, EState *estate, int eflags)
 	subquerystate->ss.ps.ExecProcNode = ExecSubqueryScan;
 
 	/*
-	 * Miscellaneous initialization
+	 * 杂项初始化
 	 *
-	 * create expression context for node
+	 * 为节点创建表达式上下文
 	 */
 	ExecAssignExprContext(estate, &subquerystate->ss.ps);
 
 	/*
-	 * initialize subquery
+	 * 初始化子查询
 	 */
 	subquerystate->subplan = ExecInitNode(node->subplan, estate, eflags);
 
 	/*
-	 * Initialize scan slot and type (needed by ExecAssignScanProjectionInfo)
+	 * 初始化扫描槽和类型（ExecAssignScanProjectionInfo 需要）
 	 */
 	ExecInitScanTupleSlot(estate, &subquerystate->ss,
 						  ExecGetResultType(subquerystate->subplan),
@@ -134,8 +130,7 @@ ExecInitSubqueryScan(SubqueryScan *node, EState *estate, int eflags)
 						  0);
 
 	/*
-	 * The slot used as the scantuple isn't the slot above (outside of EPQ),
-	 * but the one from the node below.
+	 * 用作扫描元组的槽不是上面的槽（在 EPQ 之外），而是来自下方节点的槽。
 	 */
 	subquerystate->ss.ps.scanopsset = true;
 	subquerystate->ss.ps.scanops = ExecGetResultSlotOps(subquerystate->subplan,
@@ -145,13 +140,13 @@ ExecInitSubqueryScan(SubqueryScan *node, EState *estate, int eflags)
 	subquerystate->ss.ps.resultopsfixed = subquerystate->ss.ps.scanopsfixed;
 
 	/*
-	 * Initialize result type and projection.
+	 * 初始化结果类型和投影。
 	 */
 	ExecInitResultTypeTL(&subquerystate->ss.ps);
 	ExecAssignScanProjectionInfo(&subquerystate->ss);
 
 	/*
-	 * initialize child expressions
+	 * 初始化子表达式
 	 */
 	subquerystate->ss.ps.qual =
 		ExecInitQual(node->scan.plan.qual, (PlanState *) subquerystate);
@@ -160,24 +155,24 @@ ExecInitSubqueryScan(SubqueryScan *node, EState *estate, int eflags)
 }
 
 /* ----------------------------------------------------------------
- *		ExecEndSubqueryScan
+ * 		ExecEndSubqueryScan
  *
- *		frees any storage allocated through C routines.
+ * 		释放通过 C 例程分配的任何存储空间。
  * ----------------------------------------------------------------
  */
 void
 ExecEndSubqueryScan(SubqueryScanState *node)
 {
 	/*
-	 * close down subquery
+	 * 关闭子查询
 	 */
 	ExecEndNode(node->subplan);
 }
 
 /* ----------------------------------------------------------------
- *		ExecReScanSubqueryScan
+ * 		ExecReScanSubqueryScan
  *
- *		Rescans the relation.
+ * 		重新扫描关系。
  * ----------------------------------------------------------------
  */
 void
@@ -186,16 +181,14 @@ ExecReScanSubqueryScan(SubqueryScanState *node)
 	ExecScanReScan(&node->ss);
 
 	/*
-	 * ExecReScan doesn't know about my subplan, so I have to do
-	 * changed-parameter signaling myself.  This is just as well, because the
-	 * subplan has its own memory context in which its chgParam state lives.
+	 * ExecReScan 不了解我的子计划，因此我必须自己发出参数变更信号。这样也
+	 * 正好，因为子计划有自己的内存上下文，其 chgParam 状态位于该上下文中。
 	 */
 	if (node->ss.ps.chgParam != NULL)
 		UpdateChangedParamSet(node->subplan, node->ss.ps.chgParam);
 
 	/*
-	 * if chgParam of subnode is not null then plan will be re-scanned by
-	 * first ExecProcNode.
+	 * 如果子节点的 chgParam 不为空，则首次 ExecProcNode 会重新扫描该计划。
 	 */
 	if (node->subplan->chgParam == NULL)
 		ExecReScan(node->subplan);

@@ -1,7 +1,7 @@
 /*------------------------------------------------------------------------
  *
  * geqo_pool.c
- *	  Genetic Algorithm (GA) pool stuff
+ * 	  遗传算法（GA）种群池相关实现
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -12,7 +12,7 @@
  */
 
 /*
- * contributed by:
+ * 贡献者：
  * =*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=
  * *  Martin Utesch				 * Institute of Automatic Control	   *
  * =							 = University of Mining and Technology =
@@ -20,7 +20,7 @@
  * =*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=
  */
 
-/* -- parts of this are adapted from D. Whitley's Genitor algorithm -- */
+/* -- 本文件的部分内容改编自 D. Whitley 的 Genitor 算法 -- */
 
 #include "postgres.h"
 
@@ -36,7 +36,7 @@ static int	compare(const void *arg1, const void *arg2);
 
 /*
  * alloc_pool
- *		allocates memory for GA pool
+ * 		为遗传算法（GA）种群池分配内存
  */
 Pool *
 alloc_pool(PlannerInfo *root, int pool_size, int string_length)
@@ -50,11 +50,11 @@ alloc_pool(PlannerInfo *root, int pool_size, int string_length)
 	new_pool->size = pool_size;
 	new_pool->string_length = string_length;
 
-	/* all chromosome */
+	/* 所有染色体 */
 	new_pool->data = palloc_array(Chromosome, pool_size);
 
-	/* all gene */
-	chromo = (Chromosome *) new_pool->data; /* vector of all chromos */
+	/* 所有基因 */
+	chromo = (Chromosome *) new_pool->data; /* 包含所有染色体的数组 */
 	for (i = 0; i < pool_size; i++)
 		chromo[i].string = palloc_array(Gene, string_length + 1);
 
@@ -63,7 +63,7 @@ alloc_pool(PlannerInfo *root, int pool_size, int string_length)
 
 /*
  * free_pool
- *		deallocates memory for GA pool
+ * 		释放遗传算法（GA）种群池的内存
  */
 void
 free_pool(PlannerInfo *root, Pool *pool)
@@ -71,12 +71,12 @@ free_pool(PlannerInfo *root, Pool *pool)
 	Chromosome *chromo;
 	int			i;
 
-	/* all gene */
-	chromo = (Chromosome *) pool->data; /* vector of all chromos */
+	/* 所有基因 */
+	chromo = (Chromosome *) pool->data; /* 包含所有染色体的数组 */
 	for (i = 0; i < pool->size; i++)
 		pfree(chromo[i].string);
 
-	/* all chromosome */
+	/* 所有染色体 */
 	pfree(pool->data);
 
 	/* pool */
@@ -85,7 +85,7 @@ free_pool(PlannerInfo *root, Pool *pool)
 
 /*
  * random_init_pool
- *		initialize genetic pool
+ * 		初始化遗传种群池
  */
 void
 random_init_pool(PlannerInfo *root, Pool *pool)
@@ -95,12 +95,11 @@ random_init_pool(PlannerInfo *root, Pool *pool)
 	int			bad = 0;
 
 	/*
-	 * We immediately discard any invalid individuals (those that geqo_eval
-	 * returns DBL_MAX for), thereby not wasting pool space on them.
+	 * 我们会立即丢弃任何无效个体（即 geqo_eval 返回 DBL_MAX 的个体），
+	 * 从而避免浪费种群池空间。
 	 *
-	 * If we fail to make any valid individuals after 10000 tries, give up;
-	 * this probably means something is broken, and we shouldn't just let
-	 * ourselves get stuck in an infinite loop.
+	 * 如果在 10000 次尝试后仍无法生成任何有效个体，就放弃；
+	 * 这可能意味着某处出了问题，我们不应让自己陷入死循环。
 	 */
 	i = 0;
 	while (i < pool->size)
@@ -127,9 +126,9 @@ random_init_pool(PlannerInfo *root, Pool *pool)
 
 /*
  * sort_pool
- *	 sorts input pool according to worth, from smallest to largest
+ * 	 按适应度（worth）从最小到最大对输入种群池排序
  *
- *	 maybe you have to change compare() for different ordering ...
+ * 	 如需不同的排序顺序，可能需要修改 compare() ...
  */
 void
 sort_pool(PlannerInfo *root, Pool *pool)
@@ -139,7 +138,7 @@ sort_pool(PlannerInfo *root, Pool *pool)
 
 /*
  * compare
- *	 qsort comparison function for sort_pool
+ * 	 供 sort_pool 使用的 qsort 比较函数
  */
 static int
 compare(const void *arg1, const void *arg2)
@@ -157,7 +156,7 @@ compare(const void *arg1, const void *arg2)
 
 /*
  * alloc_chromo
- *	  allocates a chromosome and string space
+ * 	  分配一个染色体及其基因串空间
  */
 Chromosome *
 alloc_chromo(PlannerInfo *root, int string_length)
@@ -172,7 +171,7 @@ alloc_chromo(PlannerInfo *root, int string_length)
 
 /*
  * free_chromo
- *	  deallocates a chromosome and string space
+ * 	  释放一个染色体及其基因串空间
  */
 void
 free_chromo(PlannerInfo *root, Chromosome *chromo)
@@ -183,8 +182,8 @@ free_chromo(PlannerInfo *root, Chromosome *chromo)
 
 /*
  * spread_chromo
- *	 inserts a new chromosome into the pool, displacing worst gene in pool
- *	 assumes best->worst = smallest->largest
+ * 	 将新染色体插入种群池，挤掉池中最差的基因
+ * 	 假设 最优->最差 对应 最小->最大
  */
 void
 spread_chromo(PlannerInfo *root, Chromosome *chromo, Pool *pool)
@@ -197,11 +196,11 @@ spread_chromo(PlannerInfo *root, Chromosome *chromo, Pool *pool)
 	Chromosome	swap_chromo,
 				tmp_chromo;
 
-	/* new chromo is so bad we can't use it */
+	/* 新染色体过差，无法使用 */
 	if (chromo->worth > pool->data[pool->size - 1].worth)
 		return;
 
-	/* do a binary search to find the index of the new chromo */
+	/* 执行二分查找以确定新染色体的下标位置 */
 
 	top = 0;
 	mid = pool->size / 2;
@@ -210,7 +209,7 @@ spread_chromo(PlannerInfo *root, Chromosome *chromo, Pool *pool)
 
 	while (index == -1)
 	{
-		/* these 4 cases find a new location */
+		/* 这 4 种情况用于确定新位置 */
 
 		if (chromo->worth <= pool->data[top].worth)
 			index = top;
@@ -223,8 +222,7 @@ spread_chromo(PlannerInfo *root, Chromosome *chromo, Pool *pool)
 
 
 		/*
-		 * these 2 cases move the search indices since a new location has not
-		 * yet been found.
+		 * 由于尚未找到新位置，这 2 种情况用于移动搜索区间下标。
 		 */
 
 		else if (chromo->worth < pool->data[mid].worth)
@@ -233,20 +231,20 @@ spread_chromo(PlannerInfo *root, Chromosome *chromo, Pool *pool)
 			mid = top + ((bot - top) / 2);
 		}
 		else
-		{						/* (chromo->worth > pool->data[mid].worth) */
+		{						/* 即 (chromo->worth > pool->data[mid].worth) */
 			top = mid;
 			mid = top + ((bot - top) / 2);
 		}
 	}							/* ... while */
 
-	/* now we have index for chromo */
+	/* 现在已得到 chromo 的插入下标 */
 
 	/*
-	 * move every gene from index on down one position to make room for chromo
+	 * 将从 index 开始的每个基因向后移动一位，为 chromo 腾出空间
 	 */
 
 	/*
-	 * copy new gene into pool storage; always replace worst gene in pool
+	 * 将新基因拷贝到种群池存储空间中；总是替换池中最差的基因
 	 */
 
 	geqo_copy(root, &pool->data[pool->size - 1], chromo, pool->string_length);

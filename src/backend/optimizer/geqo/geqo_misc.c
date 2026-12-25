@@ -1,7 +1,7 @@
 /*------------------------------------------------------------------------
  *
  * geqo_misc.c
- *	   misc. printout and debug stuff
+ * 	   杂项打印与调试代码
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -12,7 +12,7 @@
  */
 
 /*
- * contributed by:
+ * 贡献者：
  * =*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=
  * *  Martin Utesch				 * Institute of Automatic Control	   *
  * =							 = University of Mining and Technology =
@@ -41,10 +41,9 @@ avg_pool(Pool *pool)
 		elog(ERROR, "pool_size is zero");
 
 	/*
-	 * Since the pool may contain multiple occurrences of DBL_MAX, divide by
-	 * pool->size before summing, not after, to avoid overflow.  This loses a
-	 * little in speed and accuracy, but this routine is only used for debug
-	 * printouts, so we don't care that much.
+	 * 由于种群池可能包含多个 DBL_MAX 值，应在求和之前而非之后除以
+	 * pool->size，以避免溢出。这会略微损失速度和精度，但此例程仅用于
+	 * 调试打印，因此影响不大。
 	 */
 	for (i = 0; i < pool->size; i++)
 		cumulative += pool->data[i].worth / pool->size;
@@ -61,7 +60,7 @@ print_pool(FILE *fp, Pool *pool, int start, int stop)
 	int			i,
 				j;
 
-	/* be extra careful that start and stop are valid inputs */
+	/* 格外注意确保 start 和 stop 为有效输入 */
 
 	if (start < 0)
 		start = 0;
@@ -88,15 +87,15 @@ print_pool(FILE *fp, Pool *pool, int start, int stop)
 /*
  * print_gen
  *
- *	 printout for chromosome: best, worst, mean, average
+ * 	 打印染色体统计信息：最优、最差、中位数、平均值
  */
 void
 print_gen(FILE *fp, Pool *pool, int generation)
 {
 	int			lowest;
 
-	/* Get index to lowest ranking gene in population. */
-	/* Use 2nd to last since last is buffer. */
+	/* 获取种群中排名最低基因的索引。 */
+	/* 使用倒数第二个，因为最后一个是缓冲区。 */
 	lowest = pool->size > 1 ? pool->size - 2 : 0;
 
 	fprintf(fp,

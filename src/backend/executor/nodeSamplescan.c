@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * nodeSamplescan.c
- *	  Support routines for sample scans of relations (table sampling).
+ * 	  用于关系采样扫描（表采样）的支持例程。
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -28,51 +28,49 @@ static void tablesample_init(SampleScanState *scanstate);
 static TupleTableSlot *tablesample_getnext(SampleScanState *scanstate);
 
 /* ----------------------------------------------------------------
- *						Scan Support
+ * 						扫描支持
  * ----------------------------------------------------------------
  */
 
 /* ----------------------------------------------------------------
- *		SampleNext
+ * 		SampleNext
  *
- *		This is a workhorse for ExecSampleScan
+ * 		这是 ExecSampleScan 的主力函数
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
 SampleNext(SampleScanState *node)
 {
 	/*
-	 * if this is first call within a scan, initialize
+	 * 如果这是扫描中的第一次调用，则进行初始化
 	 */
 	if (!node->begun)
 		tablesample_init(node);
 
 	/*
-	 * get the next tuple, and store it in our result slot
+	 * 获取下一个元组，并将其存入我们的结果槽
 	 */
 	return tablesample_getnext(node);
 }
 
 /*
- * SampleRecheck -- access method routine to recheck a tuple in EvalPlanQual
+ * SampleRecheck -- 用于在 EvalPlanQual 中重检元组的访问方法例程
  */
 static bool
 SampleRecheck(SampleScanState *node, TupleTableSlot *slot)
 {
 	/*
-	 * No need to recheck for SampleScan, since like SeqScan we don't pass any
-	 * checkable keys to heap_beginscan.
+	 * SampleScan 无需重检，因为与 SeqScan 一样，我们不向 heap_beginscan
+	 * 传递任何可检查的键。
 	 */
 	return true;
 }
 
 /* ----------------------------------------------------------------
- *		ExecSampleScan(node)
+ * 		ExecSampleScan(node)
  *
- *		Scans the relation using the sampling method and returns
- *		the next qualifying tuple.
- *		We call the ExecScan() routine and pass it the appropriate
- *		access method functions.
+ * 		使用采样方法扫描关系并返回下一个满足条件的元组。我们调用 ExecScan()
+ * 		例程并向其传递适当的访问方法函数。
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -86,7 +84,7 @@ ExecSampleScan(PlanState *pstate)
 }
 
 /* ----------------------------------------------------------------
- *		ExecInitSampleScan
+ * 		ExecInitSampleScan
  * ----------------------------------------------------------------
  */
 SampleScanState *
@@ -100,7 +98,7 @@ ExecInitSampleScan(SampleScan *node, EState *estate, int eflags)
 	Assert(innerPlan(node) == NULL);
 
 	/*
-	 * create state structure
+	 * 创建状态结构体
 	 */
 	scanstate = makeNode(SampleScanState);
 	scanstate->ss.ps.plan = (Plan *) node;
@@ -108,37 +106,37 @@ ExecInitSampleScan(SampleScan *node, EState *estate, int eflags)
 	scanstate->ss.ps.ExecProcNode = ExecSampleScan;
 
 	/*
-	 * Miscellaneous initialization
+	 * 杂项初始化
 	 *
-	 * create expression context for node
+	 * 为节点创建表达式上下文
 	 */
 	ExecAssignExprContext(estate, &scanstate->ss.ps);
 
 	/*
-	 * open the scan relation
+	 * 打开扫描关系
 	 */
 	scanstate->ss.ss_currentRelation =
 		ExecOpenScanRelation(estate,
 							 node->scan.scanrelid,
 							 eflags);
 
-	/* we won't set up the HeapScanDesc till later */
+	/* 我们稍后才会设置 HeapScanDesc */
 	scanstate->ss.ss_currentScanDesc = NULL;
 
-	/* and create slot with appropriate rowtype */
+	/* 并创建具有适当行类型的槽 */
 	ExecInitScanTupleSlot(estate, &scanstate->ss,
 						  RelationGetDescr(scanstate->ss.ss_currentRelation),
 						  table_slot_callbacks(scanstate->ss.ss_currentRelation),
 						  TTS_FLAG_OBEYS_NOT_NULL_CONSTRAINTS);
 
 	/*
-	 * Initialize result type and projection.
+	 * 初始化结果类型和投影。
 	 */
 	ExecInitResultTypeTL(&scanstate->ss.ps);
 	ExecAssignScanProjectionInfo(&scanstate->ss);
 
 	/*
-	 * initialize child expressions
+	 * 初始化子表达式
 	 */
 	scanstate->ss.ps.qual =
 		ExecInitQual(node->scan.plan.qual, (PlanState *) scanstate);
@@ -148,14 +146,14 @@ ExecInitSampleScan(SampleScan *node, EState *estate, int eflags)
 		ExecInitExpr(tsc->repeatable, (PlanState *) scanstate);
 
 	/*
-	 * If we don't have a REPEATABLE clause, select a random seed.  We want to
-	 * do this just once, since the seed shouldn't change over rescans.
+	 * 如果没有 REPEATABLE 子句，则选择一个随机种子。我们希望只做一次，因为
+	 * 种子在多次重新扫描间不应改变。
 	 */
 	if (tsc->repeatable == NULL)
 		scanstate->seed = pg_prng_uint32(&pg_global_prng_state);
 
 	/*
-	 * Finally, initialize the TABLESAMPLE method handler.
+	 * 最后，初始化 TABLESAMPLE 方法处理器。
 	 */
 	tsm = GetTsmRoutine(tsc->tsmhandler);
 	scanstate->tsmroutine = tsm;
@@ -164,45 +162,45 @@ ExecInitSampleScan(SampleScan *node, EState *estate, int eflags)
 	if (tsm->InitSampleScan)
 		tsm->InitSampleScan(scanstate, eflags);
 
-	/* We'll do BeginSampleScan later; we can't evaluate params yet */
+	/* 我们将稍后执行 BeginSampleScan；目前还无法对参数求值 */
 	scanstate->begun = false;
 
 	return scanstate;
 }
 
 /* ----------------------------------------------------------------
- *		ExecEndSampleScan
+ * 		ExecEndSampleScan
  *
- *		frees any storage allocated through C routines.
+ * 		释放通过 C 例程分配的任何存储。
  * ----------------------------------------------------------------
  */
 void
 ExecEndSampleScan(SampleScanState *node)
 {
 	/*
-	 * Tell sampling function that we finished the scan.
+	 * 告知采样函数我们已完成扫描。
 	 */
 	if (node->tsmroutine->EndSampleScan)
 		node->tsmroutine->EndSampleScan(node);
 
 	/*
-	 * close heap scan
+	 * 关闭堆扫描
 	 */
 	if (node->ss.ss_currentScanDesc)
 		table_endscan(node->ss.ss_currentScanDesc);
 }
 
 /* ----------------------------------------------------------------
- *		ExecReScanSampleScan
+ * 		ExecReScanSampleScan
  *
- *		Rescans the relation.
+ * 		重新扫描关系。
  *
  * ----------------------------------------------------------------
  */
 void
 ExecReScanSampleScan(SampleScanState *node)
 {
-	/* Remember we need to do BeginSampleScan again (if we did it at all) */
+	/* 记住我们需要再次执行 BeginSampleScan（如果此前执行过） */
 	node->begun = false;
 	node->done = false;
 	node->haveblock = false;
@@ -213,7 +211,7 @@ ExecReScanSampleScan(SampleScanState *node)
 
 
 /*
- * Initialize the TABLESAMPLE method: evaluate params and call BeginSampleScan.
+ * 初始化 TABLESAMPLE 方法：对参数求值并调用 BeginSampleScan。
  */
 static void
 tablesample_init(SampleScanState *scanstate)
@@ -257,39 +255,36 @@ tablesample_init(SampleScanState *scanstate)
 					 errmsg("TABLESAMPLE REPEATABLE parameter cannot be null")));
 
 		/*
-		 * The REPEATABLE parameter has been coerced to float8 by the parser.
-		 * The reason for using float8 at the SQL level is that it will
-		 * produce unsurprising results both for users used to databases that
-		 * accept only integers in the REPEATABLE clause and for those who
-		 * might expect that REPEATABLE works like setseed() (a float in the
-		 * range from -1 to 1).
+		 * REPEATABLE 参数已由解析器强制转换为 float8。在 SQL 层面使用 float8
+		 * 的原因是，无论对于习惯仅在 REPEATABLE 子句中接受整数的用户，还是对于
+		 * 可能期望 REPEATABLE 像 setseed()（范围在 -1 到 1 之间的浮点数）那样
+		 * 工作的用户，这都会产生符合预期的结果。
 		 *
-		 * We use hashfloat8() to convert the supplied value into a suitable
-		 * seed.  For regression-testing purposes, that has the convenient
-		 * property that REPEATABLE(0) gives a machine-independent result.
+		 * 我们使用 hashfloat8() 将提供的值转换为合适的种子。出于回归测试目的，
+		 * 这具有 REPEATABLE(0) 会给出与机器无关结果的便利属性。
 		 */
 		seed = DatumGetUInt32(DirectFunctionCall1(hashfloat8, datum));
 	}
 	else
 	{
-		/* Use the seed selected by ExecInitSampleScan */
+		/* 使用 ExecInitSampleScan 选择的种子 */
 		seed = scanstate->seed;
 	}
 
-	/* Set default values for params that BeginSampleScan can adjust */
+	/* 为 BeginSampleScan 可调整的参数设置默认值 */
 	scanstate->use_bulkread = true;
 	scanstate->use_pagemode = true;
 
-	/* Let tablesample method do its thing */
+	/* 让 tablesample 方法执行其工作 */
 	tsm->BeginSampleScan(scanstate,
 						 params,
 						 list_length(scanstate->args),
 						 seed);
 
-	/* We'll use syncscan if there's no NextSampleBlock function */
+	/* 如果没有 NextSampleBlock 函数，我们将使用 syncscan */
 	allow_sync = (tsm->NextSampleBlock == NULL);
 
-	/* Now we can create or reset the HeapScanDesc */
+	/* 现在我们可以创建或重置 HeapScanDesc */
 	if (scanstate->ss.ss_currentScanDesc == NULL)
 	{
 		scanstate->ss.ss_currentScanDesc =
@@ -312,12 +307,12 @@ tablesample_init(SampleScanState *scanstate)
 
 	pfree(params);
 
-	/* And we're initialized. */
+	/* 至此我们已完成初始化。 */
 	scanstate->begun = true;
 }
 
 /*
- * Get next tuple from TABLESAMPLE method.
+ * 从 TABLESAMPLE 方法获取下一个元组。
  */
 static TupleTableSlot *
 tablesample_getnext(SampleScanState *scanstate)
@@ -339,7 +334,7 @@ tablesample_getnext(SampleScanState *scanstate)
 				scanstate->haveblock = false;
 				scanstate->done = true;
 
-				/* exhausted relation */
+				/* 已耗尽关系 */
 				return NULL;
 			}
 
@@ -349,14 +344,13 @@ tablesample_getnext(SampleScanState *scanstate)
 		if (!table_scan_sample_next_tuple(scan, scanstate, slot))
 		{
 			/*
-			 * If we get here, it means we've exhausted the items on this page
-			 * and it's time to move to the next.
+			 * 如果到达此处，说明我们已耗尽此页上的项，该移动到下一页了。
 			 */
 			scanstate->haveblock = false;
 			continue;
 		}
 
-		/* Found visible tuple, return it. */
+		/* 找到可见元组，返回它。 */
 		break;
 	}
 

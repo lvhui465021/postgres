@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * nodeWorktablescan.c
- *	  routines to handle WorkTableScan nodes.
+ * 	  处理 WorkTableScan 节点的例程。
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -22,9 +22,9 @@
 static TupleTableSlot *WorkTableScanNext(WorkTableScanState *node);
 
 /* ----------------------------------------------------------------
- *		WorkTableScanNext
+ * 		WorkTableScanNext
  *
- *		This is a workhorse for ExecWorkTableScan
+ * 		这是 ExecWorkTableScan 的核心执行函数
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -34,26 +34,23 @@ WorkTableScanNext(WorkTableScanState *node)
 	Tuplestorestate *tuplestorestate;
 
 	/*
-	 * get information from the estate and scan state
+	 * 从 estate 和扫描状态获取信息
 	 *
-	 * Note: we intentionally do not support backward scan.  Although it would
-	 * take only a couple more lines here, it would force nodeRecursiveunion.c
-	 * to create the tuplestore with backward scan enabled, which has a
-	 * performance cost.  In practice backward scan is never useful for a
-	 * worktable plan node, since it cannot appear high enough in the plan
-	 * tree of a scrollable cursor to be exposed to a backward-scan
-	 * requirement.  So it's not worth expending effort to support it.
+	 * 注意：我们故意不支持反向扫描。虽然这里只需多写几行代码，但它会迫使
+	 * nodeRecursiveunion.c 在创建 tuplestore 时启用反向扫描，这会带来性能
+	 * 开销。在实践中，反向扫描对工作表计划节点毫无用处，因为它不可能出现
+	 * 在可滚动游标计划树中足以暴露于反向扫描需求的高层位置。因此不值得
+	 * 为支持它花费精力。
 	 *
-	 * Note: we are also assuming that this node is the only reader of the
-	 * worktable.  Therefore, we don't need a private read pointer for the
-	 * tuplestore, nor do we need to tell tuplestore_gettupleslot to copy.
+	 * 注意：我们还假定此节点是工作表的唯一读取者。因此，我们不需要为
+	 * tuplestore 准备私有的读指针，也不需要让 tuplestore_gettupleslot 复制元组。
 	 */
 	Assert(ScanDirectionIsForward(node->ss.ps.state->es_direction));
 
 	tuplestorestate = node->rustate->working_table;
 
 	/*
-	 * Get the next tuple from tuplestore. Return NULL if no more tuples.
+	 * 从 tuplestore 获取下一个元组。如果没有更多元组则返回 NULL。
 	 */
 	slot = node->ss.ss_ScanTupleSlot;
 	(void) tuplestore_gettupleslot(tuplestorestate, true, false, slot);
@@ -61,21 +58,20 @@ WorkTableScanNext(WorkTableScanState *node)
 }
 
 /*
- * WorkTableScanRecheck -- access method routine to recheck a tuple in EvalPlanQual
+ * WorkTableScanRecheck -- 在 EvalPlanQual 中重新检查元组的访问方法例程
  */
 static bool
 WorkTableScanRecheck(WorkTableScanState *node, TupleTableSlot *slot)
 {
-	/* nothing to check */
+	/* 无需检查 */
 	return true;
 }
 
 /* ----------------------------------------------------------------
- *		ExecWorkTableScan(node)
+ * 		ExecWorkTableScan(node)
  *
- *		Scans the worktable sequentially and returns the next qualifying tuple.
- *		We call the ExecScan() routine and pass it the appropriate
- *		access method functions.
+ * 		按顺序扫描工作表并返回下一个满足条件的元组。
+ * 		我们调用 ExecScan() 例程并向其传递适当的访问方法函数。
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -84,10 +80,9 @@ ExecWorkTableScan(PlanState *pstate)
 	WorkTableScanState *node = castNode(WorkTableScanState, pstate);
 
 	/*
-	 * On the first call, find the ancestor RecursiveUnion's state via the
-	 * Param slot reserved for it.  (We can't do this during node init because
-	 * there are corner cases where we'll get the init call before the
-	 * RecursiveUnion does.)
+	 * 在首次调用时，通过为其预留的 Param 槽找到祖先 RecursiveUnion 的状态。
+	 * （我们无法在节点初始化期间完成此操作，因为存在一些边界情况，
+	 * 我们会先于 RecursiveUnion 收到初始化调用。）
 	 */
 	if (node->rustate == NULL)
 	{
@@ -102,17 +97,15 @@ ExecWorkTableScan(PlanState *pstate)
 		Assert(node->rustate);
 
 		/*
-		 * The scan tuple type (ie, the rowtype we expect to find in the work
-		 * table) is the same as the result rowtype of the ancestor
-		 * RecursiveUnion node.  Note this depends on the assumption that
-		 * RecursiveUnion doesn't allow projection.
+		 * 扫描元组类型（即我们预期在工作表中找到的行类型）与祖先
+		 * RecursiveUnion 节点的结果行类型相同。注意，这依赖于
+		 * RecursiveUnion 不允许投影的假设。
 		 */
 		ExecAssignScanType(&node->ss,
 						   ExecGetResultType(&node->rustate->ps));
 
 		/*
-		 * Now we can initialize the projection info.  This must be completed
-		 * before we can call ExecScan().
+		 * 现在我们可以初始化投影信息。这必须在调用 ExecScan() 之前完成。
 		 */
 		ExecAssignScanProjectionInfo(&node->ss);
 	}
@@ -124,7 +117,7 @@ ExecWorkTableScan(PlanState *pstate)
 
 
 /* ----------------------------------------------------------------
- *		ExecInitWorkTableScan
+ * 		ExecInitWorkTableScan
  * ----------------------------------------------------------------
  */
 WorkTableScanState *
@@ -132,60 +125,59 @@ ExecInitWorkTableScan(WorkTableScan *node, EState *estate, int eflags)
 {
 	WorkTableScanState *scanstate;
 
-	/* check for unsupported flags */
+	/* 检查不支持的标志 */
 	Assert(!(eflags & (EXEC_FLAG_BACKWARD | EXEC_FLAG_MARK)));
 
 	/*
-	 * WorkTableScan should not have any children.
+	 * WorkTableScan 不应有任何子节点。
 	 */
 	Assert(outerPlan(node) == NULL);
 	Assert(innerPlan(node) == NULL);
 
 	/*
-	 * create new WorkTableScanState for node
+	 * 为节点创建新的 WorkTableScanState
 	 */
 	scanstate = makeNode(WorkTableScanState);
 	scanstate->ss.ps.plan = (Plan *) node;
 	scanstate->ss.ps.state = estate;
 	scanstate->ss.ps.ExecProcNode = ExecWorkTableScan;
-	scanstate->rustate = NULL;	/* we'll set this later */
+	scanstate->rustate = NULL;	/* 我们稍后设置此项 */
 
 	/*
-	 * Miscellaneous initialization
+	 * 杂项初始化
 	 *
-	 * create expression context for node
+	 * 为节点创建表达式上下文
 	 */
 	ExecAssignExprContext(estate, &scanstate->ss.ps);
 
 	/*
-	 * tuple table initialization
+	 * 元组表初始化
 	 */
 	ExecInitResultTypeTL(&scanstate->ss.ps);
 
-	/* signal that return type is not yet known */
+	/* 指示返回类型尚未知晓 */
 	scanstate->ss.ps.resultopsset = true;
 	scanstate->ss.ps.resultopsfixed = false;
 
 	ExecInitScanTupleSlot(estate, &scanstate->ss, NULL, &TTSOpsMinimalTuple, 0);
 
 	/*
-	 * initialize child expressions
+	 * 初始化子表达式
 	 */
 	scanstate->ss.ps.qual =
 		ExecInitQual(node->scan.plan.qual, (PlanState *) scanstate);
 
 	/*
-	 * Do not yet initialize projection info, see ExecWorkTableScan() for
-	 * details.
+	 * 暂不初始化投影信息，详见 ExecWorkTableScan()。
 	 */
 
 	return scanstate;
 }
 
 /* ----------------------------------------------------------------
- *		ExecReScanWorkTableScan
+ * 		ExecReScanWorkTableScan
  *
- *		Rescans the relation.
+ * 		重新扫描关系。
  * ----------------------------------------------------------------
  */
 void
@@ -196,7 +188,7 @@ ExecReScanWorkTableScan(WorkTableScanState *node)
 
 	ExecScanReScan(&node->ss);
 
-	/* No need (or way) to rescan if ExecWorkTableScan not called yet */
+	/* 如果尚未调用 ExecWorkTableScan，则无需（也无法）重新扫描 */
 	if (node->rustate)
 		tuplestore_rescan(node->rustate->working_table);
 }

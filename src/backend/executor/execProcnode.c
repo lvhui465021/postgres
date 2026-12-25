@@ -1,11 +1,10 @@
 /*-------------------------------------------------------------------------
  *
  * execProcnode.c
- *	 contains dispatch functions which call the appropriate "initialize",
- *	 "get a tuple", and "cleanup" routines for the given node type.
- *	 If the node has children, then it will presumably call ExecInitNode,
- *	 ExecProcNode, or ExecEndNode on its subnodes and do the appropriate
- *	 processing.
+ * 	 包含分发函数，用于为给定节点类型调用相应的"初始化"、
+ * 	 "获取元组"和"清理"例程。
+ * 	 如果该节点包含子节点，那么它通常会对其子节点调用 ExecInitNode、
+ * 	 ExecProcNode 或 ExecEndNode，并执行相应的处理。
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -17,58 +16,54 @@
  *-------------------------------------------------------------------------
  */
 /*
- *	 NOTES
- *		This used to be three files.  It is now all combined into
- *		one file so that it is easier to keep the dispatch routines
- *		in sync when new nodes are added.
+ * 	 说明
+ * 		这部分代码过去分散在三个文件中。现在全部合并到一个文件中，
+ * 		以便在新增节点时更容易保持各分发例程同步。
  *
- *	 EXAMPLE
- *		Suppose we want the age of the manager of the shoe department and
- *		the number of employees in that department.  So we have the query:
+ * 	 示例
+ * 		假设我们要查询鞋类部门经理的年龄以及该部门的员工人数。
+ * 		于是我们有如下查询：
  *
- *				select DEPT.no_emps, EMP.age
- *				from DEPT, EMP
- *				where EMP.name = DEPT.mgr and
- *					  DEPT.name = "shoe"
+ * 				select DEPT.no_emps, EMP.age
+ * 				from DEPT, EMP
+ * 				where EMP.name = DEPT.mgr and
+ * 					  DEPT.name = "shoe"
  *
- *		Suppose the planner gives us the following plan:
+ * 		假设规划器给出如下计划：
  *
- *						Nest Loop (DEPT.mgr = EMP.name)
- *						/		\
- *					   /		 \
- *				   Seq Scan		Seq Scan
- *					DEPT		  EMP
- *				(name = "shoe")
+ * 						Nest Loop (DEPT.mgr = EMP.name)
+ * 						/		\
+ * 					   /		 \
+ * 				   Seq Scan		Seq Scan
+ * 					DEPT		  EMP
+ * 				(name = "shoe")
  *
- *		ExecutorStart() is called first.
- *		It calls InitPlan() which calls ExecInitNode() on
- *		the root of the plan -- the nest loop node.
+ * 		首先调用 ExecutorStart()。
+ * 		它调用 InitPlan()，后者在计划根节点（即嵌套循环节点）上
+ * 		调用 ExecInitNode()。
  *
- *	  * ExecInitNode() notices that it is looking at a nest loop and
- *		as the code below demonstrates, it calls ExecInitNestLoop().
- *		Eventually this calls ExecInitNode() on the right and left subplans
- *		and so forth until the entire plan is initialized.  The result
- *		of ExecInitNode() is a plan state tree built with the same structure
- *		as the underlying plan tree.
+ * 	  * ExecInitNode() 发现它面对的是一个嵌套循环节点，
+ * 		如下方代码所示，它会调用 ExecInitNestLoop()。
+ * 		最终这会对其左右子计划调用 ExecInitNode()，如此递归直到
+ * 		整个计划初始化完成。ExecInitNode() 的结果是一棵与底层计划树
+ * 		结构相同的计划状态树（PlanState 树）。
  *
- *	  * Then when ExecutorRun() is called, it calls ExecutePlan() which calls
- *		ExecProcNode() repeatedly on the top node of the plan state tree.
- *		Each time this happens, ExecProcNode() will end up calling
- *		ExecNestLoop(), which calls ExecProcNode() on its subplans.
- *		Each of these subplans is a sequential scan so ExecSeqScan() is
- *		called.  The slots returned by ExecSeqScan() may contain
- *		tuples which contain the attributes ExecNestLoop() uses to
- *		form the tuples it returns.
+ * 	  * 接着当 ExecutorRun() 被调用时，它会调用 ExecutePlan()，
+ * 		后者在计划状态树的顶层节点上反复调用 ExecProcNode()。
+ * 		每次调用时，ExecProcNode() 最终都会调用 ExecNestLoop()，
+ * 		而后者又会在其子计划上调用 ExecProcNode()。
+ * 		这些子计划都是顺序扫描，因此会调用 ExecSeqScan()。
+ * 		ExecSeqScan() 返回的槽（slot）中可能包含元组，这些元组带有
+ * 		ExecNestLoop() 用于构造其返回元组的属性。
  *
- *	  * Eventually ExecSeqScan() stops returning tuples and the nest
- *		loop join ends.  Lastly, ExecutorEnd() calls ExecEndNode() which
- *		calls ExecEndNestLoop() which in turn calls ExecEndNode() on
- *		its subplans which result in ExecEndSeqScan().
+ * 	  * 最终 ExecSeqScan() 停止返回元组，嵌套循环连接结束。
+ * 		最后，ExecutorEnd() 调用 ExecEndNode()，后者调用
+ * 		ExecEndNestLoop()，而它又会对其子计划调用 ExecEndNode()，
+ * 		最终触发 ExecEndSeqScan()。
  *
- *		This should show how the executor works by having
- *		ExecInitNode(), ExecProcNode() and ExecEndNode() dispatch
- *		their work to the appropriate node support routines which may
- *		in turn call these routines themselves on their subplans.
+ * 		以上流程说明了执行器的工作方式：由 ExecInitNode()、
+ * 		ExecProcNode() 和 ExecEndNode() 将工作分发给对应的节点
+ * 		支持例程，而这些例程又可能会对其子计划递归调用这些分发函数。
  */
 #include "postgres.h"
 
@@ -125,17 +120,16 @@ static bool ExecShutdownNode_walker(PlanState *node, void *context);
 
 
 /* ------------------------------------------------------------------------
- *		ExecInitNode
+ * 		ExecInitNode
  *
- *		Recursively initializes all the nodes in the plan tree rooted
- *		at 'node'.
+ * 		递归初始化以 'node' 为根的计划树中的所有节点。
  *
- *		Inputs:
- *		  'node' is the current node of the plan produced by the query planner
- *		  'estate' is the shared execution state for the plan tree
- *		  'eflags' is a bitwise OR of flag bits described in executor.h
+ * 		输入：
+ * 		  'node' 是查询规划器生成的计划中的当前节点
+ * 		  'estate' 是该计划树共享的执行状态
+ * 		  'eflags' 是 executor.h 中描述的标志位按位或
  *
- *		Returns a PlanState node corresponding to the given Plan node.
+ * 		返回与给定 Plan 节点对应的 PlanState 节点。
  * ------------------------------------------------------------------------
  */
 PlanState *
@@ -146,22 +140,22 @@ ExecInitNode(Plan *node, EState *estate, int eflags)
 	ListCell   *l;
 
 	/*
-	 * do nothing when we get to the end of a leaf on tree.
+	 * 到达树中叶子节点的末尾时不做任何操作。
 	 */
 	if (node == NULL)
 		return NULL;
 
 	/*
-	 * Make sure there's enough stack available. Need to check here, in
-	 * addition to ExecProcNode() (via ExecProcNodeFirst()), to ensure the
-	 * stack isn't overrun while initializing the node tree.
+	 * 确保有足够的可用栈空间。除了在 ExecProcNode() 中（经由
+	 * ExecProcNodeFirst()）检查外，此处也必须检查，以确保在初始化
+	 * 节点树时不会发生栈溢出。
 	 */
 	check_stack_depth();
 
 	switch (nodeTag(node))
 	{
 			/*
-			 * control nodes
+			 * 控制节点
 			 */
 		case T_Result:
 			result = (PlanState *) ExecInitResult((Result *) node,
@@ -204,7 +198,7 @@ ExecInitNode(Plan *node, EState *estate, int eflags)
 			break;
 
 			/*
-			 * scan nodes
+			 * 扫描节点
 			 */
 		case T_SeqScan:
 			result = (PlanState *) ExecInitSeqScan((SeqScan *) node,
@@ -292,7 +286,7 @@ ExecInitNode(Plan *node, EState *estate, int eflags)
 			break;
 
 			/*
-			 * join nodes
+			 * 连接节点
 			 */
 		case T_NestLoop:
 			result = (PlanState *) ExecInitNestLoop((NestLoop *) node,
@@ -310,7 +304,7 @@ ExecInitNode(Plan *node, EState *estate, int eflags)
 			break;
 
 			/*
-			 * materialization nodes
+			 * 物化节点
 			 */
 		case T_Material:
 			result = (PlanState *) ExecInitMaterial((Material *) node,
@@ -384,19 +378,18 @@ ExecInitNode(Plan *node, EState *estate, int eflags)
 
 		default:
 			elog(ERROR, "unrecognized node type: %d", (int) nodeTag(node));
-			result = NULL;		/* keep compiler quiet */
+			result = NULL;		/* 避免编译器产生警告 */
 			break;
 	}
 
 	ExecSetExecProcNode(result, result->ExecProcNode);
 
 	/*
-	 * Initialize any initPlans present in this node.  The planner put them in
-	 * a separate list for us.
+	 * 初始化此节点中存在的任何 initPlan。规划器已经将它们放入了一个
+	 * 单独的列表中供我们使用。
 	 *
-	 * The defining characteristic of initplans is that they don't have
-	 * arguments, so we don't need to evaluate them (in contrast to
-	 * ExecInitSubPlanExpr()).
+	 * initPlan 的典型特征是没有参数，因此我们不需要对它们求值
+	 * （这与 ExecInitSubPlanExpr() 不同）。
 	 */
 	subps = NIL;
 	foreach(l, node->initPlan)
@@ -411,7 +404,7 @@ ExecInitNode(Plan *node, EState *estate, int eflags)
 	}
 	result->initPlan = subps;
 
-	/* Set up instrumentation for this node if requested */
+	/* 如果请求了插桩统计（instrumentation），则为此节点设置它 */
 	if (estate->es_instrument)
 		result->instrument = InstrAllocNode(estate->es_instrument,
 											result->async_capable);
@@ -421,19 +414,17 @@ ExecInitNode(Plan *node, EState *estate, int eflags)
 
 
 /*
- * If a node wants to change its ExecProcNode function after ExecInitNode()
- * has finished, it should do so with this function.  That way any wrapper
- * functions can be reinstalled, without the node having to know how that
- * works.
+ * 如果某个节点希望在 ExecInitNode() 完成后更改其 ExecProcNode 函数，
+ * 应当使用此函数。这样可以重新安装任何包装函数，而无需该节点了解
+ * 其内部实现机制。
  */
 void
 ExecSetExecProcNode(PlanState *node, ExecProcNodeMtd function)
 {
 	/*
-	 * Add a wrapper around the ExecProcNode callback that checks stack depth
-	 * during the first execution and maybe adds an instrumentation wrapper.
-	 * When the callback is changed after execution has already begun that
-	 * means we'll superfluously execute ExecProcNodeFirst, but that seems ok.
+	 * 在 ExecProcNode 回调外添加一个包装器，用于在首次执行时检查栈深度，
+	 * 并视情况添加插桩统计包装器。如果在执行已经开始后再更改回调，
+	 * 这会导致多余地执行一次 ExecProcNodeFirst，但似乎没有问题。
 	 */
 	node->ExecProcNodeReal = function;
 	node->ExecProcNode = ExecProcNodeFirst;
@@ -441,25 +432,22 @@ ExecSetExecProcNode(PlanState *node, ExecProcNodeMtd function)
 
 
 /*
- * ExecProcNode wrapper that performs some one-time checks, before calling
- * the relevant node method (possibly via an instrumentation wrapper).
+ * ExecProcNode 包装器：在调用相应的节点方法（可能经由插桩统计包装器）
+ * 之前执行一些一次性检查。
  */
 static TupleTableSlot *
 ExecProcNodeFirst(PlanState *node)
 {
 	/*
-	 * Perform stack depth check during the first execution of the node.  We
-	 * only do so the first time round because it turns out to not be cheap on
-	 * some common architectures (eg. x86).  This relies on the assumption
-	 * that ExecProcNode calls for a given plan node will always be made at
-	 * roughly the same stack depth.
+	 * 在节点首次执行时执行栈深度检查。我们只在第一次这样做，因为事实
+	 * 证明在一些常见架构（如 x86）上该检查开销并不小。这依赖于如下
+	 * 假设：对给定计划节点的 ExecProcNode 调用总是发生在大致相同的栈深度。
 	 */
 	check_stack_depth();
 
 	/*
-	 * If instrumentation is required, change the wrapper to one that just
-	 * does instrumentation.  Otherwise we can dispense with all wrappers and
-	 * have ExecProcNode() directly call the relevant function from now on.
+	 * 如果需要插桩统计，则将包装器替换为仅执行插桩统计的版本。否则
+	 * 我们可以省去所有包装器，让 ExecProcNode() 从此以后直接调用相关函数。
 	 */
 	if (node->instrument)
 		node->ExecProcNode = ExecProcNodeInstr;
@@ -472,16 +460,14 @@ ExecProcNodeFirst(PlanState *node)
 
 
 /* ----------------------------------------------------------------
- *		MultiExecProcNode
+ * 		MultiExecProcNode
  *
- *		Execute a node that doesn't return individual tuples
- *		(it might return a hashtable, bitmap, etc).  Caller should
- *		check it got back the expected kind of Node.
+ * 		执行不返回单个元组的节点（它可能返回哈希表、位图等）。
+ * 		调用者应当检查是否拿到了预期类型的 Node。
  *
- * This has essentially the same responsibilities as ExecProcNode,
- * but it does not do InstrStartNode/InstrStopNode (mainly because
- * it can't tell how many returned tuples to count).  Each per-node
- * function must provide its own instrumentation support.
+ * 这与 ExecProcNode 的职责基本相同，但不调用 InstrStartNode/InstrStopNode
+ * （主要因为无法得知要统计多少个返回元组）。每个节点各自的函数必须
+ * 自行提供插桩统计支持。
  * ----------------------------------------------------------------
  */
 Node *
@@ -493,13 +479,13 @@ MultiExecProcNode(PlanState *node)
 
 	CHECK_FOR_INTERRUPTS();
 
-	if (node->chgParam != NULL) /* something changed */
-		ExecReScan(node);		/* let ReScan handle this */
+	if (node->chgParam != NULL) /* 某些参数发生了变化 */
+		ExecReScan(node);		/* 交给 ReScan 处理 */
 
 	switch (nodeTag(node))
 	{
 			/*
-			 * Only node types that actually support multiexec will be listed
+			 * 这里只列出实际支持 multiexec 的节点类型
 			 */
 
 		case T_HashState:
@@ -529,29 +515,27 @@ MultiExecProcNode(PlanState *node)
 
 
 /* ----------------------------------------------------------------
- *		ExecEndNode
+ * 		ExecEndNode
  *
- *		Recursively cleans up all the nodes in the plan rooted
- *		at 'node'.
+ * 		递归清理以 'node' 为根的计划树中的所有节点。
  *
- *		After this operation, the query plan will not be able to be
- *		processed any further.  This should be called only after
- *		the query plan has been fully executed.
+ * 		此操作完成后，查询计划将无法再继续处理。仅应在查询计划
+ * 		完全执行完毕后调用此函数。
  * ----------------------------------------------------------------
  */
 void
 ExecEndNode(PlanState *node)
 {
 	/*
-	 * do nothing when we get to the end of a leaf on tree.
+	 * 到达树中叶子节点的末尾时不做任何操作。
 	 */
 	if (node == NULL)
 		return;
 
 	/*
-	 * Make sure there's enough stack available. Need to check here, in
-	 * addition to ExecProcNode() (via ExecProcNodeFirst()), because it's not
-	 * guaranteed that ExecProcNode() is reached for all nodes.
+	 * 确保有足够的可用栈空间。除了在 ExecProcNode() 中（经由
+	 * ExecProcNodeFirst()）检查外，此处也必须检查，因为并不保证所有
+	 * 节点都会执行到 ExecProcNode()。
 	 */
 	check_stack_depth();
 
@@ -564,7 +548,7 @@ ExecEndNode(PlanState *node)
 	switch (nodeTag(node))
 	{
 			/*
-			 * control nodes
+			 * 控制节点
 			 */
 		case T_ResultState:
 			ExecEndResult((ResultState *) node);
@@ -599,7 +583,7 @@ ExecEndNode(PlanState *node)
 			break;
 
 			/*
-			 * scan nodes
+			 * 扫描节点
 			 */
 		case T_SeqScanState:
 			ExecEndSeqScan((SeqScanState *) node);
@@ -666,7 +650,7 @@ ExecEndNode(PlanState *node)
 			break;
 
 			/*
-			 * join nodes
+			 * 连接节点
 			 */
 		case T_NestLoopState:
 			ExecEndNestLoop((NestLoopState *) node);
@@ -681,7 +665,7 @@ ExecEndNode(PlanState *node)
 			break;
 
 			/*
-			 * materialization nodes
+			 * 物化节点
 			 */
 		case T_MaterialState:
 			ExecEndMaterial((MaterialState *) node);
@@ -731,7 +715,7 @@ ExecEndNode(PlanState *node)
 			ExecEndLimit((LimitState *) node);
 			break;
 
-			/* No clean up actions for these nodes. */
+			/* 这些节点无需清理操作。 */
 		case T_ValuesScanState:
 		case T_NamedTuplestoreScanState:
 		case T_WorkTableScanState:
@@ -746,8 +730,7 @@ ExecEndNode(PlanState *node)
 /*
  * ExecShutdownNode
  *
- * Give execution nodes a chance to stop asynchronous resource consumption
- * and release any resources still held.
+ * 给执行节点一个机会来停止异步资源消耗，并释放仍持有的任何资源。
  */
 void
 ExecShutdownNode(PlanState *node)
@@ -764,14 +747,11 @@ ExecShutdownNode_walker(PlanState *node, void *context)
 	check_stack_depth();
 
 	/*
-	 * Treat the node as running while we shut it down, but only if it's run
-	 * at least once already.  We don't expect much CPU consumption during
-	 * node shutdown, but in the case of Gather or Gather Merge, we may shut
-	 * down workers at this stage.  If so, their buffer usage will get
-	 * propagated into pgBufferUsage at this point, and we want to make sure
-	 * that it gets associated with the Gather node.  We skip this if the node
-	 * has never been executed, so as to avoid incorrectly making it appear
-	 * that it has.
+	 * 在关闭节点时将其视为正在运行，但仅当它至少已经运行过一次时才这样做。
+	 * 我们不预期节点关闭期间会有太多 CPU 消耗，但在 Gather 或 Gather Merge
+	 * 的情况下，我们可能在此阶段关闭工作进程。如果是这样，它们的缓冲区使用
+	 * 情况会在此刻传播到 pgBufferUsage 中，我们希望确保将其归入 Gather 节点。
+	 * 如果该节点从未执行过，则跳过此操作，以避免错误地让它看起来好像执行过。
 	 */
 	if (node->instrument && node->instrument->running)
 		InstrStartNode(node->instrument);
@@ -802,7 +782,7 @@ ExecShutdownNode_walker(PlanState *node, void *context)
 			break;
 	}
 
-	/* Stop the node if we started it above, reporting 0 tuples. */
+	/* 如果上面启动了该节点，则在此停止它，并报告 0 个元组。 */
 	if (node->instrument && node->instrument->running)
 		InstrStopNode(node->instrument, 0);
 
@@ -812,43 +792,37 @@ ExecShutdownNode_walker(PlanState *node, void *context)
 /*
  * ExecSetTupleBound
  *
- * Set a tuple bound for a planstate node.  This lets child plan nodes
- * optimize based on the knowledge that the maximum number of tuples that
- * their parent will demand is limited.  The tuple bound for a node may
- * only be changed between scans (i.e., after node initialization or just
- * before an ExecReScan call).
+ * 为 PlanState 节点设置元组数量上限。这使子计划节点能够基于如下信息
+ * 进行优化：其父节点最多只会请求这么多个元组。节点的元组上限只能在
+ * 两次扫描之间更改（即在节点初始化之后，或在调用 ExecReScan 之前）。
  *
- * Any negative tuples_needed value means "no limit", which should be the
- * default assumption when this is not called at all for a particular node.
+ * 任何负的 tuples_needed 值都表示"无限制"，当某个节点完全没有调用
+ * 此函数时，这也应作为默认假设。
  *
- * Note: if this is called repeatedly on a plan tree, the exact same set
- * of nodes must be updated with the new limit each time; be careful that
- * only unchanging conditions are tested here.
+ * 注意：如果在计划树上重复调用此函数，每次都必须使用新的上限更新
+ * 完全相同的一组节点；请小心确保此处只测试不会变化的条件。
  */
 void
 ExecSetTupleBound(int64 tuples_needed, PlanState *child_node)
 {
 	/*
-	 * Since this function recurses, in principle we should check stack depth
-	 * here.  In practice, it's probably pointless since the earlier node
-	 * initialization tree traversal would surely have consumed more stack.
+	 * 由于此函数会递归，原则上应当在这里检查栈深度。但在实践中这可能
+	 * 没有必要，因为更早的节点初始化树遍历肯定已经消耗了更多的栈空间。
 	 */
 
 	if (IsA(child_node, SortState))
 	{
 		/*
-		 * If it is a Sort node, notify it that it can use bounded sort.
+		 * 如果是 Sort 节点，通知它可以使用有界排序。
 		 *
-		 * Note: it is the responsibility of nodeSort.c to react properly to
-		 * changes of these parameters.  If we ever redesign this, it'd be a
-		 * good idea to integrate this signaling with the parameter-change
-		 * mechanism.
+		 * 注意：nodeSort.c 有责任对这些参数的变化做出正确响应。如果将来
+		 * 重构此处代码，最好能将此通知机制与参数变更机制整合起来。
 		 */
 		SortState  *sortState = (SortState *) child_node;
 
 		if (tuples_needed < 0)
 		{
-			/* make sure flag gets reset if needed upon rescan */
+			/* 确保在重新扫描时根据需要重置该标志 */
 			sortState->bounded = false;
 		}
 		else
@@ -860,19 +834,16 @@ ExecSetTupleBound(int64 tuples_needed, PlanState *child_node)
 	else if (IsA(child_node, IncrementalSortState))
 	{
 		/*
-		 * If it is an IncrementalSort node, notify it that it can use bounded
-		 * sort.
+		 * 如果是 IncrementalSort 节点，通知它可以使用有界排序。
 		 *
-		 * Note: it is the responsibility of nodeIncrementalSort.c to react
-		 * properly to changes of these parameters.  If we ever redesign this,
-		 * it'd be a good idea to integrate this signaling with the
-		 * parameter-change mechanism.
+		 * 注意：nodeIncrementalSort.c 有责任对这些参数的变化做出正确响应。
+		 * 如果将来重构此处代码，最好能将此通知机制与参数变更机制整合起来。
 		 */
 		IncrementalSortState *sortState = (IncrementalSortState *) child_node;
 
 		if (tuples_needed < 0)
 		{
-			/* make sure flag gets reset if needed upon rescan */
+			/* 确保在重新扫描时根据需要重置该标志 */
 			sortState->bounded = false;
 		}
 		else
@@ -884,9 +855,8 @@ ExecSetTupleBound(int64 tuples_needed, PlanState *child_node)
 	else if (IsA(child_node, AppendState))
 	{
 		/*
-		 * If it is an Append, we can apply the bound to any nodes that are
-		 * children of the Append, since the Append surely need read no more
-		 * than that many tuples from any one input.
+		 * 如果是 Append，我们可以将该上限应用到 Append 的任何子节点上，
+		 * 因为 Append 从任何一个输入中肯定不需要读取超过该数量的元组。
 		 */
 		AppendState *aState = (AppendState *) child_node;
 		int			i;
@@ -897,9 +867,8 @@ ExecSetTupleBound(int64 tuples_needed, PlanState *child_node)
 	else if (IsA(child_node, MergeAppendState))
 	{
 		/*
-		 * If it is a MergeAppend, we can apply the bound to any nodes that
-		 * are children of the MergeAppend, since the MergeAppend surely need
-		 * read no more than that many tuples from any one input.
+		 * 如果是 MergeAppend，我们可以将该上限应用到 MergeAppend 的任何子节点上，
+		 * 因为 MergeAppend 从任何一个输入中肯定不需要读取超过该数量的元组。
 		 */
 		MergeAppendState *maState = (MergeAppendState *) child_node;
 		int			i;
@@ -910,13 +879,11 @@ ExecSetTupleBound(int64 tuples_needed, PlanState *child_node)
 	else if (IsA(child_node, ResultState))
 	{
 		/*
-		 * Similarly, for a projecting Result, we can apply the bound to its
-		 * child node.
+		 * 类似地，对于做投影的 Result，我们可以将该上限应用到其子节点上。
 		 *
-		 * If Result supported qual checking, we'd have to punt on seeing a
-		 * qual.  Note that having a resconstantqual is not a showstopper: if
-		 * that condition succeeds it affects nothing, while if it fails, no
-		 * rows will be demanded from the Result child anyway.
+		 * 如果 Result 支持过滤条件（qual）检查，那么看到 qual 时我们就必须放弃。
+		 * 注意，存在 resconstantqual 并非障碍：如果该条件为真，则没有任何影响；
+		 * 而如果该条件为假，本来也不会向 Result 的子节点请求任何行。
 		 */
 		if (outerPlanState(child_node))
 			ExecSetTupleBound(tuples_needed, outerPlanState(child_node));
@@ -924,8 +891,8 @@ ExecSetTupleBound(int64 tuples_needed, PlanState *child_node)
 	else if (IsA(child_node, SubqueryScanState))
 	{
 		/*
-		 * We can also descend through SubqueryScan, but only if it has no
-		 * qual (otherwise it might discard rows).
+		 * 我们也可以穿过 SubqueryScan 向下传递，但仅当它没有过滤条件（qual）时
+		 * （否则它可能会丢弃行）。
 		 */
 		SubqueryScanState *subqueryState = (SubqueryScanState *) child_node;
 
@@ -935,23 +902,21 @@ ExecSetTupleBound(int64 tuples_needed, PlanState *child_node)
 	else if (IsA(child_node, GatherState))
 	{
 		/*
-		 * A Gather node can propagate the bound to its workers.  As with
-		 * MergeAppend, no one worker could possibly need to return more
-		 * tuples than the Gather itself needs to.
+		 * Gather 节点可以将该上限传播给其工作进程。与 MergeAppend 一样，
+		 * 没有任何一个工作进程可能需要返回比 Gather 自身所需更多的元组。
 		 *
-		 * Note: As with Sort, the Gather node is responsible for reacting
-		 * properly to changes to this parameter.
+		 * 注意：与 Sort 一样，Gather 节点负责对这一参数的变化做出正确响应。
 		 */
 		GatherState *gstate = (GatherState *) child_node;
 
 		gstate->tuples_needed = tuples_needed;
 
-		/* Also pass down the bound to our own copy of the child plan */
+		/* 同时将上限向下传递给我们自己的子计划副本 */
 		ExecSetTupleBound(tuples_needed, outerPlanState(child_node));
 	}
 	else if (IsA(child_node, GatherMergeState))
 	{
-		/* Same comments as for Gather */
+		/* 注释与 Gather 相同 */
 		GatherMergeState *gstate = (GatherMergeState *) child_node;
 
 		gstate->tuples_needed = tuples_needed;
@@ -960,9 +925,8 @@ ExecSetTupleBound(int64 tuples_needed, PlanState *child_node)
 	}
 
 	/*
-	 * In principle we could descend through any plan node type that is
-	 * certain not to discard or combine input rows; but on seeing a node that
-	 * can do that, we can't propagate the bound any further.  For the moment
-	 * it's unclear that any other cases are worth checking here.
+	 * 原则上，我们可以穿过任何确定不会丢弃或合并输入行的计划节点类型向下传递；
+	 * 但一旦遇到可能执行此类操作的节点，就不能再继续传播上限。目前尚不清楚
+	 * 此处是否还有其他值得检查的情况。
 	 */
 }

@@ -1,10 +1,10 @@
 /*-------------------------------------------------------------------------
  *
  * subselect.c
- *	  Planning routines for subselects.
+ * 	  子查询（subselect）的规划例程。
  *
- * This module deals with SubLinks and CTEs, but not subquery RTEs (i.e.,
- * not sub-SELECT-in-FROM cases).
+ * 本模块处理 SubLink 和 CTE，但不处理子查询 RTE（即不处理
+ * FROM 中的子 SELECT 情形）。
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -43,7 +43,7 @@
 typedef struct convert_testexpr_context
 {
 	PlannerInfo *root;
-	List	   *subst_nodes;	/* Nodes to substitute for Params */
+	List	   *subst_nodes;	/* 用于替换 Param 的节点 */
 } convert_testexpr_context;
 
 typedef struct process_sublinks_context
@@ -55,14 +55,14 @@ typedef struct process_sublinks_context
 typedef struct finalize_primnode_context
 {
 	PlannerInfo *root;
-	Bitmapset  *paramids;		/* Non-local PARAM_EXEC paramids found */
+	Bitmapset  *paramids;		/* 找到的非局部 PARAM_EXEC 参数 ID */
 } finalize_primnode_context;
 
 typedef struct inline_cte_walker_context
 {
-	const char *ctename;		/* name and relative level of target CTE */
+	const char *ctename;		/* 目标 CTE 的名称及相对层级 */
 	int			levelsup;
-	Query	   *ctequery;		/* query to substitute */
+	Query	   *ctequery;		/* 待替换的查询 */
 } inline_cte_walker_context;
 
 
@@ -109,19 +109,18 @@ static const char *sublinktype_to_string(SubLinkType subLinkType);
 
 
 /*
- * Get the datatype/typmod/collation of the first column of the plan's output.
+ * 获取计划输出的第一列的数据类型/typmod/排序规则。
  *
- * This information is stored for ARRAY_SUBLINK execution and for
- * exprType()/exprTypmod()/exprCollation(), which have no way to get at the
- * plan associated with a SubPlan node.  We really only need the info for
- * EXPR_SUBLINK and ARRAY_SUBLINK subplans, but for consistency we save it
- * always.
+ * 保存此信息是为了 ARRAY_SUBLINK 执行，以及给无法访问 SubPlan 节点
+ * 关联计划的 exprType()/exprTypmod()/exprCollation() 使用。
+ * 实际上只有 EXPR_SUBLINK 和 ARRAY_SUBLINK 子计划需要此信息，
+ * 但为保持一致，我们总是保存它。
  */
 static void
 get_first_col_type(Plan *plan, Oid *coltype, int32 *coltypmod,
 				   Oid *colcollation)
 {
-	/* In cases such as EXISTS, tlist might be empty; arbitrarily use VOID */
+	/* 在 EXISTS 等情形下，tlist 可能为空；随意使用 VOID */
 	if (plan->targetlist)
 	{
 		TargetEntry *tent = linitial_node(TargetEntry, plan->targetlist);
@@ -140,26 +139,23 @@ get_first_col_type(Plan *plan, Oid *coltype, int32 *coltypmod,
 }
 
 /*
- * Convert a SubLink (as created by the parser) into a SubPlan.
+ * 将解析器创建的 SubLink 转换为 SubPlan。
  *
- * We are given the SubLink's contained query, type, ID, and testexpr.  We are
- * also told if this expression appears at top level of a WHERE/HAVING qual.
+ * 输入参数包括 SubLink 包含的查询、类型、ID 以及 testexpr，
+ * 同时还会告知该表达式是否出现在 WHERE/HAVING qual 的顶层。
  *
- * Note: we assume that the testexpr has been AND/OR flattened (actually,
- * it's been through eval_const_expressions), but not converted to
- * implicit-AND form; and any SubLinks in it should already have been
- * converted to SubPlans.  The subquery is as yet untouched, however.
+ * 注意：假定 testexpr 已经过 AND/OR 扁平化（实际上已经过
+ * eval_const_expressions），但尚未转换为隐式 AND 形式；
+ * 其中的任何 SubLink 也应已转换为 SubPlan。不过，子查询尚未处理。
  *
- * The result is whatever we need to substitute in place of the SubLink node
- * in the executable expression.  If we're going to do the subplan as a
- * regular subplan, this will be the constructed SubPlan node.  If we're going
- * to do the subplan as an InitPlan, the SubPlan node instead goes into
- * root->init_plans, and what we return here is an expression tree
- * representing the InitPlan's result: usually just a Param node representing
- * a single scalar result, but possibly a row comparison tree containing
- * multiple Param nodes, or for a MULTIEXPR subquery a simple NULL constant
- * (since the real output Params are elsewhere in the tree, and the MULTIEXPR
- * subquery itself is in a resjunk tlist entry whose value is uninteresting).
+ * 结果是在可执行表达式中用于替换 SubLink 节点的任何内容。
+ * 如果将该子计划作为常规子计划执行，结果就是构建好的 SubPlan 节点。
+ * 如果将其作为 InitPlan 执行，则 SubPlan 节点会放入 root->init_plans，
+ * 此处返回的是表示该 InitPlan 结果的表达式树：通常只是一个表示单个标量
+ * 结果的 Param 节点，但也可能是包含多个 Param 节点的行比较树，
+ * 或者对于 MULTIEXPR 子查询是一个简单的 NULL 常量（因为真正的输出 Param
+ * 在树的其他位置，而 MULTIEXPR 子查询本身位于一个值无关紧要的 resjunk
+ * tlist 条目中）。
  */
 static Node *
 make_subplan(PlannerInfo *root, Query *orig_subquery,
@@ -178,93 +174,85 @@ make_subplan(PlannerInfo *root, Query *orig_subquery,
 	const char *sublinkstr = sublinktype_to_string(subLinkType);
 
 	/*
-	 * Copy the source Query node.  This is a quick and dirty kluge to resolve
-	 * the fact that the parser can generate trees with multiple links to the
-	 * same sub-Query node, but the planner wants to scribble on the Query.
-	 * Try to clean this up when we do querytree redesign...
+	 * 复制源 Query 节点。这是一个临时变通方案，用于解决解析器可能生成
+	 * 多个链接指向同一个子 Query 节点、而规划器又会修改该 Query 的问题。
+	 * 后续重构查询树时应尝试清理这里...
 	 */
 	subquery = copyObject(orig_subquery);
 
 	/*
-	 * If it's an EXISTS subplan, we might be able to simplify it.
+	 * 如果是 EXISTS 子计划，我们或许能够对其进行简化。
 	 */
 	if (subLinkType == EXISTS_SUBLINK)
 		simple_exists = simplify_EXISTS_query(root, subquery);
 
 	/*
-	 * For an EXISTS subplan, tell lower-level planner to expect that only the
-	 * first tuple will be retrieved.  For ALL and ANY subplans, we will be
-	 * able to stop evaluating if the test condition fails or matches, so very
-	 * often not all the tuples will be retrieved; for lack of a better idea,
-	 * specify 50% retrieval.  For EXPR, MULTIEXPR, and ROWCOMPARE subplans,
-	 * use default behavior (we're only expecting one row out, anyway).
+	 * 对于 EXISTS 子计划，通知下层规划器预计只会取回第一个元组。
+	 * 对于 ALL 和 ANY 子计划，一旦测试条件失败或匹配即可停止求值，
+	 * 因此往往不会取回全部元组；由于没有更好的想法，指定取回 50%。
+	 * 对于 EXPR、MULTIEXPR 和 ROWCOMPARE 子计划，使用默认行为
+	 * （反正我们只预期输出一行）。
 	 *
-	 * NOTE: if you change these numbers, also change cost_subplan() in
-	 * path/costsize.c.
+	 * 注意：如果修改这些数字，请同步修改 path/costsize.c 中的 cost_subplan()。
 	 *
-	 * XXX If an ANY subplan is uncorrelated, build_subplan may decide to hash
-	 * its output.  In that case it would've been better to specify full
-	 * retrieval.  At present, however, we can only check hashability after
-	 * we've made the subplan :-(.  (Determining whether it'll fit in hash_mem
-	 * is the really hard part.)  Therefore, we don't want to be too
-	 * optimistic about the percentage of tuples retrieved, for fear of
-	 * selecting a plan that's bad for the materialization case.
+	 * XXX 如果 ANY 子计划无相关参数，build_subplan 可能决定对其输出进行哈希。
+	 * 那种情况下指定全部取回本会更好。不过目前只能在生成子计划之后才能检查
+	 * 是否可哈希 :-(。（判断是否能放入 hash_mem 才是真正的难点。）
+	 * 因此，我们不敢对取回元组的比例过于乐观，以免选出不利于物化情形的计划。
 	 */
 	if (subLinkType == EXISTS_SUBLINK)
-		tuple_fraction = 1.0;	/* just like a LIMIT 1 */
+		tuple_fraction = 1.0;	/* 就像 LIMIT 1 一样 */
 	else if (subLinkType == ALL_SUBLINK ||
 			 subLinkType == ANY_SUBLINK)
 		tuple_fraction = 0.5;	/* 50% */
 	else
-		tuple_fraction = 0.0;	/* default behavior */
+		tuple_fraction = 0.0;	/* 默认行为 */
 
-	/* plan_params should not be in use in current query level */
+	/* 当前查询层级中不应正在使用 plan_params */
 	Assert(root->plan_params == NIL);
 
-	/* Generate Paths for the subquery */
+	/* 为子查询生成 Path */
 	subroot = subquery_planner(root->glob, subquery,
 							   choose_plan_name(root->glob, sublinkstr, true),
 							   root, NULL, false, tuple_fraction, NULL);
 
-	/* Isolate the params needed by this specific subplan */
+	/* 隔离此特定子计划所需的参数 */
 	plan_params = root->plan_params;
 	root->plan_params = NIL;
 
 	/*
-	 * Select best Path and turn it into a Plan.  At least for now, there
-	 * seems no reason to postpone doing that.
+	 * 选择最佳 Path 并将其转换为 Plan。至少就目前而言，
+	 * 似乎没有理由推迟这一步。
 	 */
 	final_rel = fetch_upper_rel(subroot, UPPERREL_FINAL, NULL);
 	best_path = get_cheapest_fractional_path(final_rel, tuple_fraction);
 
 	plan = create_plan(subroot, best_path);
 
-	/* And convert to SubPlan or InitPlan format. */
+	/* 并转换为 SubPlan 或 InitPlan 格式。 */
 	result = build_subplan(root, plan, best_path,
 						   subroot, plan_params,
 						   subLinkType, subLinkId,
 						   testexpr, NIL, isTopQual);
 
 	/*
-	 * If it's a correlated EXISTS with an unimportant targetlist, we might be
-	 * able to transform it to the equivalent of an IN and then implement it
-	 * by hashing.  We don't have enough information yet to tell which way is
-	 * likely to be better (it depends on the expected number of executions of
-	 * the EXISTS qual, and we are much too early in planning the outer query
-	 * to be able to guess that).  So we generate both plans, if possible, and
-	 * leave it to setrefs.c to decide which to use.
+	 * 如果这是一个带有不重要目标列表的相关 EXISTS，或许能将其转换为
+	 * 等价的 IN，再通过哈希实现。目前尚无足够信息判断哪种方式可能更好
+	 * （这取决于 EXISTS qual 的预期执行次数，而我们处于外层查询规划的
+	 * 极早期阶段，无法估算这一点）。因此若可能就同时生成两种计划，
+	 * 留给 setrefs.c 决定使用哪一种。
 	 */
 	if (simple_exists && IsA(result, SubPlan))
 	{
 		Node	   *newtestexpr;
 		List	   *paramIds;
 
-		/* Make a second copy of the original subquery */
+		/* 创建原始子查询的第二份副本 */
 		subquery = copyObject(orig_subquery);
-		/* and re-simplify */
+		/* 并重新简化 */
 		simple_exists = simplify_EXISTS_query(root, subquery);
 		Assert(simple_exists);
-		/* See if it can be converted to an ANY query */
+		/* 检查能否将其转换为 ANY 查询 */
 		subquery = convert_EXISTS_to_ANY(root, subquery,
 										 &newtestexpr, &paramIds);
 		if (subquery)
@@ -272,32 +260,31 @@ make_subplan(PlannerInfo *root, Query *orig_subquery,
 			char	   *plan_name;
 
 			/*
-			 * Generate Paths for the ANY subquery; we'll need all rows. Use a
-			 * distinct prefix for this user-visible name, since this is an
-			 * ANY implementation of the original EXISTS subplan.
+			 * 为 ANY 子查询生成 Path；我们需要全部行。为此用户可见名称使用
+			 * 不同的前缀，因为这是原始 EXISTS 子计划的 ANY 实现。
 			 */
 			plan_name = choose_plan_name(root->glob, "exists_to_any", true);
 			subroot = subquery_planner(root->glob, subquery, plan_name,
 									   root, subroot, false, 0.0, NULL);
 
-			/* Isolate the params needed by this specific subplan */
+			/* 隔离此特定子计划所需的参数 */
 			plan_params = root->plan_params;
 			root->plan_params = NIL;
 
-			/* Select best Path */
+			/* 选择最佳 Path */
 			final_rel = fetch_upper_rel(subroot, UPPERREL_FINAL, NULL);
 			best_path = final_rel->cheapest_total_path;
 
-			/* Now we can check if it'll fit in hash_mem */
+			/* 现在可以检查它是否能放入 hash_mem */
 			if (subpath_is_hashable(best_path, true))
 			{
 				SubPlan    *hashplan;
 				AlternativeSubPlan *asplan;
 
-				/* OK, finish planning the ANY subquery */
+				/* 好的，完成 ANY 子查询的规划 */
 				plan = create_plan(subroot, best_path);
 
-				/* ... and convert to SubPlan format */
+				/* ... 并转换为 SubPlan 格式 */
 				hashplan = castNode(SubPlan,
 									build_subplan(root, plan, best_path,
 												  subroot, plan_params,
@@ -305,11 +292,11 @@ make_subplan(PlannerInfo *root, Query *orig_subquery,
 												  newtestexpr,
 												  paramIds,
 												  true));
-				/* Check we got what we expected */
+				/* 检查是否得到了预期结果 */
 				Assert(hashplan->parParam == NIL);
 				Assert(hashplan->useHashTable);
 
-				/* Leave it to setrefs.c to decide which plan to use */
+				/* 留给 setrefs.c 决定使用哪种计划 */
 				asplan = makeNode(AlternativeSubPlan);
 				asplan->subplans = list_make2(result, hashplan);
 				result = (Node *) asplan;
@@ -322,10 +309,10 @@ make_subplan(PlannerInfo *root, Query *orig_subquery,
 }
 
 /*
- * Build a SubPlan node given the raw inputs --- subroutine for make_subplan
+ * 根据原始输入构建 SubPlan 节点 --- make_subplan 的子例程
  *
- * Returns either the SubPlan, or a replacement expression if we decide to
- * make it an InitPlan, as explained in the comments for make_subplan.
+ * 返回 SubPlan 本身，或者如 make_subplan 注释所述，在决定将其
+ * 制作成 InitPlan 时返回替换表达式。
  */
 static Node *
 build_subplan(PlannerInfo *root, Plan *plan, Path *path,
@@ -339,9 +326,9 @@ build_subplan(PlannerInfo *root, Plan *plan, Path *path,
 	ListCell   *lc;
 
 	/*
-	 * Initialize the SubPlan node.
+	 * 初始化 SubPlan 节点。
 	 *
-	 * Note: plan_id and cost fields are set further down.
+	 * 注意：plan_id 和代价字段将在下文设置。
 	 */
 	splan = makeNode(SubPlan);
 	splan->subLinkType = subLinkType;
@@ -358,8 +345,8 @@ build_subplan(PlannerInfo *root, Plan *plan, Path *path,
 	splan->args = NIL;
 
 	/*
-	 * Make parParam and args lists of param IDs and expressions that current
-	 * query level will pass to this child plan.
+	 * 构建 parParam 和 args 列表，列出当前查询层级将传递给此子计划的
+	 * 参数 ID 与表达式。
 	 */
 	foreach(lc, plan_params)
 	{
@@ -367,16 +354,15 @@ build_subplan(PlannerInfo *root, Plan *plan, Path *path,
 		Node	   *arg = pitem->item;
 
 		/*
-		 * The Var, PlaceHolderVar, Aggref, GroupingFunc, or ReturningExpr has
-		 * already been adjusted to have the correct varlevelsup, phlevelsup,
-		 * agglevelsup, or retlevelsup.
+		 * Var、PlaceHolderVar、Aggref、GroupingFunc 或 ReturningExpr
+		 * 已被调整为具有正确的 varlevelsup、phlevelsup、agglevelsup 或
+		 * retlevelsup。
 		 *
-		 * If it's an Aggref, GroupingFunc, or ReturningExpr, its arguments
-		 * might contain SubLinks, which have not yet been processed (see the
-		 * comments for SS_replace_correlation_vars).  Do that now.  A
-		 * PlaceHolderVar needs no such treatment: subquery_planner already
-		 * preprocessed the PHVs of its owning level, so its expression is
-		 * fully processed and may already contain SubPlans.
+		 * 如果是 Aggref、GroupingFunc 或 ReturningExpr，其参数可能包含
+		 * 尚未处理的 SubLink（参见 SS_replace_correlation_vars 的注释）。
+		 * 现在进行处理。PlaceHolderVar 无需如此处理：subquery_planner
+		 * 已经预处理过其所属层级的 PHV，因此其表达式已完全处理，
+		 * 并且可能已包含 SubPlan。
 		 */
 		if (IsA(arg, Aggref) ||
 			IsA(arg, GroupingFunc) ||
@@ -388,15 +374,12 @@ build_subplan(PlannerInfo *root, Plan *plan, Path *path,
 	}
 
 	/*
-	 * Un-correlated or undirect correlated plans of EXISTS, EXPR, ARRAY,
-	 * ROWCOMPARE, or MULTIEXPR types can be used as initPlans.  For EXISTS,
-	 * EXPR, or ARRAY, we return a Param referring to the result of evaluating
-	 * the initPlan.  For ROWCOMPARE, we must modify the testexpr tree to
-	 * contain PARAM_EXEC Params instead of the PARAM_SUBLINK Params emitted
-	 * by the parser, and then return that tree.  For MULTIEXPR, we return a
-	 * null constant: the resjunk targetlist item containing the SubLink does
-	 * not need to return anything useful, since the referencing Params are
-	 * elsewhere.
+	 * 无相关或非直接相关的 EXISTS、EXPR、ARRAY、ROWCOMPARE 或 MULTIEXPR
+	 * 类型计划可用作 InitPlan。对于 EXISTS、EXPR 或 ARRAY，返回一个引用
+	 * InitPlan 求值结果的 Param。对于 ROWCOMPARE，必须修改 testexpr 树，
+	 * 使其包含 PARAM_EXEC Param 而非解析器发出的 PARAM_SUBLINK Param，
+	 * 然后返回该树。对于 MULTIEXPR，返回一个 NULL 常量：包含该 SubLink 的
+	 * resjunk 目标列表项无需返回任何有用的值，因为引用它的 Param 在其他位置。
 	 */
 	if (splan->parParam == NIL && subLinkType == EXISTS_SUBLINK)
 	{
@@ -445,7 +428,7 @@ build_subplan(PlannerInfo *root, Plan *plan, Path *path,
 	}
 	else if (splan->parParam == NIL && subLinkType == ROWCOMPARE_SUBLINK)
 	{
-		/* Adjust the Params */
+		/* 调整 Param */
 		List	   *params;
 
 		Assert(testexpr != NULL);
@@ -459,15 +442,14 @@ build_subplan(PlannerInfo *root, Plan *plan, Path *path,
 		splan->isInitPlan = true;
 
 		/*
-		 * The executable expression is returned to become part of the outer
-		 * plan's expression tree; it is not kept in the initplan node.
+		 * 可执行表达式会返回并成为外层计划表达式树的一部分；
+		 * 它不会保留在 InitPlan 节点中。
 		 */
 	}
 	else if (subLinkType == MULTIEXPR_SUBLINK)
 	{
 		/*
-		 * Whether it's an initplan or not, it needs to set a PARAM_EXEC Param
-		 * for each output column.
+		 * 无论它是否是 InitPlan，都需要为每个输出列设置一个 PARAM_EXEC Param。
 		 */
 		List	   *params;
 
@@ -477,9 +459,8 @@ build_subplan(PlannerInfo *root, Plan *plan, Path *path,
 										  &splan->setParam);
 
 		/*
-		 * Save the list of replacement Params in the n'th cell of
-		 * root->multiexpr_params; setrefs.c will use it to replace
-		 * PARAM_MULTIEXPR Params.
+		 * 将替换 Param 列表保存在 root->multiexpr_params 的第 n 个元素中；
+		 * setrefs.c 将使用它替换 PARAM_MULTIEXPR Param。
 		 */
 		while (list_length(root->multiexpr_params) < subLinkId)
 			root->multiexpr_params = lappend(root->multiexpr_params, NIL);
@@ -487,7 +468,7 @@ build_subplan(PlannerInfo *root, Plan *plan, Path *path,
 		Assert(lfirst(lc) == NIL);
 		lfirst(lc) = params;
 
-		/* It can be an initplan if there are no parParams. */
+		/* 若没有 parParam，则它可以作为 InitPlan。 */
 		if (splan->parParam == NIL)
 		{
 			splan->isInitPlan = true;
@@ -502,8 +483,8 @@ build_subplan(PlannerInfo *root, Plan *plan, Path *path,
 	else
 	{
 		/*
-		 * Adjust the Params in the testexpr, unless caller already took care
-		 * of it (as indicated by passing a list of Param IDs).
+		 * 调整 testexpr 中的 Param，除非调用方已经处理过
+		 * （通过传入 Param ID 列表来表明）。
 		 */
 		if (testexpr && testexpr_paramids == NIL)
 		{
@@ -523,11 +504,9 @@ build_subplan(PlannerInfo *root, Plan *plan, Path *path,
 		}
 
 		/*
-		 * We can't convert subplans of ALL_SUBLINK or ANY_SUBLINK types to
-		 * initPlans, even when they are uncorrelated or undirect correlated,
-		 * because we need to scan the output of the subplan for each outer
-		 * tuple.  But if it's a not-direct-correlated IN (= ANY) test, we
-		 * might be able to use a hashtable to avoid comparing all the tuples.
+		 * 我们不能将 ALL_SUBLINK 或 ANY_SUBLINK 类型的子计划转换为 InitPlan，
+		 * 即使它们无相关或非直接相关，因为我们需要为每个外层元组扫描子计划的输出。
+		 * 但如果是无直接相关的 IN (= ANY) 测试，或许可以使用哈希表以避免比较所有元组。
 		 */
 		if (subLinkType == ANY_SUBLINK &&
 			splan->parParam == NIL &&
@@ -536,14 +515,12 @@ build_subplan(PlannerInfo *root, Plan *plan, Path *path,
 			splan->useHashTable = true;
 
 		/*
-		 * Otherwise, we have the option to tack a Material node onto the top
-		 * of the subplan, to reduce the cost of reading it repeatedly.  This
-		 * is pointless for a direct-correlated subplan, since we'd have to
-		 * recompute its results each time anyway.  For uncorrelated/undirect
-		 * correlated subplans, we add Material unless the subplan's top plan
-		 * node would materialize its output anyway.  Also, if enable_material
-		 * is false, then the user does not want us to materialize anything
-		 * unnecessarily, so we don't.
+		 * 否则，我们可以选择在子计划顶部添加一个 Material 节点，
+		 * 以降低重复读取它的代价。这对于直接相关的子计划毫无意义，
+		 * 因为反正每次都必须重新计算其结果。对于无相关/非直接相关的子计划，
+		 * 除非子计划的顶层计划节点本身就会物化其输出，否则我们添加 Material。
+		 * 此外，如果 enable_material 为 false，则表示用户不希望我们不必要地
+		 * 物化任何内容，因此不添加。
 		 */
 		else if (splan->parParam == NIL && enable_material &&
 				 !ExecMaterializesOutput(nodeTag(plan)))
@@ -554,7 +531,7 @@ build_subplan(PlannerInfo *root, Plan *plan, Path *path,
 	}
 
 	/*
-	 * Add the subplan, its path, and its PlannerInfo to the global lists.
+	 * 将子计划、其路径及其 PlannerInfo 添加到全局列表中。
 	 */
 	root->glob->subplans = lappend(root->glob->subplans, plan);
 	root->glob->subpaths = lappend(root->glob->subpaths, path);
@@ -565,27 +542,26 @@ build_subplan(PlannerInfo *root, Plan *plan, Path *path,
 		root->init_plans = lappend(root->init_plans, splan);
 
 	/*
-	 * A parameterless subplan (not initplan) should be prepared to handle
-	 * REWIND efficiently.  If it has direct parameters then there's no point
-	 * since it'll be reset on each scan anyway; and if it's an initplan then
-	 * there's no point since it won't get re-run without parameter changes
-	 * anyway.  The input of a hashed subplan doesn't need REWIND either.
+	 * 无参数子计划（非 InitPlan）应做好高效处理 REWIND 的准备。
+	 * 如果它有直接参数，则无意义，因为无论如何每次扫描都会重置；
+	 * 如果它是 InitPlan，则也无意义，因为没有参数变化反正不会重新运行。
+	 * 哈希子计划的输入也不需要 REWIND。
 	 */
 	if (splan->parParam == NIL && !splan->isInitPlan && !splan->useHashTable)
 		root->glob->rewindPlanIDs = bms_add_member(root->glob->rewindPlanIDs,
 												   splan->plan_id);
 
-	/* Lastly, fill in the cost estimates for use later */
+	/* 最后，填入代价估算值以备后用 */
 	cost_subplan(root, splan, plan);
 
 	return result;
 }
 
 /*
- * generate_subquery_params: build a list of Params representing the output
- * columns of a sublink's sub-select, given the sub-select's targetlist.
+ * generate_subquery_params：根据子查询的目标列表，构建表示 SubLink
+ * 子查询输出列的 Param 列表。
  *
- * We also return an integer list of the paramids of the Params.
+ * 同时返回这些 Param 的 paramid 整数列表。
  */
 static List *
 generate_subquery_params(PlannerInfo *root, List *tlist, List **paramIds)
@@ -616,9 +592,8 @@ generate_subquery_params(PlannerInfo *root, List *tlist, List **paramIds)
 }
 
 /*
- * generate_subquery_vars: build a list of Vars representing the output
- * columns of a sublink's sub-select, given the sub-select's targetlist.
- * The Vars have the specified varno (RTE index).
+ * generate_subquery_vars：根据子查询的目标列表，构建表示 SubLink
+ * 子查询输出列的 Var 列表。这些 Var 具有指定的 varno（RTE 索引）。
  */
 static List *
 generate_subquery_vars(PlannerInfo *root, List *tlist, Index varno)
@@ -643,11 +618,10 @@ generate_subquery_vars(PlannerInfo *root, List *tlist, Index varno)
 }
 
 /*
- * convert_testexpr: convert the testexpr given by the parser into
- * actually executable form.  This entails replacing PARAM_SUBLINK Params
- * with Params or Vars representing the results of the sub-select.  The
- * nodes to be substituted are passed in as the List result from
- * generate_subquery_params or generate_subquery_vars.
+ * convert_testexpr：将解析器给出的 testexpr 转换为实际可执行的形式。
+ * 这需要将 PARAM_SUBLINK Param 替换为表示子查询结果的 Param 或 Var。
+ * 要替换的节点以 generate_subquery_params 或 generate_subquery_vars
+ * 返回的 List 形式传入。
  */
 static Node *
 convert_testexpr(PlannerInfo *root,
@@ -678,9 +652,8 @@ convert_testexpr_mutator(Node *node,
 				elog(ERROR, "unexpected PARAM_SUBLINK ID: %d", param->paramid);
 
 			/*
-			 * We copy the list item to avoid having doubly-linked
-			 * substructure in the modified parse tree.  This is probably
-			 * unnecessary when it's a Param, but be safe.
+			 * 复制列表项以避免在修改后的语法解析树中出现双向链接的子结构。
+			 * 当它是 Param 时这可能没必要，但安全起见还是这样做。
 			 */
 			return (Node *) copyObject(list_nth(context->subst_nodes,
 												param->paramid - 1));
@@ -689,22 +662,20 @@ convert_testexpr_mutator(Node *node,
 	if (IsA(node, SubLink))
 	{
 		/*
-		 * If we come across a nested SubLink, it is neither necessary nor
-		 * correct to recurse into it: any PARAM_SUBLINKs we might find inside
-		 * belong to the inner SubLink not the outer. So just return it as-is.
+		 * 如果遇到嵌套的 SubLink，既不需要也不应该递归进入其中：
+		 * 内部可能找到的任何 PARAM_SUBLINK 都属于内层 SubLink，而非外层。
+		 * 因此直接原样返回即可。
 		 *
-		 * This reasoning depends on the assumption that nothing will pull
-		 * subexpressions into or out of the testexpr field of a SubLink, at
-		 * least not without replacing PARAM_SUBLINKs first.  If we did want
-		 * to do that we'd need to rethink the parser-output representation
-		 * altogether, since currently PARAM_SUBLINKs are only unique per
-		 * SubLink not globally across the query.  The whole point of
-		 * replacing them with Vars or PARAM_EXEC nodes is to make them
-		 * globally unique before they escape from the SubLink's testexpr.
+		 * 这一推理依赖于如下假设：没有任何操作会将子表达式拉入或拉出 SubLink 的
+		 * testexpr 字段，至少在尚未替换 PARAM_SUBLINK 之前不会。
+		 * 如果我们确实想这样做，就需要彻底重新设计解析器输出表示，
+		 * 因为目前 PARAM_SUBLINK 仅在每个 SubLink 内唯一，而不在整个查询中全局唯一。
+		 * 将它们替换为 Var 或 PARAM_EXEC 节点的全部意义，就是在它们逃逸出
+		 * SubLink 的 testexpr 之前使其全局唯一。
 		 *
-		 * Note: this can't happen when called during SS_process_sublinks,
-		 * because that recursively processes inner SubLinks first.  It can
-		 * happen when called from convert_ANY_sublink_to_join, though.
+		 * 注意：在 SS_process_sublinks 期间调用时不可能发生这种情况，
+		 * 因为该函数会先递归处理内层 SubLink。不过在从
+		 * convert_ANY_sublink_to_join 调用时可能会发生。
 		 */
 		return node;
 	}
@@ -712,10 +683,10 @@ convert_testexpr_mutator(Node *node,
 }
 
 /*
- * subplan_is_hashable: can we implement an ANY subplan by hashing?
+ * subplan_is_hashable：能否通过哈希实现 ANY 子计划？
  *
- * This is not responsible for checking whether the combining testexpr
- * is suitable for hashing.  We only look at the subquery itself.
+ * 此处不负责检查组合用的 testexpr 是否适合哈希。
+ * 我们只检查子查询本身。
  */
 static bool
 subplan_is_hashable(Plan *plan, bool unknownEqFalse)
@@ -723,9 +694,9 @@ subplan_is_hashable(Plan *plan, bool unknownEqFalse)
 	Size		hashtablesize;
 
 	/*
-	 * The estimated size of the hashtable holding the subquery result must
-	 * fit in hash_mem.  (Note: reject on equality, to ensure that an estimate
-	 * of SIZE_MAX disables hashing regardless of the hash_mem limit.)
+	 * 保存子查询结果的哈希表估算大小必须能放入 hash_mem。
+	 * （注意：相等时也拒绝，以确保估算值为 SIZE_MAX 时无论 hash_mem
+	 * 限制是多少都会禁用哈希。）
 	 */
 	hashtablesize = EstimateSubplanHashTableSpace(plan->plan_rows,
 												  plan->plan_width,
@@ -737,9 +708,9 @@ subplan_is_hashable(Plan *plan, bool unknownEqFalse)
 }
 
 /*
- * subpath_is_hashable: can we implement an ANY subplan by hashing?
+ * subpath_is_hashable：能否通过哈希实现 ANY 子计划？
  *
- * Identical to subplan_is_hashable, but work from a Path for the subplan.
+ * 与 subplan_is_hashable 相同，但基于子计划的 Path 工作。
  */
 static bool
 subpath_is_hashable(Path *path, bool unknownEqFalse)
@@ -747,9 +718,9 @@ subpath_is_hashable(Path *path, bool unknownEqFalse)
 	Size		hashtablesize;
 
 	/*
-	 * The estimated size of the hashtable holding the subquery result must
-	 * fit in hash_mem.  (Note: reject on equality, to ensure that an estimate
-	 * of SIZE_MAX disables hashing regardless of the hash_mem limit.)
+	 * 保存子查询结果的哈希表估算大小必须能放入 hash_mem。
+	 * （注意：相等时也拒绝，以确保估算值为 SIZE_MAX 时无论 hash_mem
+	 * 限制是多少都会禁用哈希。）
 	 */
 	hashtablesize = EstimateSubplanHashTableSpace(path->rows,
 												  path->pathtarget->width,
@@ -761,17 +732,17 @@ subpath_is_hashable(Path *path, bool unknownEqFalse)
 }
 
 /*
- * testexpr_is_hashable: is an ANY SubLink's test expression hashable?
+ * testexpr_is_hashable：ANY SubLink 的测试表达式是否可哈希？
  *
- * To identify LHS vs RHS of the hash expression, we must be given the
- * list of output Param IDs of the SubLink's subquery.
+ * 为区分哈希表达式的 LHS 与 RHS，必须传入 SubLink 子查询的
+ * 输出 Param ID 列表。
  */
 static bool
 testexpr_is_hashable(Node *testexpr, List *param_ids)
 {
 	/*
-	 * The testexpr must be a single OpExpr, or an AND-clause containing only
-	 * OpExprs, each of which satisfy test_opexpr_is_hashable().
+	 * testexpr 必须是单个 OpExpr，或是仅包含 OpExpr 的 AND 子句，
+	 * 且其中每个 OpExpr 都满足 test_opexpr_is_hashable()。
 	 */
 	if (testexpr && IsA(testexpr, OpExpr))
 	{
@@ -801,26 +772,21 @@ static bool
 test_opexpr_is_hashable(OpExpr *testexpr, List *param_ids)
 {
 	/*
-	 * The combining operator must be hashable and strict.  The need for
-	 * hashability is obvious, since we want to use hashing.  Without
-	 * strictness, behavior in the presence of nulls is too unpredictable.  We
-	 * actually must assume even more than plain strictness: it can't yield
-	 * NULL for non-null inputs, either (see nodeSubplan.c).  However, hash
-	 * indexes and hash joins assume that too.
+	 * 组合操作符必须可哈希且严格（strict）。需要可哈希的原因显而易见，
+	 * 因为我们要使用哈希。若不严格，在存在 NULL 时的行为会过于不可预测。
+	 * 实际上我们必须做出比普通严格性更强的假设：它也不能对非 NULL 输入返回
+	 * NULL（参见 nodeSubplan.c）。不过，哈希索引和哈希连接同样假设如此。
 	 */
 	if (!hash_ok_operator(testexpr))
 		return false;
 
 	/*
-	 * The left and right inputs must belong to the outer and inner queries
-	 * respectively; hence Params that will be supplied by the subquery must
-	 * not appear in the LHS, and Vars of the outer query must not appear in
-	 * the RHS.  (Ordinarily, this must be true because of the way that the
-	 * parser builds an ANY SubLink's testexpr ... but inlining of functions
-	 * could have changed the expression's structure, so we have to check.
-	 * Such cases do not occur often enough to be worth trying to optimize, so
-	 * we don't worry about trying to commute the clause or anything like
-	 * that; we just need to be sure not to build an invalid plan.)
+	 * 左输入和右输入必须分别属于外层查询和内层查询；因此子查询将提供的
+	 * Param 不得出现在 LHS 中，而外层查询的 Var 不得出现在 RHS 中。
+	 * （通常，由于解析器构建 ANY SubLink 的 testexpr 的方式，这一点必然成立...
+	 * 但函数内联可能已改变了表达式结构，因此必须检查。此类情形并不常见，
+	 * 不值得尝试优化，所以我们不考虑交换子句之类的处理；只需确保不会构建
+	 * 无效计划即可。）
 	 */
 	if (list_length(testexpr->args) != 2)
 		return false;
@@ -832,17 +798,17 @@ test_opexpr_is_hashable(OpExpr *testexpr, List *param_ids)
 }
 
 /*
- * Check expression is hashable + strict
+ * 检查表达式是否可哈希且严格（strict）
  *
- * We could use op_hashjoinable() and op_strict(), but do it like this to
- * avoid a redundant cache lookup.
+ * 我们本可以使用 op_hashjoinable() 和 op_strict()，但这样写可以
+ * 避免一次冗余的缓存查找。
  */
 static bool
 hash_ok_operator(OpExpr *expr)
 {
 	Oid			opid = expr->opno;
 
-	/* quick out if not a binary operator */
+	/* 若不是二元操作符则快速退出 */
 	if (list_length(expr->args) != 2)
 		return false;
 	if (opid == ARRAY_EQ_OP ||
@@ -850,14 +816,14 @@ hash_ok_operator(OpExpr *expr)
 		opid == RANGE_EQ_OP ||
 		opid == MULTIRANGE_EQ_OP)
 	{
-		/* these are strict, but must check input type to ensure hashable */
+		/* 这些操作符是严格的，但必须检查输入类型以确保可哈希 */
 		Node	   *leftarg = linitial(expr->args);
 
 		return op_hashjoinable(opid, exprType(leftarg));
 	}
 	else
 	{
-		/* else must look up the operator properties */
+		/* 否则必须查找操作符属性 */
 		HeapTuple	tup;
 		Form_pg_operator optup;
 
@@ -877,15 +843,14 @@ hash_ok_operator(OpExpr *expr)
 
 
 /*
- * SS_process_ctes: process a query's WITH list
+ * SS_process_ctes：处理查询的 WITH 列表
  *
- * Consider each CTE in the WITH list and either ignore it (if it's an
- * unreferenced SELECT), "inline" it to create a regular sub-SELECT-in-FROM,
- * or convert it to an initplan.
+ * 考虑 WITH 列表中的每个 CTE，要么忽略它（如果它是未被引用的 SELECT），
+ * 要么将其 "内联" 以创建常规的 FROM 中子 SELECT，要么将其转换为 InitPlan。
  *
- * A side effect is to fill in root->cte_plan_ids with a list that
- * parallels root->parse->cteList and provides the subplan ID for
- * each CTE's initplan, or a dummy ID (-1) if we didn't make an initplan.
+ * 副作用是填充 root->cte_plan_ids，该列表与 root->parse->cteList
+ * 平行对应，提供每个 CTE 的 InitPlan 的子计划 ID；若未创建 InitPlan，
+ * 则提供占位 ID (-1)。
  */
 void
 SS_process_ctes(PlannerInfo *root)
@@ -907,45 +872,37 @@ SS_process_ctes(PlannerInfo *root)
 		int			paramid;
 
 		/*
-		 * Ignore SELECT CTEs that are not actually referenced anywhere.
+		 * 忽略实际上在任何地方都未被引用的 SELECT CTE。
 		 */
 		if (cte->cterefcount == 0 && cmdType == CMD_SELECT)
 		{
-			/* Make a dummy entry in cte_plan_ids */
+			/* 在 cte_plan_ids 中创建占位条目 */
 			root->cte_plan_ids = lappend_int(root->cte_plan_ids, -1);
 			continue;
 		}
 
 		/*
-		 * Consider inlining the CTE (creating RTE_SUBQUERY RTE(s)) instead of
-		 * implementing it as a separately-planned CTE.
+		 * 考虑内联 CTE（创建 RTE_SUBQUERY RTE），而非将其实现为独立规划的 CTE。
 		 *
-		 * We cannot inline if any of these conditions hold:
+		 * 若以下任一条件成立，则无法内联：
 		 *
-		 * 1. The user said not to (the CTEMaterializeAlways option).
+		 * 1. 用户明确禁止（CTEMaterializeAlways 选项）。
 		 *
-		 * 2. The CTE is recursive.
+		 * 2. 该 CTE 是递归的。
 		 *
-		 * 3. The CTE has side-effects; this includes either not being a plain
-		 * SELECT, or containing volatile functions.  Inlining might change
-		 * the side-effects, which would be bad.
+		 * 3. 该 CTE 有副作用；这包括它不是普通 SELECT，或包含易失函数。
+		 *    内联可能改变副作用，这是不可接受的。
 		 *
-		 * 4. The CTE is multiply-referenced and contains a self-reference to
-		 * a recursive CTE outside itself.  Inlining would result in multiple
-		 * recursive self-references, which we don't support.
+		 * 4. 该 CTE 被多次引用，且包含对其外部某个递归 CTE 的自引用。
+		 *    内联会导致多个递归自引用，而我们不支持这种情况。
 		 *
-		 * Otherwise, we have an option whether to inline or not.  That should
-		 * always be a win if there's just a single reference, but if the CTE
-		 * is multiply-referenced then it's unclear: inlining adds duplicate
-		 * computations, but the ability to absorb restrictions from the outer
-		 * query level could outweigh that.  We do not have nearly enough
-		 * information at this point to tell whether that's true, so we let
-		 * the user express a preference.  Our default behavior is to inline
-		 * only singly-referenced CTEs, but a CTE marked CTEMaterializeNever
-		 * will be inlined even if multiply referenced.
+		 * 否则，我们可以选择是否内联。如果只有单次引用，内联应该总是更优；
+		 * 但如果 CTE 被多次引用，则不确定：内联会增加重复计算，但吸收来自
+		 * 外层查询层级的约束的能力可能抵消这一点。此时我们远没有足够信息
+		 * 判断事实是否如此，因此让用户表达偏好。默认行为是仅内联单次引用的
+		 * CTE，但标记为 CTEMaterializeNever 的 CTE 即使被多次引用也会内联。
 		 *
-		 * Note: we check for volatile functions last, because that's more
-		 * expensive than the other tests needed.
+		 * 注意：我们将易失函数检查放在最后，因为它比其他所需测试更昂贵。
 		 */
 		if ((cte->ctematerialized == CTEMaterializeNever ||
 			 (cte->ctematerialized == CTEMaterializeDefault &&
@@ -958,39 +915,35 @@ SS_process_ctes(PlannerInfo *root)
 			!contain_volatile_functions(cte->ctequery))
 		{
 			inline_cte(root, cte);
-			/* Make a dummy entry in cte_plan_ids */
+			/* 在 cte_plan_ids 中创建占位条目 */
 			root->cte_plan_ids = lappend_int(root->cte_plan_ids, -1);
 			continue;
 		}
 
 		/*
-		 * Copy the source Query node.  Probably not necessary, but let's keep
-		 * this similar to make_subplan.
+		 * 复制源 Query 节点。可能没必要，但还是与 make_subplan 保持类似。
 		 */
 		subquery = (Query *) copyObject(cte->ctequery);
 
-		/* plan_params should not be in use in current query level */
+		/* 当前查询层级中不应正在使用 plan_params */
 		Assert(root->plan_params == NIL);
 
 		/*
-		 * Generate Paths for the CTE query.  Always plan for full retrieval
-		 * --- we don't have enough info to predict otherwise.
+		 * 为 CTE 查询生成 Path。始终按完整取回进行规划——我们没有足够信息
+		 * 作出其他预测。
 		 */
 		subroot = subquery_planner(root->glob, subquery,
 								   choose_plan_name(root->glob, cte->ctename, false),
 								   root, NULL, cte->cterecursive, 0.0, NULL);
 
 		/*
-		 * Since the current query level doesn't yet contain any RTEs, it
-		 * should not be possible for the CTE to have requested parameters of
-		 * this level.
+		 * 由于当前查询层级尚未包含任何 RTE，CTE 不可能已请求本层级的参数。
 		 */
 		if (root->plan_params)
 			elog(ERROR, "unexpected outer reference in CTE query");
 
 		/*
-		 * Select best Path and turn it into a Plan.  At least for now, there
-		 * seems no reason to postpone doing that.
+		 * 选择最佳 Path 并将其转换为 Plan。至少就目前而言，似乎没有理由推迟这一步。
 		 */
 		final_rel = fetch_upper_rel(subroot, UPPERREL_FINAL, NULL);
 		best_path = final_rel->cheapest_total_path;
@@ -998,10 +951,9 @@ SS_process_ctes(PlannerInfo *root)
 		plan = create_plan(subroot, best_path);
 
 		/*
-		 * Make a SubPlan node for it.  This is just enough unlike
-		 * build_subplan that we can't share code.
+		 * 为其创建一个 SubPlan 节点。这与 build_subplan 略有不同，无法共享代码。
 		 *
-		 * Note: plan_id and cost fields are set further down.
+		 * 注意：plan_id 和代价字段将在下文设置。
 		 */
 		splan = makeNode(SubPlan);
 		splan->subLinkType = CTE_SUBLINK;
@@ -1014,8 +966,7 @@ SS_process_ctes(PlannerInfo *root)
 		splan->unknownEqFalse = false;
 
 		/*
-		 * CTE scans are not considered for parallelism (cf
-		 * set_rel_consider_parallel).
+		 * 不考虑并行执行 CTE 扫描（参见 set_rel_consider_parallel）。
 		 */
 		splan->parallel_safe = false;
 		splan->setParam = NIL;
@@ -1023,25 +974,23 @@ SS_process_ctes(PlannerInfo *root)
 		splan->args = NIL;
 
 		/*
-		 * The node can't have any inputs (since it's an initplan), so the
-		 * parParam and args lists remain empty.  (It could contain references
-		 * to earlier CTEs' output param IDs, but CTE outputs are not
-		 * propagated via the args list.)
+		 * 该节点不能有任何输入（因为它是 InitPlan），因此 parParam 和 args
+		 * 列表保持为空。（它可能包含对较早 CTE 输出参数 ID 的引用，但 CTE
+		 * 输出不通过 args 列表传播。）
 		 */
 
 		/*
-		 * Assign a param ID to represent the CTE's output.  No ordinary
-		 * "evaluation" of this param slot ever happens, but we use the param
-		 * ID for setParam/chgParam signaling just as if the CTE plan were
-		 * returning a simple scalar output.  (Also, the executor abuses the
-		 * ParamExecData slot for this param ID for communication among
-		 * multiple CteScan nodes that might be scanning this CTE.)
+		 * 分配一个参数 ID 以表示该 CTE 的输出。此参数槽绝不会发生普通的
+		 * "求值"，但我们会用该参数 ID 进行 setParam/chgParam 信号传递，
+		 * 就好像该 CTE 计划返回简单的标量输出一样。（此外，执行器会借用
+		 * 此参数 ID 对应的 ParamExecData 槽，在可能扫描此 CTE 的多个
+		 * CteScan 节点之间进行通信。）
 		 */
 		paramid = assign_special_exec_param(root);
 		splan->setParam = list_make1_int(paramid);
 
 		/*
-		 * Add the subplan, its path, and its PlannerInfo to the global lists.
+		 * 将子计划、其路径及其 PlannerInfo 添加到全局列表中。
 		 */
 		root->glob->subplans = lappend(root->glob->subplans, plan);
 		root->glob->subpaths = lappend(root->glob->subpaths, best_path);
@@ -1052,15 +1001,15 @@ SS_process_ctes(PlannerInfo *root)
 
 		root->cte_plan_ids = lappend_int(root->cte_plan_ids, splan->plan_id);
 
-		/* Lastly, fill in the cost estimates for use later */
+		/* 最后，填入代价估算值以备后用 */
 		cost_subplan(root, splan, plan);
 	}
 }
 
 /*
- * contain_dml: is any subquery not a plain SELECT?
+ * contain_dml：是否存在不是普通 SELECT 的子查询？
  *
- * We reject SELECT FOR UPDATE/SHARE as well as INSERT etc.
+ * 我们拒绝 SELECT FOR UPDATE/SHARE 以及 INSERT 等语句。
  */
 static bool
 contain_dml(Node *node)
@@ -1087,7 +1036,7 @@ contain_dml_walker(Node *node, void *context)
 }
 
 /*
- * contain_outer_selfref: is there an external recursive self-reference?
+ * contain_outer_selfref：是否存在外部递归自引用？
  */
 static bool
 contain_outer_selfref(Node *node)
@@ -1095,8 +1044,7 @@ contain_outer_selfref(Node *node)
 	Index		depth = 0;
 
 	/*
-	 * We should be starting with a Query, so that depth will be 1 while
-	 * examining its immediate contents.
+	 * 应当从 Query 开始，以便在检查其直接内容时 depth 为 1。
 	 */
 	Assert(IsA(node, Query));
 
@@ -1113,18 +1061,17 @@ contain_outer_selfref_walker(Node *node, Index *depth)
 		RangeTblEntry *rte = (RangeTblEntry *) node;
 
 		/*
-		 * Check for a self-reference to a CTE that's above the Query that our
-		 * search started at.
+		 * 检查是否存在对位于本次搜索起始 Query 之上的 CTE 的自引用。
 		 */
 		if (rte->rtekind == RTE_CTE &&
 			rte->self_reference &&
 			rte->ctelevelsup >= *depth)
 			return true;
-		return false;			/* allow range_table_walker to continue */
+		return false;			/* 允许 range_table_walker 继续遍历 */
 	}
 	if (IsA(node, Query))
 	{
-		/* Recurse into subquery, tracking nesting depth properly */
+		/* 递归进入子查询，正确跟踪嵌套深度 */
 		Query	   *query = (Query *) node;
 		bool		result;
 
@@ -1141,7 +1088,7 @@ contain_outer_selfref_walker(Node *node, Index *depth)
 }
 
 /*
- * inline_cte: convert RTE_CTE references to given CTE into RTE_SUBQUERYs
+ * inline_cte：将对给定 CTE 的 RTE_CTE 引用转换为 RTE_SUBQUERY
  */
 static void
 inline_cte(PlannerInfo *root, CommonTableExpr *cte)
@@ -1149,7 +1096,7 @@ inline_cte(PlannerInfo *root, CommonTableExpr *cte)
 	struct inline_cte_walker_context context;
 
 	context.ctename = cte->ctename;
-	/* Start at levelsup = -1 because we'll immediately increment it */
+	/* 从 levelsup = -1 开始，因为会立即对其加 1 */
 	context.levelsup = -1;
 	context.ctequery = castNode(Query, cte->ctequery);
 
@@ -1168,9 +1115,8 @@ inline_cte_walker(Node *node, inline_cte_walker_context *context)
 		context->levelsup++;
 
 		/*
-		 * Visit the query's RTE nodes after their contents; otherwise
-		 * query_tree_walker would descend into the newly inlined CTE query,
-		 * which we don't want.
+		 * 在访问查询的 RTE 节点内容之后再访问 RTE 节点本身；否则
+		 * query_tree_walker 会深入到新内联的 CTE 查询中，这不是我们想要的。
 		 */
 		(void) query_tree_walker(query, inline_cte_walker, context,
 								 QTW_EXAMINE_RTES_AFTER);
@@ -1188,9 +1134,8 @@ inline_cte_walker(Node *node, inline_cte_walker_context *context)
 			rte->ctelevelsup == context->levelsup)
 		{
 			/*
-			 * Found a reference to replace.  Generate a copy of the CTE query
-			 * with appropriate level adjustment for outer references (e.g.,
-			 * to other CTEs).
+			 * 找到要替换的引用。生成 CTE 查询的副本，并对外部引用（例如对其他
+			 * CTE 的引用）执行适当的层级调整。
 			 */
 			Query	   *newquery = copyObject(context->ctequery);
 
@@ -1198,18 +1143,17 @@ inline_cte_walker(Node *node, inline_cte_walker_context *context)
 				IncrementVarSublevelsUp((Node *) newquery, context->levelsup, 1);
 
 			/*
-			 * Convert the RTE_CTE RTE into a RTE_SUBQUERY.
+			 * 将 RTE_CTE RTE 转换为 RTE_SUBQUERY。
 			 *
-			 * Historically, a FOR UPDATE clause has been treated as extending
-			 * into views and subqueries, but not into CTEs.  We preserve this
-			 * distinction by not trying to push rowmarks into the new
-			 * subquery.
+			 * 历史上，FOR UPDATE 子句一直被视作延伸至视图和子查询中，
+			 * 但不延伸至 CTE 中。我们通过不尝试将 rowmark 推入新子查询来保留
+			 * 这一区别。
 			 */
 			rte->rtekind = RTE_SUBQUERY;
 			rte->subquery = newquery;
 			rte->security_barrier = false;
 
-			/* Zero out CTE-specific fields */
+			/* 清零 CTE 专用字段 */
 			rte->ctename = NULL;
 			rte->ctelevelsup = 0;
 			rte->self_reference = false;
@@ -1225,13 +1169,11 @@ inline_cte_walker(Node *node, inline_cte_walker_context *context)
 }
 
 /*
- * Attempt to transform 'testexpr' over the VALUES subquery into
- * a ScalarArrayOpExpr.  We currently support the transformation only when
- * it ends up with a constant array.  Otherwise, the evaluation of non-hashed
- * SAOP might be slower than the corresponding Hash Join with VALUES.
+ * 尝试将 VALUES 子查询上的 "testexpr" 转换为 ScalarArrayOpExpr。
+ * 目前仅在结果是常量数组时支持该转换。否则，非哈希 SAOP 的求值
+ * 可能比与 VALUES 执行对应的哈希连接更慢。
  *
- * Return transformed ScalarArrayOpExpr or NULL if transformation isn't
- * allowed.
+ * 返回转换后的 ScalarArrayOpExpr，若不允许转换则返回 NULL。
  */
 ScalarArrayOpExpr *
 convert_VALUES_to_ANY(PlannerInfo *root, Node *testexpr, Query *values)
@@ -1245,8 +1187,8 @@ convert_VALUES_to_ANY(PlannerInfo *root, Node *testexpr, Query *values)
 	List	   *exprs = NIL;
 
 	/*
-	 * Check we have a binary operator over a single-column subquery with no
-	 * joins and no LIMIT/OFFSET/ORDER BY clauses.
+	 * 检查是否为单列子查询上的二元操作符，且不包含连接以及
+	 * LIMIT/OFFSET/ORDER BY 子句。
 	 */
 	if (!IsA(testexpr, OpExpr) ||
 		list_length(((OpExpr *) testexpr)->args) != 2 ||
@@ -1264,8 +1206,8 @@ convert_VALUES_to_ANY(PlannerInfo *root, Node *testexpr, Query *values)
 	inputcollid = ((OpExpr *) testexpr)->inputcollid;
 
 	/*
-	 * Also, check that only RTE corresponds to VALUES; the list of values has
-	 * at least two items and no volatile functions.
+	 * 此外，检查唯一的 RTE 对应于 VALUES；值列表至少包含两项，
+	 * 且不含易失函数。
 	 */
 	if (rte->rtekind != RTE_VALUES ||
 		list_length(rte->values_lists) < 2 ||
@@ -1278,20 +1220,17 @@ convert_VALUES_to_ANY(PlannerInfo *root, Node *testexpr, Query *values)
 		Node	   *value = linitial(elem);
 
 		/*
-		 * Prepare an evaluation of the right side of the operator with
-		 * substitution of the given value.
+		 * 准备在替换给定值后对操作符右侧进行求值。
 		 */
 		value = convert_testexpr(root, rightop, list_make1(value));
 
 		/*
-		 * Try to evaluate constant expressions.  We could get Const as a
-		 * result.
+		 * 尝试计算常量表达式。结果可能得到一个 Const。
 		 */
 		value = eval_const_expressions(root, value);
 
 		/*
-		 * As we only support constant output arrays, all the items must also
-		 * be constant.
+		 * 由于我们仅支持常量输出数组，所有项也必须都是常量。
 		 */
 		if (!IsA(value, Const))
 			return NULL;
@@ -1299,48 +1238,41 @@ convert_VALUES_to_ANY(PlannerInfo *root, Node *testexpr, Query *values)
 		exprs = lappend(exprs, value);
 	}
 
-	/* Finally, build ScalarArrayOpExpr at the top of the 'exprs' list. */
+	/* 最后，在 "exprs" 列表顶层构建 ScalarArrayOpExpr。 */
 	return make_SAOP_expr(opno, leftop, exprType(rightop),
 						  linitial_oid(rte->colcollations), inputcollid,
 						  exprs, false);
 }
 
 /*
- * convert_ANY_sublink_to_join: try to convert an ANY SubLink to a join
+ * convert_ANY_sublink_to_join：尝试将 ANY SubLink 转换为连接
  *
- * The caller has found an ANY SubLink at the top level of one of the query's
- * qual clauses, but has not checked the properties of the SubLink further.
- * Decide whether it is appropriate to process this SubLink in join style.
- * If so, form a JoinExpr and return it.  Return NULL if the SubLink cannot
- * be converted to a join.
+ * 调用方已在查询的某个过滤条件子句顶层发现了一个 ANY SubLink，
+ * 但尚未进一步检查该 SubLink 的属性。判断以连接方式处理此 SubLink
+ * 是否合适。若合适，构造并返回一个 JoinExpr。若无法转换为连接，
+ * 则返回 NULL。
  *
- * If under_not is true, the caller actually found NOT (ANY SubLink), so
- * that what we must try to build is an ANTI not SEMI join.
+ * 如果 under_not 为 true，则调用方实际发现的是 NOT (ANY SubLink)，
+ * 因此必须尝试构建反连接（ANTI）而非半连接（SEMI）。
  *
- * available_rels is the set of query rels that can safely be referenced
- * in the sublink expression.  (We must restrict this to avoid changing
- * the semantics when a sublink is present in an outer join's ON qual.)
- * The conversion must fail if the converted qual would reference any but
- * these parent-query relids.
+ * available_rels 是可在子链接表达式中安全引用的查询关系集合。
+ * （当子链接出现在外连接的 ON qual 中时，必须限制该集合以避免改变语义。）
+ * 如果转换后的 qual 会引用这些父查询 relid 之外的任何关系，
+ * 转换必须失败。
  *
- * On success, the returned JoinExpr has larg = NULL and rarg = the jointree
- * item representing the pulled-up subquery.  The caller must set larg to
- * represent the relation(s) on the lefthand side of the new join, and insert
- * the JoinExpr into the upper query's jointree at an appropriate place
- * (typically, where the lefthand relation(s) had been).  Note that the
- * passed-in SubLink must also be removed from its original position in the
- * query quals, since the quals of the returned JoinExpr replace it.
- * (Notionally, we replace the SubLink with a constant TRUE, then elide the
- * redundant constant from the qual.)
+ * 成功时，返回的 JoinExpr 具有 larg = NULL，rarg 为表示被上拉子查询的
+ * 连接树项。调用方必须将 larg 设置为表示新连接左侧的关系，
+ * 并将 JoinExpr 插入上层查询连接树中的适当位置（通常是左侧关系原本所在处）。
+ * 注意，传入的 SubLink 也必须从其在查询过滤条件中的原位置移除，
+ * 因为返回的 JoinExpr 的 qual 取代了它。（概念上，我们用常量 TRUE 替换
+ * SubLink，然后从过滤条件中消除该冗余常量。）
  *
- * On success, the caller is also responsible for recursively applying
- * pull_up_sublinks processing to the rarg and quals of the returned JoinExpr.
- * (On failure, there is no need to do anything, since pull_up_sublinks will
- * be applied when we recursively plan the sub-select.)
+ * 成功时，调用方还负责对返回的 JoinExpr 的 rarg 和 qual 递归应用
+ * pull_up_sublinks 处理。（失败时无需任何操作，因为在递归规划该子查询时
+ * 会应用 pull_up_sublinks。）
  *
- * Side effects of a successful conversion include adding the SubLink's
- * subselect to the query's rangetable, so that it can be referenced in
- * the JoinExpr's rarg.
+ * 成功转换的副作用包括将 SubLink 的子查询添加到查询的范围表中，
+ * 以便在 JoinExpr 的 rarg 中引用它。
  */
 JoinExpr *
 convert_ANY_sublink_to_join(PlannerInfo *root, SubLink *sublink,
@@ -1363,12 +1295,10 @@ convert_ANY_sublink_to_join(PlannerInfo *root, SubLink *sublink,
 	Assert(sublink->subLinkType == ANY_SUBLINK);
 
 	/*
-	 * Per SQL spec, NOT IN is not ordinarily equivalent to an anti-join, so
-	 * that by default we have to fail when under_not.  However, if we can
-	 * prove that neither the outer query's expressions nor the sub-select's
-	 * output columns can be NULL, and further that the operator itself cannot
-	 * return NULL for non-null inputs, then the logic is identical and it's
-	 * safe to convert NOT IN to an anti-join.
+	 * 按 SQL 规范，NOT IN 通常不等价于反连接，因此默认情况下当 under_not
+	 * 为 true 时必须失败。不过，如果能够证明外层查询的表达式和子查询的输出列
+	 * 都不可能为 NULL，并且操作符本身也不会对非 NULL 输入返回 NULL，
+	 * 那么逻辑完全相同，可以安全地将 NOT IN 转换为反连接。
 	 */
 	if (under_not &&
 		(!sublink_testexpr_is_not_nullable(root, sublink) ||
@@ -1376,50 +1306,48 @@ convert_ANY_sublink_to_join(PlannerInfo *root, SubLink *sublink,
 		return NULL;
 
 	/*
-	 * If the sub-select contains any Vars of the parent query, we treat it as
-	 * LATERAL.  (Vars from higher levels don't matter here.)
+	 * 如果子查询包含任何父查询的 Var，我们将其视作 LATERAL。
+	 * （更高层级的 Var 在此无关紧要。）
 	 */
 	sub_ref_outer_relids = pull_varnos_of_level(NULL, (Node *) subselect, 1);
 	use_lateral = !bms_is_empty(sub_ref_outer_relids);
 
 	/*
-	 * Can't convert if the sub-select contains parent-level Vars of relations
-	 * not in available_rels.
+	 * 如果子查询包含不在 available_rels 中的关系的父层级 Var，
+	 * 则无法转换。
 	 */
 	if (!bms_is_subset(sub_ref_outer_relids, available_rels))
 		return NULL;
 
 	/*
-	 * The test expression must contain some Vars of the parent query, else
-	 * it's not gonna be a join.  (Note that it won't have Vars referring to
-	 * the subquery, rather Params.)
+	 * 测试表达式必须包含父查询的一些 Var，否则它不会成为连接。
+	 * （注意，它不会有引用子查询的 Var，而是 Param。）
 	 */
 	upper_varnos = pull_varnos(root, sublink->testexpr);
 	if (bms_is_empty(upper_varnos))
 		return NULL;
 
 	/*
-	 * However, it can't refer to anything outside available_rels.
+	 * 不过，它不能引用 available_rels 之外的任何内容。
 	 */
 	if (!bms_is_subset(upper_varnos, available_rels))
 		return NULL;
 
 	/*
-	 * The combining operators and left-hand expressions mustn't be volatile.
+	 * 组合操作符和左侧表达式不得是易失性的。
 	 */
 	if (contain_volatile_functions(sublink->testexpr))
 		return NULL;
 
-	/* Create a dummy ParseState for addRangeTableEntryForSubquery */
+	/* 为 addRangeTableEntryForSubquery 创建一个临时 ParseState */
 	pstate = make_parsestate(NULL);
 
 	/*
-	 * Okay, pull up the sub-select into upper range table.
+	 * 好的，将子查询上拉至上层范围表。
 	 *
-	 * We rely here on the assumption that the outer query has no references
-	 * to the inner (necessarily true, other than the Vars that we build
-	 * below). Therefore this is a lot easier than what pull_up_subqueries has
-	 * to go through.
+	 * 此处依赖这样一个假设：外层查询没有对内层查询的引用
+	 * （除下文构建的 Var 之外，这必然成立）。因此这比 pull_up_subqueries
+	 * 要经历的过程简单得多。
 	 */
 	nsitem = addRangeTableEntryForSubquery(pstate,
 										   subselect,
@@ -1431,60 +1359,55 @@ convert_ANY_sublink_to_join(PlannerInfo *root, SubLink *sublink,
 	rtindex = list_length(parse->rtable);
 
 	/*
-	 * Form a RangeTblRef for the pulled-up sub-select.
+	 * 为被上拉的子查询构造一个 RangeTblRef。
 	 */
 	rtr = makeNode(RangeTblRef);
 	rtr->rtindex = rtindex;
 
 	/*
-	 * Build a list of Vars representing the subselect outputs.
+	 * 构建表示子查询输出的 Var 列表。
 	 */
 	subquery_vars = generate_subquery_vars(root,
 										   subselect->targetList,
 										   rtindex);
 
 	/*
-	 * Build the new join's qual expression, replacing Params with these Vars.
+	 * 构建新连接的 qual 表达式，将这些 Var 替换为原来的 Param。
 	 */
 	quals = convert_testexpr(root, sublink->testexpr, subquery_vars);
 
 	/*
-	 * And finally, build the JoinExpr node.
+	 * 最后，构建 JoinExpr 节点。
 	 */
 	result = makeNode(JoinExpr);
 	result->jointype = under_not ? JOIN_ANTI : JOIN_SEMI;
 	result->isNatural = false;
-	result->larg = NULL;		/* caller must fill this in */
+	result->larg = NULL;		/* 调用方必须填入此字段 */
 	result->rarg = (Node *) rtr;
 	result->usingClause = NIL;
 	result->join_using_alias = NULL;
 	result->quals = quals;
 	result->alias = NULL;
-	result->rtindex = 0;		/* we don't need an RTE for it */
+	result->rtindex = 0;		/* 不需要为它创建 RTE */
 
 	return result;
 }
 
 /*
- * sublink_testexpr_is_not_nullable: verify that testexpr of an ANY_SUBLINK
- * guarantees a non-null result, assuming the inner side is also non-null.
+ * sublink_testexpr_is_not_nullable：验证 ANY_SUBLINK 的 testexpr
+ * 在内侧也非空的前提下保证返回非 NULL 结果。
  *
- * To ensure the expression never returns NULL, we require both that the outer
- * expressions are provably non-nullable and that the operator itself is safe.
- * We validate operator safety by checking for membership in a standard index
- * operator family (B-tree or Hash); this acts as a proxy for standard boolean
- * behavior, ensuring the operator does not produce NULL results from non-null
- * inputs.
+ * 为确保表达式绝不返回 NULL，我们既要求外层表达式可证明非空，
+ * 也要求操作符本身安全。通过检查是否属于标准索引操作符族
+ * （B-树或哈希）来验证操作符安全性；这作为标准布尔行为的代理，
+ * 确保操作符不会对非 NULL 输入产生 NULL 结果。
  *
- * We handle the three standard parser representations for ANY sublinks: a
- * single OpExpr for single-column comparisons, a BoolExpr containing a list of
- * OpExprs for multi-column equality or inequality checks (where equality
- * becomes an AND and inequality becomes an OR), and a RowCompareExpr for
- * multi-column ordering checks.  In all cases, we validate the operators and
- * the outer expressions.
+ * 我们处理 ANY SubLink 的三种标准解析器表示：单列比较使用单个 OpExpr；
+ * 多列等值或不等值检查使用包含 OpExpr 列表的 BoolExpr（等值变为 AND，
+ * 不等值变为 OR）；多列排序比较使用 RowCompareExpr。在所有情形下，
+ * 都会验证操作符和外层表达式。
  *
- * It is acceptable for this check not to be exhaustive.  We can err on the
- * side of conservatism: if we're not sure, it's okay to return FALSE.
+ * 此检查可以不详尽。我们可以倾向保守：若不确定，返回 FALSE 也是可以的。
  */
 static bool
 sublink_testexpr_is_not_nullable(PlannerInfo *root, SubLink *sublink)
@@ -1492,23 +1415,22 @@ sublink_testexpr_is_not_nullable(PlannerInfo *root, SubLink *sublink)
 	Node	   *testexpr = sublink->testexpr;
 	List	   *outer_exprs = NIL;
 
-	/* Punt if sublink is not in the expected format */
+	/* 如果 SubLink 不符合预期格式，则直接放弃 */
 	if (sublink->subLinkType != ANY_SUBLINK || testexpr == NULL)
 		return false;
 
 	if (IsA(testexpr, OpExpr))
 	{
-		/* single-column comparison */
+		/* 单列比较 */
 		OpExpr	   *opexpr = (OpExpr *) testexpr;
 
-		/* standard ANY structure should be op(outer_var, param) */
+		/* 标准 ANY 结构应为 op(outer_var, param) */
 		if (list_length(opexpr->args) != 2)
 			return false;
 
 		/*
-		 * We rely on membership in a B-tree or Hash operator family as a
-		 * guarantee that the operator acts as a proper boolean comparison and
-		 * does not yield NULL for valid non-null inputs.
+		 * 我们依赖操作符属于 B-树或哈希操作符族，来保证该操作符表现为
+		 * 合理的布尔比较，并且不会对有效的非 NULL 输入返回 NULL。
 		 */
 		if (!op_is_safe_index_member(opexpr->opno))
 			return false;
@@ -1517,7 +1439,7 @@ sublink_testexpr_is_not_nullable(PlannerInfo *root, SubLink *sublink)
 	}
 	else if (is_andclause(testexpr) || is_orclause(testexpr))
 	{
-		/* multi-column equality or inequality checks */
+		/* 多列等值或不等值检查 */
 		BoolExpr   *bexpr = (BoolExpr *) testexpr;
 
 		foreach_ptr(OpExpr, opexpr, bexpr->args)
@@ -1525,11 +1447,11 @@ sublink_testexpr_is_not_nullable(PlannerInfo *root, SubLink *sublink)
 			if (!IsA(opexpr, OpExpr))
 				return false;
 
-			/* standard ANY structure should be op(outer_var, param) */
+			/* 标准 ANY 结构应为 op(outer_var, param) */
 			if (list_length(opexpr->args) != 2)
 				return false;
 
-			/* verify operator safety; see comment above */
+			/* 验证操作符安全性；参见上文注释 */
 			if (!op_is_safe_index_member(opexpr->opno))
 				return false;
 
@@ -1538,12 +1460,12 @@ sublink_testexpr_is_not_nullable(PlannerInfo *root, SubLink *sublink)
 	}
 	else if (IsA(testexpr, RowCompareExpr))
 	{
-		/* multi-column ordering checks */
+		/* 多列排序比较 */
 		RowCompareExpr *rcexpr = (RowCompareExpr *) testexpr;
 
 		foreach_oid(opno, rcexpr->opnos)
 		{
-			/* verify operator safety; see comment above */
+			/* 验证操作符安全性；参见上文注释 */
 			if (!op_is_safe_index_member(opno))
 				return false;
 		}
@@ -1552,37 +1474,33 @@ sublink_testexpr_is_not_nullable(PlannerInfo *root, SubLink *sublink)
 	}
 	else
 	{
-		/* Punt if other node types */
+		/* 若是其他节点类型则直接放弃 */
 		return false;
 	}
 
 	/*
-	 * Since the query hasn't yet been through expression preprocessing, we
-	 * must apply flatten_join_alias_vars to the outer expressions to avoid
-	 * being fooled by join aliases.
+	 * 由于查询尚未经过表达式预处理，必须对外层表达式应用
+	 * flatten_join_alias_vars，以免被连接别名误导。
 	 *
-	 * We do not need to apply flatten_group_exprs though, since grouping Vars
-	 * cannot appear in jointree quals.
+	 * 不过无需应用 flatten_group_exprs，因为分组 Var 不可能出现在
+	 * 连接树 qual 中。
 	 */
 	outer_exprs = (List *)
 		flatten_join_alias_vars(root, root->parse, (Node *) outer_exprs);
 
-	/* Check that every outer expression is non-nullable */
+	/* 检查每个外层表达式是否非空 */
 	foreach_ptr(Expr, expr, outer_exprs)
 	{
 		/*
-		 * We have already collected relation-level not-null constraints for
-		 * the outer query, so we can consult the global hash table for
-		 * nullability information.
+		 * 我们已为外层查询收集了关系级的非空约束，因此可以查询全局哈希表
+		 * 获取可空性信息。
 		 */
 		if (!expr_is_nonnullable(root, expr, NOTNULL_SOURCE_HASHTABLE))
 			return false;
 
 		/*
-		 * Note: It is possible to further prove non-nullability by examining
-		 * the qual clauses available at or below the jointree node where this
-		 * NOT IN clause is evaluated, but for the moment it doesn't seem
-		 * worth the extra complication.
+		 * 注意：也可以通过检查该 NOT IN 子句求值所在连接树节点或其下方的
+		 * 过滤条件子句来进一步证明非空性，但目前看来不值得增加这份复杂度。
 		 */
 	}
 
@@ -1590,9 +1508,9 @@ sublink_testexpr_is_not_nullable(PlannerInfo *root, SubLink *sublink)
 }
 
 /*
- * convert_EXISTS_sublink_to_join: try to convert an EXISTS SubLink to a join
+ * convert_EXISTS_sublink_to_join：尝试将 EXISTS SubLink 转换为连接
  *
- * The API of this function is identical to convert_ANY_sublink_to_join's.
+ * 此函数的 API 与 convert_ANY_sublink_to_join 相同。
  */
 JoinExpr *
 convert_EXISTS_sublink_to_join(PlannerInfo *root, SubLink *sublink,
@@ -1611,74 +1529,63 @@ convert_EXISTS_sublink_to_join(PlannerInfo *root, SubLink *sublink,
 	Assert(sublink->subLinkType == EXISTS_SUBLINK);
 
 	/*
-	 * Can't flatten if it contains WITH.  (We could arrange to pull up the
-	 * WITH into the parent query's cteList, but that risks changing the
-	 * semantics, since a WITH ought to be executed once per associated query
-	 * call.)  Note that convert_ANY_sublink_to_join doesn't have to reject
-	 * this case, since it just produces a subquery RTE that doesn't have to
-	 * get flattened into the parent query.
+	 * 如果包含 WITH，则无法扁平化。（我们本可以安排将 WITH 上拉到
+	 * 父查询的 cteList 中，但那有改变语义的风险，因为 WITH 应当在每次
+	 * 关联查询调用时执行一次。）注意 convert_ANY_sublink_to_join
+	 * 无需拒绝此情形，因为它只是生成一个不必扁平化进父查询的子查询 RTE。
 	 */
 	if (subselect->cteList)
 		return NULL;
 
 	/*
-	 * Copy the subquery so we can modify it safely (see comments in
-	 * make_subplan).
+	 * 复制子查询以便安全地修改它（参见 make_subplan 中的注释）。
 	 */
 	subselect = copyObject(subselect);
 
 	/*
-	 * See if the subquery can be simplified based on the knowledge that it's
-	 * being used in EXISTS().  If we aren't able to get rid of its
-	 * targetlist, we have to fail, because the pullup operation leaves us
-	 * with noplace to evaluate the targetlist.
+	 * 根据已知它用于 EXISTS() 这一事实，看看能否简化该子查询。
+	 * 如果无法去掉其目标列表，则必须失败，因为上拉操作之后将无处
+	 * 计算该目标列表。
 	 */
 	if (!simplify_EXISTS_query(root, subselect))
 		return NULL;
 
 	/*
-	 * Separate out the WHERE clause.  (We could theoretically also remove
-	 * top-level plain JOIN/ON clauses, but it's probably not worth the
-	 * trouble.)
+	 * 分离出 WHERE 子句。（理论上我们也可以移除顶层的普通 JOIN/ON 子句，
+	 * 但大概不值得费这个力气。）
 	 */
 	whereClause = subselect->jointree->quals;
 	subselect->jointree->quals = NULL;
 
 	/*
-	 * The rest of the sub-select must not refer to any Vars of the parent
-	 * query.  (Vars of higher levels should be okay, though.)
+	 * 子查询的其余部分不得引用父查询的任何 Var。
+	 * （不过更高层级的 Var 应该没问题。）
 	 */
 	if (contain_vars_of_level((Node *) subselect, 1))
 		return NULL;
 
 	/*
-	 * On the other hand, the WHERE clause must contain some Vars of the
-	 * parent query, else it's not gonna be a join.
+	 * 另一方面，WHERE 子句必须包含父查询的一些 Var，否则它不会成为连接。
 	 */
 	if (!contain_vars_of_level(whereClause, 1))
 		return NULL;
 
 	/*
-	 * We don't risk optimizing if the WHERE clause is volatile, either.
+	 * 如果 WHERE 子句是易失性的，我们也不冒风险去优化。
 	 */
 	if (contain_volatile_functions(whereClause))
 		return NULL;
 
 	/*
-	 * Scan the rangetable for relation RTEs and retrieve the necessary
-	 * catalog information for each relation.  Using this information, clear
-	 * the inh flag for any relation that has no children, collect not-null
-	 * attribute numbers for any relation that has column not-null
-	 * constraints, and expand virtual generated columns for any relation that
-	 * contains them.
+	 * 扫描范围表以查找关系 RTE 并检索每个关系所需的目录信息。
+	 * 利用这些信息，清除无子表关系的 inh 标志，收集带有列级非空约束关系的
+	 * 非空属性编号，并为包含虚拟生成列的关系展开虚拟生成列。
 	 *
-	 * Note: we construct up an entirely dummy PlannerInfo for use here.  This
-	 * is fine because only the "glob" and "parse" links will be used in this
-	 * case.
+	 * 注意：此处构造了一个完全临时的 PlannerInfo 供使用。这是可行的，
+	 * 因为在此情形下只会使用其中的 "glob" 和 "parse" 链接。
 	 *
-	 * Note: we temporarily assign back the WHERE clause so that any virtual
-	 * generated column references within it can be expanded.  It should be
-	 * separated out again afterward.
+	 * 注意：此处临时重新赋值 WHERE 子句，以便展开其中任何虚拟生成列引用。
+	 * 之后应当再次将其分离出来。
 	 */
 	MemSet(&subroot, 0, sizeof(subroot));
 	subroot.type = T_PlannerInfo;
@@ -1688,48 +1595,43 @@ convert_EXISTS_sublink_to_join(PlannerInfo *root, SubLink *sublink,
 	subselect = preprocess_relation_rtes(&subroot);
 
 	/*
-	 * Now separate out the WHERE clause again.
+	 * 现在再次分离出 WHERE 子句。
 	 */
 	whereClause = subselect->jointree->quals;
 	subselect->jointree->quals = NULL;
 
 	/*
-	 * The subquery must have a nonempty jointree, but we can make it so.
+	 * 子查询必须具有非空连接树，我们可以将其构造成非空的。
 	 */
 	replace_empty_jointree(subselect);
 
 	/*
-	 * Prepare to pull up the sub-select into top range table.
+	 * 准备将子查询上拉至顶层范围表。
 	 *
-	 * We rely here on the assumption that the outer query has no references
-	 * to the inner (necessarily true). Therefore this is a lot easier than
-	 * what pull_up_subqueries has to go through.
+	 * 此处依赖这样一个假设：外层查询没有对内层查询的引用（这必然成立）。
+	 * 因此这比 pull_up_subqueries 要经历的过程简单得多。
 	 *
-	 * In fact, it's even easier than what convert_ANY_sublink_to_join has to
-	 * do.  The machinations of simplify_EXISTS_query ensured that there is
-	 * nothing interesting in the subquery except an rtable and jointree, and
-	 * even the jointree FromExpr no longer has quals.  So we can just append
-	 * the rtable to our own and use the FromExpr in our jointree. But first,
-	 * adjust all level-zero varnos in the subquery to account for the rtable
-	 * merger.
+	 * 事实上，它甚至比 convert_ANY_sublink_to_join 要做的还简单。
+	 * simplify_EXISTS_query 的处理已确保子查询中除了 rtable 和 jointree
+	 * 之外没有任何需要关心的东西，甚至 jointree 的 FromExpr 也不再有 qual。
+	 * 因此可以直接将 rtable 追加到我们自己的 rtable 中，并在连接树中使用
+	 * 该 FromExpr。但首先，需要调整子查询中所有第 0 层的 varno，以适配
+	 * 范围表的合并。
 	 */
 	rtoffset = list_length(parse->rtable);
 	OffsetVarNodes((Node *) subselect, rtoffset, 0);
 	OffsetVarNodes(whereClause, rtoffset, 0);
 
 	/*
-	 * Upper-level vars in subquery will now be one level closer to their
-	 * parent than before; in particular, anything that had been level 1
-	 * becomes level zero.
+	 * 子查询中的上层 Var 现在距离其父层级近了一层；特别是，
+	 * 原本为第 1 层的任何 Var 现在变为第 0 层。
 	 */
 	IncrementVarSublevelsUp((Node *) subselect, -1, 1);
 	IncrementVarSublevelsUp(whereClause, -1, 1);
 
 	/*
-	 * Now that the WHERE clause is adjusted to match the parent query
-	 * environment, we can easily identify all the level-zero rels it uses.
-	 * The ones <= rtoffset belong to the upper query; the ones > rtoffset do
-	 * not.
+	 * 既然 WHERE 子句已调整为匹配父查询环境，就可以轻松识别它使用的
+	 * 所有第 0 层关系。<= rtoffset 的属于上层查询；> rtoffset 的不属于。
 	 */
 	clause_varnos = pull_varnos(root, whereClause);
 	upper_varnos = NULL;
@@ -1743,27 +1645,27 @@ convert_EXISTS_sublink_to_join(PlannerInfo *root, SubLink *sublink,
 	Assert(!bms_is_empty(upper_varnos));
 
 	/*
-	 * Now that we've got the set of upper-level varnos, we can make the last
-	 * check: only available_rels can be referenced.
+	 * 既然已获得上层 varno 集合，就可以执行最后一项检查：
+	 * 仅允许引用 available_rels。
 	 */
 	if (!bms_is_subset(upper_varnos, available_rels))
 		return NULL;
 
 	/*
-	 * Now we can attach the modified subquery rtable to the parent. This also
-	 * adds subquery's RTEPermissionInfos into the upper query.
+	 * 现在可将修改后的子查询 rtable 附加到父查询。这也会将子查询的
+	 * RTEPermissionInfo 添加到上层查询中。
 	 */
 	CombineRangeTables(&parse->rtable, &parse->rteperminfos,
 					   subselect->rtable, subselect->rteperminfos);
 
 	/*
-	 * And finally, build the JoinExpr node.
+	 * 最后，构建 JoinExpr 节点。
 	 */
 	result = makeNode(JoinExpr);
 	result->jointype = under_not ? JOIN_ANTI : JOIN_SEMI;
 	result->isNatural = false;
-	result->larg = NULL;		/* caller must fill this in */
-	/* flatten out the FromExpr node if it's useless */
+	result->larg = NULL;		/* 调用方必须填入此字段 */
+	/* 如果 FromExpr 节点无用，则将其扁平化 */
 	if (list_length(subselect->jointree->fromlist) == 1)
 		result->rarg = (Node *) linitial(subselect->jointree->fromlist);
 	else
@@ -1772,43 +1674,38 @@ convert_EXISTS_sublink_to_join(PlannerInfo *root, SubLink *sublink,
 	result->join_using_alias = NULL;
 	result->quals = whereClause;
 	result->alias = NULL;
-	result->rtindex = 0;		/* we don't need an RTE for it */
+	result->rtindex = 0;		/* 不需要为它创建 RTE */
 
 	return result;
 }
 
 /*
- * simplify_EXISTS_query: remove any useless stuff in an EXISTS's subquery
+ * simplify_EXISTS_query：移除 EXISTS 子查询中任何无用的内容
  *
- * The only thing that matters about an EXISTS query is whether it returns
- * zero or more than zero rows.  Therefore, we can remove certain SQL features
- * that won't affect that.  The only part that is really likely to matter in
- * typical usage is simplifying the targetlist: it's a common habit to write
- * "SELECT * FROM" even though there is no need to evaluate any columns.
+ * 对于 EXISTS 查询，唯一重要的是它返回零行还是多于零行。因此，
+ * 可以移除某些不影响这一结果的 SQL 特性。在典型用法中真正可能
+ * 起作用的唯一部分是简化目标列表：人们习惯写 "SELECT * FROM"，
+ * 尽管根本不需要计算任何列。
  *
- * Note: by suppressing the targetlist we could cause an observable behavioral
- * change, namely that any errors that might occur in evaluating the tlist
- * won't occur, nor will other side-effects of volatile functions.  This seems
- * unlikely to bother anyone in practice.  Note that any column privileges are
- * still checked even if the reference is removed here.
+ * 注意：去掉目标列表可能会带来可观察到的行为变化，即求值 tlist 时
+ * 可能发生的错误不会再发生，易失函数的其他副作用也不会再发生。
+ * 实际上这似乎不太可能困扰任何人。注意，即使此处移除了引用，
+ * 任何列权限仍会被检查。
  *
- * The SQL standard specifies that a SELECT * immediately inside EXISTS
- * expands to not all columns but an arbitrary literal.  That is kind of the
- * same idea, but our optimization goes further in that it throws away the
- * entire targetlist, and not only if it was written as *.
+ * SQL 标准规定紧接在 EXISTS 内的 SELECT * 展开为任意字面量而非全部列。
+ * 这大概是同样的想法，但我们的优化走得更远：它会丢弃整个目标列表，
+ * 而不限于写成 * 的情况。
  *
- * Returns true if was able to discard the targetlist, else false.
+ * 如果成功丢弃了目标列表，返回 true；否则返回 false。
  */
 static bool
 simplify_EXISTS_query(PlannerInfo *root, Query *query)
 {
 	/*
-	 * We don't try to simplify at all if the query uses set operations,
-	 * aggregates, grouping sets, SRFs, modifying CTEs, HAVING, OFFSET, or FOR
-	 * UPDATE/SHARE; none of these seem likely in normal usage and their
-	 * possible effects are complex.  (Note: we could ignore an "OFFSET 0"
-	 * clause, but that traditionally is used as an optimization fence, so we
-	 * don't.)
+	 * 如果查询使用集合操作、聚合、分组集、SRF、数据修改 CTE、HAVING、
+	 * OFFSET 或 FOR UPDATE/SHARE，则根本不尝试简化；这些在常规用法中
+	 * 不太可能出现，而且其可能产生的影响很复杂。（注意：本可以忽略
+	 * "OFFSET 0" 子句，但传统上它被用作优化屏障，因此不予忽略。）
 	 */
 	if (query->commandType != CMD_SELECT ||
 		query->setOperations ||
@@ -1823,25 +1720,23 @@ simplify_EXISTS_query(PlannerInfo *root, Query *query)
 		return false;
 
 	/*
-	 * LIMIT with a constant positive (or NULL) value doesn't affect the
-	 * semantics of EXISTS, so let's ignore such clauses.  This is worth doing
-	 * because people accustomed to certain other DBMSes may be in the habit
-	 * of writing EXISTS(SELECT ... LIMIT 1) as an optimization.  If there's a
-	 * LIMIT with anything else as argument, though, we can't simplify.
+	 * 带正数常量（或 NULL）值的 LIMIT 不影响 EXISTS 的语义，因此忽略
+	 * 此类子句。这样做很值得，因为习惯其他某些 DBMS 的用户可能习惯写
+	 * EXISTS(SELECT ... LIMIT 1) 作为优化。不过，如果 LIMIT 的参数是
+	 * 其他任何东西，则无法简化。
 	 */
 	if (query->limitCount)
 	{
 		/*
-		 * The LIMIT clause has not yet been through eval_const_expressions,
-		 * so we have to apply that here.  It might seem like this is a waste
-		 * of cycles, since the only case plausibly worth worrying about is
-		 * "LIMIT 1" ... but what we'll actually see is "LIMIT int8(1::int4)",
-		 * so we have to fold constants or we're not going to recognize it.
+		 * LIMIT 子句尚未经过 eval_const_expressions，因此必须在此处应用。
+		 * 这看起来可能有点浪费开销，因为唯一合理值得担心的情形是
+		 * "LIMIT 1"... 但我们实际看到的将是 "LIMIT int8(1::int4)"，
+		 * 因此必须折叠常量，否则无法识别它。
 		 */
 		Node	   *node = eval_const_expressions(root, query->limitCount);
 		Const	   *limit;
 
-		/* Might as well update the query if we simplified the clause. */
+		/* 既然简化了子句，不妨顺便更新查询。 */
 		query->limitCount = node;
 
 		if (!IsA(node, Const))
@@ -1852,16 +1747,15 @@ simplify_EXISTS_query(PlannerInfo *root, Query *query)
 		if (!limit->constisnull && DatumGetInt64(limit->constvalue) <= 0)
 			return false;
 
-		/* Whether or not the targetlist is safe, we can drop the LIMIT. */
+		/* 无论目标列表是否安全，都可以丢弃该 LIMIT。 */
 		query->limitCount = NULL;
 	}
 
 	/*
-	 * Otherwise, we can throw away the targetlist, as well as any GROUP,
-	 * WINDOW, DISTINCT, and ORDER BY clauses; none of those clauses will
-	 * change a nonzero-rows result to zero rows or vice versa.  (Furthermore,
-	 * since our parsetree representation of these clauses depends on the
-	 * targetlist, we'd better throw them away if we drop the targetlist.)
+	 * 否则，可以丢弃目标列表以及任何 GROUP、WINDOW、DISTINCT 和 ORDER BY
+	 * 子句；这些子句都不会把非零行结果变为零行，反之亦然。
+	 * （此外，由于语法解析树对这些子句的表示依赖目标列表，丢弃目标列表后
+	 * 也最好将它们一并丢弃。）
 	 */
 	query->targetList = NIL;
 	query->groupClause = NIL;
@@ -1871,11 +1765,10 @@ simplify_EXISTS_query(PlannerInfo *root, Query *query)
 	query->hasDistinctOn = false;
 
 	/*
-	 * Since we have thrown away the GROUP BY clauses, we'd better get rid of
-	 * the RTE_GROUP RTE and clear the hasGroupRTE flag.  To safely get rid of
-	 * the RTE_GROUP RTE without shifting the index of any subsequent RTE in
-	 * the rtable, we convert the RTE to be RTE_RESULT type in-place, and zero
-	 * out RTE_GROUP-specific fields.
+	 * 既然已丢弃 GROUP BY 子句，最好移除 RTE_GROUP RTE 并清除 hasGroupRTE
+	 * 标志。为了在不改变 rtable 中后续任何 RTE 索引的前提下安全移除
+	 * RTE_GROUP RTE，我们将该 RTE 就地转换为 RTE_RESULT 类型，并清零
+	 * RTE_GROUP 专用字段。
 	 */
 	if (query->hasGroupRTE)
 	{
@@ -1886,7 +1779,7 @@ simplify_EXISTS_query(PlannerInfo *root, Query *query)
 				rte->rtekind = RTE_RESULT;
 				rte->groupexprs = NIL;
 
-				/* A query should only have one RTE_GROUP, so we can stop. */
+				/* 一个查询应当只有一个 RTE_GROUP，因此可以停止。 */
 				break;
 			}
 		}
@@ -1898,18 +1791,17 @@ simplify_EXISTS_query(PlannerInfo *root, Query *query)
 }
 
 /*
- * convert_EXISTS_to_ANY: try to convert EXISTS to a hashable ANY sublink
+ * convert_EXISTS_to_ANY：尝试将 EXISTS 转换为可哈希的 ANY SubLink
  *
- * The subselect is expected to be a fresh copy that we can munge up,
- * and to have been successfully passed through simplify_EXISTS_query.
+ * 预期该子查询是一份可随意修改的新副本，且已成功通过
+ * simplify_EXISTS_query。
  *
- * On success, the modified subselect is returned, and we store a suitable
- * upper-level test expression at *testexpr, plus a list of the subselect's
- * output Params at *paramIds.  (The test expression is already Param-ified
- * and hence need not go through convert_testexpr, which is why we have to
- * deal with the Param IDs specially.)
+ * 成功时，返回修改后的子查询，并在 *testexpr 中存储合适的上层测试
+ * 表达式，同时在 *paramIds 中存储子查询输出 Param 的列表。
+ * （该测试表达式已 Param 化，因此无需经过 convert_testexpr，
+ * 这正是我们必须专门处理 Param ID 的原因。）
  *
- * On failure, returns NULL.
+ * 失败时返回 NULL。
  */
 static Query *
 convert_EXISTS_to_ANY(PlannerInfo *root, Query *subselect,
@@ -1932,53 +1824,47 @@ convert_EXISTS_to_ANY(PlannerInfo *root, Query *subselect,
 	AttrNumber	resno;
 
 	/*
-	 * Query must not require a targetlist, since we have to insert a new one.
-	 * Caller should have dealt with the case already.
+	 * 查询不得需要目标列表，因为必须插入新的目标列表。调用方应已处理
+	 * 该情形。
 	 */
 	Assert(subselect->targetList == NIL);
 
 	/*
-	 * Separate out the WHERE clause.  (We could theoretically also remove
-	 * top-level plain JOIN/ON clauses, but it's probably not worth the
-	 * trouble.)
+	 * 分离出 WHERE 子句。（理论上我们也可以移除顶层的普通 JOIN/ON 子句，
+	 * 但大概不值得费这个力气。）
 	 */
 	whereClause = subselect->jointree->quals;
 	subselect->jointree->quals = NULL;
 
 	/*
-	 * The rest of the sub-select must not refer to any Vars of the parent
-	 * query.  (Vars of higher levels should be okay, though.)
+	 * 子查询的其余部分不得引用父查询的任何 Var。（不过更高层级的 Var
+	 * 应该没问题。）
 	 *
-	 * Note: we need not check for Aggrefs separately because we know the
-	 * sub-select is as yet unoptimized; any uplevel Aggref must therefore
-	 * contain an uplevel Var reference.  This is not the case below ...
+	 * 注意：无需单独检查 Aggref，因为我们知道该子查询尚未优化；
+	 * 因此任何上层 Aggref 都必然包含上层 Var 引用。但下文情况并非如此...
 	 */
 	if (contain_vars_of_level((Node *) subselect, 1))
 		return NULL;
 
 	/*
-	 * We don't risk optimizing if the WHERE clause is volatile, either.
+	 * 如果 WHERE 子句是易失性的，我们也不冒风险去优化。
 	 */
 	if (contain_volatile_functions(whereClause))
 		return NULL;
 
 	/*
-	 * Clean up the WHERE clause by doing const-simplification etc on it.
-	 * Aside from simplifying the processing we're about to do, this is
-	 * important for being able to pull chunks of the WHERE clause up into the
-	 * parent query.  Since we are invoked partway through the parent's
-	 * preprocess_expression() work, earlier steps of preprocess_expression()
-	 * wouldn't get applied to the pulled-up stuff unless we do them here. For
-	 * the parts of the WHERE clause that get put back into the child query,
-	 * this work is partially duplicative, but it shouldn't hurt.
+	 * 通过常量简化等操作清理 WHERE 子句。除了简化我们即将执行的处理外，
+	 * 这对于能够将 WHERE 子句的各部分上拉到父查询也很重要。
+	 * 由于我们是在父查询 preprocess_expression() 执行中途被调用的，
+	 * 如果不在此处执行 preprocess_expression() 的早期步骤，它们就不会
+	 * 应用到被上拉的内容上。对于放回子查询的那部分 WHERE 子句，
+	 * 这项工作部分重复，但应当无害。
 	 *
-	 * Note: we do not run flatten_join_alias_vars.  This is OK because any
-	 * parent aliases were flattened already, and we're not going to pull any
-	 * child Vars (of any description) into the parent.
+	 * 注意：我们不运行 flatten_join_alias_vars。这没问题，因为任何父级别名
+	 * 都已被扁平化，而且我们不会将任何子级 Var（任何形式的）上拉到父级。
 	 *
-	 * Note: we construct up an entirely dummy PlannerInfo to pass to
-	 * eval_const_expressions.  This is fine because only the "glob" and
-	 * "parse" links are used by eval_const_expressions.
+	 * 注意：此处构造了一个完全临时的 PlannerInfo 传给 eval_const_expressions。
+	 * 这没问题，因为 eval_const_expressions 只使用 "glob" 和 "parse" 链接。
 	 */
 	MemSet(&subroot, 0, sizeof(subroot));
 	subroot.type = T_PlannerInfo;
@@ -1989,11 +1875,10 @@ convert_EXISTS_to_ANY(PlannerInfo *root, Query *subselect,
 	whereClause = (Node *) make_ands_implicit((Expr *) whereClause);
 
 	/*
-	 * We now have a flattened implicit-AND list of clauses, which we try to
-	 * break apart into "outervar = innervar" hash clauses. Anything that
-	 * can't be broken apart just goes back into the newWhere list.  Note that
-	 * we aren't trying hard yet to ensure that we have only outer or only
-	 * inner on each side; we'll check that if we get to the end.
+	 * 现在我们有了一个扁平化的隐式 AND 子句列表，尝试将其拆分为
+	 * "outervar = innervar" 哈希子句。任何无法拆分的内容直接放回
+	 * newWhere 列表。注意，目前尚未费力确保每一侧只包含外层或只包含内层；
+	 * 如果顺利走到最后，会再检查这一点。
 	 */
 	leftargs = rightargs = opids = opcollations = newWhere = NIL;
 	foreach(lc, (List *) whereClause)
@@ -2017,10 +1902,9 @@ convert_EXISTS_to_ANY(PlannerInfo *root, Query *subselect,
 			if (contain_vars_of_level(rightarg, 1))
 			{
 				/*
-				 * We must commute the clause to put the outer var on the
-				 * left, because the hashing code in nodeSubplan.c expects
-				 * that.  This probably shouldn't ever fail, since hashable
-				 * operators ought to have commutators, but be paranoid.
+				 * 必须交换该子句以将外层 Var 放在左侧，因为 nodeSubplan.c 中的哈希代码
+				 * 期望如此。这大概永远不应失败，因为可哈希操作符应当有交换操作符，
+				 * 但防御性起见还是检查一下。
 				 */
 				expr->opno = get_commutator(expr->opno);
 				if (OidIsValid(expr->opno) && hash_ok_operator(expr))
@@ -2031,26 +1915,25 @@ convert_EXISTS_to_ANY(PlannerInfo *root, Query *subselect,
 					opcollations = lappend_oid(opcollations, expr->inputcollid);
 					continue;
 				}
-				/* If no commutator, no chance to optimize the WHERE clause */
+				/* 若无交换操作符，则无法优化此 WHERE 子句 */
 				return NULL;
 			}
 		}
-		/* Couldn't handle it as a hash clause */
+		/* 无法将其作为哈希子句处理 */
 		newWhere = lappend(newWhere, expr);
 	}
 
 	/*
-	 * If we didn't find anything we could convert, fail.
+	 * 如果未找到任何可转换的内容，则失败。
 	 */
 	if (leftargs == NIL)
 		return NULL;
 
 	/*
-	 * There mustn't be any parent Vars or Aggs in the stuff that we intend to
-	 * put back into the child query.  Note: you might think we don't need to
-	 * check for Aggs separately, because an uplevel Agg must contain an
-	 * uplevel Var in its argument.  But it is possible that the uplevel Var
-	 * got optimized away by eval_const_expressions.  Consider
+	 * 打算放回子查询的内容中不得包含任何父级 Var 或 Agg。
+	 * 注意：你可能认为无需单独检查 Agg，因为上层 Agg 的参数中必然包含
+	 * 上层 Var。但该上层 Var 有可能已被 eval_const_expressions 优化掉了。
+	 * 考虑：
 	 *
 	 * SUM(CASE WHEN false THEN uplevelvar ELSE 0 END)
 	 */
@@ -2063,37 +1946,35 @@ convert_EXISTS_to_ANY(PlannerInfo *root, Query *subselect,
 		return NULL;
 
 	/*
-	 * And there can't be any child Vars in the stuff we intend to pull up.
-	 * (Note: we'd need to check for child Aggs too, except we know the child
-	 * has no aggs at all because of simplify_EXISTS_query's check. The same
-	 * goes for window functions.)
+	 * 而且打算上拉的内容中也不能包含任何子级 Var。
+	 * （注意：本来还需要检查子级 Agg，不过由于 simplify_EXISTS_query
+	 * 的检查，我们知道子级完全没有聚合。窗口函数同理。）
 	 */
 	if (contain_vars_of_level((Node *) leftargs, 0))
 		return NULL;
 
 	/*
-	 * Also reject sublinks in the stuff we intend to pull up.  (It might be
-	 * possible to support this, but doesn't seem worth the complication.)
+	 * 同时拒绝打算上拉的内容中的子链接。（也许可以支持，但似乎不值得
+	 * 为此增加复杂度。）
 	 */
 	if (contain_subplans((Node *) leftargs))
 		return NULL;
 
 	/*
-	 * Okay, adjust the sublevelsup in the stuff we're pulling up.
+	 * 好的，调整打算上拉内容中的 sublevelsup。
 	 */
 	IncrementVarSublevelsUp((Node *) leftargs, -1, 1);
 
 	/*
-	 * Put back any child-level-only WHERE clauses.
+	 * 放回所有仅属子查询层级的 WHERE 子句。
 	 */
 	if (newWhere)
 		subselect->jointree->quals = (Node *) make_ands_explicit(newWhere);
 
 	/*
-	 * Build a new targetlist for the child that emits the expressions we
-	 * need.  Concurrently, build a testexpr for the parent using Params to
-	 * reference the child outputs.  (Since we generate Params directly here,
-	 * there will be no need to convert the testexpr in build_subplan.)
+	 * 为子查询构建一个新的目标列表以输出所需表达式。同时，为父查询构建一个
+	 * 使用 Param 引用子查询输出的 testexpr。（由于此处直接生成 Param，
+	 * 在 build_subplan 中无需再转换该 testexpr。）
 	 */
 	tlist = testlist = paramids = NIL;
 	resno = 1;
@@ -2121,7 +2002,7 @@ convert_EXISTS_to_ANY(PlannerInfo *root, Query *subselect,
 		paramids = lappend_int(paramids, param->paramid);
 	}
 
-	/* Put everything where it should go, and we're done */
+	/* 将一切放到各自应处的位置，大功告成 */
 	subselect->targetList = tlist;
 	*testexpr = (Node *) make_ands_explicit(testlist);
 	*paramIds = paramids;
@@ -2131,34 +2012,30 @@ convert_EXISTS_to_ANY(PlannerInfo *root, Query *subselect,
 
 
 /*
- * Replace correlation vars (uplevel vars) with Params.
+ * 将相关变量（上层 Var）替换为 Param。
  *
- * Uplevel PlaceHolderVars, aggregates, GROUPING() expressions,
- * MergeSupportFuncs, and ReturningExprs are replaced, too.
+ * 上层 PlaceHolderVar、聚合、GROUPING() 表达式、MergeSupportFunc
+ * 以及 ReturningExpr 也会一并替换。
  *
- * Note: it is critical that this runs immediately after SS_process_sublinks.
- * Since we do not recurse into the arguments of uplevel PHVs and aggregates,
- * they will get copied to the appropriate subplan args list in the parent
- * query with uplevel vars not replaced by Params, but only adjusted in level
- * (see replace_outer_placeholdervar and replace_outer_agg).  That's exactly
- * what we want for the vars of the parent level --- but if a PHV's or
- * aggregate's argument contains any further-up variables, they have to be
- * replaced with Params in their turn. That will happen when the parent level
- * runs SS_replace_correlation_vars.  Therefore it must do so after expanding
- * its sublinks to subplans.  And we don't want any steps in between, else
- * those steps would never get applied to the argument expressions, either in
- * the parent or the child level.
+ * 注意：此函数紧接在 SS_process_sublinks 之后运行至关重要。
+ * 由于我们不会递归进入上层 PHV 和聚合的参数中，它们将被复制到父查询
+ * 中对应的子计划 args 列表中，其中的上层 Var 不会被替换为 Param，
+ * 而只是调整层级（参见 replace_outer_placeholdervar 和 replace_outer_agg）。
+ * 对于父层级的 Var，这正是我们想要的——但如果 PHV 或聚合的参数包含
+ * 更上层的变量，则必须轮到它们被替换为 Param。这将在父层级运行
+ * SS_replace_correlation_vars 时发生。因此父层级必须在将其 SubLink
+ * 展开为 SubPlan 之后再执行它。而且中间不能插入任何其他步骤，
+ * 否则这些步骤无论在父层级还是子层级都不会应用到参数表达式上。
  *
- * Another fairly tricky thing going on here is the handling of SubLinks in
- * the arguments of uplevel PHVs/aggregates.  Those are not touched inside the
- * intermediate query level, either.  Instead, SS_process_sublinks recurses on
- * them after copying the PHV or Aggref expression into the parent plan level
- * (this is actually taken care of in build_subplan).
+ * 这里另一个相当棘手的地方是对上层 PHV/聚合参数中 SubLink 的处理。
+ * 在中间查询层级内部也不会触碰它们。相反，在将 PHV 或 Aggref 表达式
+ * 复制到父计划层级之后，SS_process_sublinks 会对它们递归处理
+ * （这实际上是在 build_subplan 中完成的）。
  */
 Node *
 SS_replace_correlation_vars(PlannerInfo *root, Node *expr)
 {
-	/* No setup needed for tree walk, so away we go */
+	/* 树遍历无需任何设置，直接开始 */
 	return replace_correlation_vars_mutator(expr, root);
 }
 
@@ -2204,11 +2081,10 @@ replace_correlation_vars_mutator(Node *node, PlannerInfo *root)
 }
 
 /*
- * Expand SubLinks to SubPlans in the given expression.
+ * 在给定表达式中将 SubLink 展开为 SubPlan。
  *
- * The isQual argument tells whether or not this expression is a WHERE/HAVING
- * qualifier expression.  If it is, any sublinks appearing at top level need
- * not distinguish FALSE from UNKNOWN return values.
+ * isQual 参数指示该表达式是否为 WHERE/HAVING 过滤条件表达式。
+ * 若是，顶层出现的任何 SubLink 都不必区分 FALSE 与 UNKNOWN 返回值。
  */
 Node *
 SS_process_sublinks(PlannerInfo *root, Node *expr, bool isQual)
@@ -2235,14 +2111,13 @@ process_sublinks_mutator(Node *node, process_sublinks_context *context)
 		Node	   *testexpr;
 
 		/*
-		 * First, recursively process the lefthand-side expressions, if any.
-		 * They're not top-level anymore.
+		 * 首先，递归处理左侧表达式（若有）。它们不再处于顶层。
 		 */
 		locContext.isTopQual = false;
 		testexpr = process_sublinks_mutator(sublink->testexpr, &locContext);
 
 		/*
-		 * Now build the SubPlan node and make the expr to return.
+		 * 现在构建 SubPlan 节点并生成要返回的表达式。
 		 */
 		return make_subplan(context->root,
 							(Query *) sublink->subselect,
@@ -2253,11 +2128,10 @@ process_sublinks_mutator(Node *node, process_sublinks_context *context)
 	}
 
 	/*
-	 * Don't recurse into the arguments of an outer PHV, Aggref, GroupingFunc,
-	 * or ReturningExpr here.  Any SubLinks in the arguments have to be dealt
-	 * with at the outer query level; they'll be handled when build_subplan
-	 * collects the PHV, Aggref, GroupingFunc, or ReturningExpr into the
-	 * arguments to be passed down to the current subplan.
+	 * 此处不要递归进入外层 PHV、Aggref、GroupingFunc 或 ReturningExpr
+	 * 的参数中。参数中的任何 SubLink 都必须在外层查询层级处理；
+	 * 当 build_subplan 将 PHV、Aggref、GroupingFunc 或 ReturningExpr
+	 * 收集到要传递给当前子计划的 args 中时，会处理它们。
 	 */
 	if (IsA(node, PlaceHolderVar))
 	{
@@ -2281,34 +2155,31 @@ process_sublinks_mutator(Node *node, process_sublinks_context *context)
 	}
 
 	/*
-	 * We should never see a SubPlan expression in the input (since this is
-	 * the very routine that creates 'em to begin with).  We shouldn't find
-	 * ourselves invoked directly on a Query, either.
+	 * 输入中绝不应看到 SubPlan 表达式（因为这正是最初创建它们的例程）。
+	 * 我们也不应该直接在 Query 上被调用。
 	 */
 	Assert(!IsA(node, SubPlan));
 	Assert(!IsA(node, AlternativeSubPlan));
 	Assert(!IsA(node, Query));
 
 	/*
-	 * Because make_subplan() could return an AND or OR clause, we have to
-	 * take steps to preserve AND/OR flatness of a qual.  We assume the input
-	 * has been AND/OR flattened and so we need no recursion here.
+	 * 由于 make_subplan() 可能返回 AND 或 OR 子句，必须采取措施保持
+	 * qual 的 AND/OR 平坦性。我们假定输入已经过 AND/OR 扁平化，
+	 * 因此此处无需递归。
 	 *
-	 * (Due to the coding here, we will not get called on the List subnodes of
-	 * an AND; and the input is *not* yet in implicit-AND format.  So no check
-	 * is needed for a bare List.)
+	 * （由于这里的编码方式，我们不会在 AND 的 List 子节点上被调用；
+	 * 而且输入尚未转换为隐式 AND 格式。因此无需检查裸 List。）
 	 *
-	 * Anywhere within the top-level AND/OR clause structure, we can tell
-	 * make_subplan() that NULL and FALSE are interchangeable.  So isTopQual
-	 * propagates down in both cases.  (Note that this is unlike the meaning
-	 * of "top level qual" used in most other places in Postgres.)
+	 * 在顶层 AND/OR 子句结构中的任何位置，都可以告知 make_subplan()
+	 * NULL 与 FALSE 是可互换的。因此 isTopQual 在两种情况下都会向下传播。
+	 * （注意，这不同于 Postgres 大多数其他地方所使用的 "top level qual" 含义。）
 	 */
 	if (is_andclause(node))
 	{
 		List	   *newargs = NIL;
 		ListCell   *l;
 
-		/* Still at qual top-level */
+		/* 仍处于 qual 顶层 */
 		locContext.isTopQual = context->isTopQual;
 
 		foreach(l, ((BoolExpr *) node)->args)
@@ -2329,7 +2200,7 @@ process_sublinks_mutator(Node *node, process_sublinks_context *context)
 		List	   *newargs = NIL;
 		ListCell   *l;
 
-		/* Still at qual top-level */
+		/* 仍处于 qual 顶层 */
 		locContext.isTopQual = context->isTopQual;
 
 		foreach(l, ((BoolExpr *) node)->args)
@@ -2346,8 +2217,8 @@ process_sublinks_mutator(Node *node, process_sublinks_context *context)
 	}
 
 	/*
-	 * If we recurse down through anything other than an AND or OR node, we
-	 * are definitely not at top qual level anymore.
+	 * 如果通过除 AND 或 OR 节点以外的任何节点向下递归，我们绝对不再
+	 * 处于 qual 顶层了。
 	 */
 	locContext.isTopQual = false;
 
@@ -2357,16 +2228,15 @@ process_sublinks_mutator(Node *node, process_sublinks_context *context)
 }
 
 /*
- * SS_identify_outer_params - identify the Params available from outer levels
+ * SS_identify_outer_params - 识别来自外层查询层级的可用 Param
  *
- * This must be run after SS_replace_correlation_vars and SS_process_sublinks
- * processing is complete in a given query level as well as all of its
- * descendant levels (which means it's most practical to do it at the end of
- * processing the query level).  We compute the set of paramIds that outer
- * levels will make available to this level+descendants, and record it in
- * root->outer_params for use while computing extParam/allParam sets in final
- * plan cleanup.  (We can't just compute it then, because the upper levels'
- * plan_params lists are transient and will be gone by then.)
+ * 此函数必须在给定查询层级及其所有后代层级均完成
+ * SS_replace_correlation_vars 和 SS_process_sublinks 处理后运行
+ * （这意味着最实用的做法是在该查询层级处理结束时执行）。
+ * 我们计算外层将提供给本层级及后代的 paramId 集合，并将其记录在
+ * root->outer_params 中，供最终计划清理阶段计算 extParam/allParam
+ * 集合时使用。（不能等到那时再计算，因为上层的 plan_params 列表是
+ * 临时的，届时已经不存在。）
  */
 void
 SS_identify_outer_params(PlannerInfo *root)
@@ -2376,23 +2246,21 @@ SS_identify_outer_params(PlannerInfo *root)
 	ListCell   *l;
 
 	/*
-	 * If no parameters have been assigned anywhere in the tree, we certainly
-	 * don't need to do anything here.
+	 * 如果整棵树中任何地方都没有分配参数，此处当然无需做任何事。
 	 */
 	if (root->glob->paramExecTypes == NIL)
 		return;
 
 	/*
-	 * Scan all query levels above this one to see which parameters are due to
-	 * be available from them, either because lower query levels have
-	 * requested them (via plan_params) or because they will be available from
-	 * initPlans of those levels.
+	 * 扫描本层级之上的所有查询层级，查看哪些参数应由它们提供——
+	 * 要么是因为下层查询层级请求了它们（通过 plan_params），
+	 * 要么是因为它们将由这些层级的 InitPlan 提供。
 	 */
 	outer_params = NULL;
 	for (proot = root->parent_root; proot != NULL; proot = proot->parent_root)
 	{
 		/*
-		 * Include ordinary Var/PHV/Aggref/GroupingFunc/ReturningExpr params.
+		 * 包含普通的 Var/PHV/Aggref/GroupingFunc/ReturningExpr 参数。
 		 */
 		foreach(l, proot->plan_params)
 		{
@@ -2400,7 +2268,7 @@ SS_identify_outer_params(PlannerInfo *root)
 
 			outer_params = bms_add_member(outer_params, pitem->paramId);
 		}
-		/* Include any outputs of outer-level initPlans */
+		/* 包含外层 InitPlan 的所有输出 */
 		foreach(l, proot->init_plans)
 		{
 			SubPlan    *initsubplan = (SubPlan *) lfirst(l);
@@ -2411,7 +2279,7 @@ SS_identify_outer_params(PlannerInfo *root)
 				outer_params = bms_add_member(outer_params, lfirst_int(l2));
 			}
 		}
-		/* Include worktable ID, if a recursive query is being planned */
+		/* 如果正在规划递归查询，则包含工作表（worktable）ID */
 		if (proot->wt_param_id >= 0)
 			outer_params = bms_add_member(outer_params, proot->wt_param_id);
 	}
@@ -2419,18 +2287,16 @@ SS_identify_outer_params(PlannerInfo *root)
 }
 
 /*
- * SS_charge_for_initplans - account for initplans in Path costs & parallelism
+ * SS_charge_for_initplans - 在 Path 代价与并行性中计入 InitPlan
  *
- * If any initPlans have been created in the current query level, they will
- * get attached to the Plan tree created from whichever Path we select from
- * the given rel.  Increment all that rel's Paths' costs to account for them,
- * and if any of the initPlans are parallel-unsafe, mark all the rel's Paths
- * parallel-unsafe as well.
+ * 如果当前查询层级中创建了任何 InitPlan，它们将被附加到由给定关系
+ * 所选的任一 Path 创建的 Plan 树上。增加该关系所有 Path 的代价以计入
+ * 这些 InitPlan；如果有任何 InitPlan 是非并行安全的，则同时将该关系的
+ * 所有 Path 标记为非并行安全。
  *
- * This is separate from SS_attach_initplans because we might conditionally
- * create more initPlans during create_plan(), depending on which Path we
- * select.  However, Paths that would generate such initPlans are expected
- * to have included their cost and parallel-safety effects already.
+ * 这与 SS_attach_initplans 分开，因为我们在 create_plan() 期间可能
+ * 根据所选 Path 有条件地创建更多 InitPlan。不过，会生成此类 InitPlan
+ * 的 Path 应当已将它们的代价和并行安全影响计入在内。
  */
 void
 SS_charge_for_initplans(PlannerInfo *root, RelOptInfo *final_rel)
@@ -2439,19 +2305,19 @@ SS_charge_for_initplans(PlannerInfo *root, RelOptInfo *final_rel)
 	bool		unsafe_initplans;
 	ListCell   *lc;
 
-	/* Nothing to do if no initPlans */
+	/* 若无 InitPlan 则无需操作 */
 	if (root->init_plans == NIL)
 		return;
 
 	/*
-	 * Compute the cost increment just once, since it will be the same for all
-	 * Paths.  Also check for parallel-unsafe initPlans.
+	 * 只需计算一次代价增量，因为对所有 Path 它都是相同的。
+	 * 同时检查是否存在非并行安全的 InitPlan。
 	 */
 	SS_compute_initplan_cost(root->init_plans,
 							 &initplan_cost, &unsafe_initplans);
 
 	/*
-	 * Now adjust the costs and parallel_safe flags.
+	 * 现在调整代价和 parallel_safe 标志。
 	 */
 	foreach(lc, final_rel->pathlist)
 	{
@@ -2464,8 +2330,8 @@ SS_charge_for_initplans(PlannerInfo *root, RelOptInfo *final_rel)
 	}
 
 	/*
-	 * Adjust partial paths' costs too, or forget them entirely if we must
-	 * consider the rel parallel-unsafe.
+	 * 也调整部分路径的代价，或者如果必须将该关系视为非并行安全，
+	 * 则直接丢弃它们。
 	 */
 	if (unsafe_initplans)
 	{
@@ -2483,18 +2349,17 @@ SS_charge_for_initplans(PlannerInfo *root, RelOptInfo *final_rel)
 		}
 	}
 
-	/* We needn't do set_cheapest() here, caller will do it */
+	/* 此处无需调用 set_cheapest()，调用方会执行 */
 }
 
 /*
- * SS_compute_initplan_cost - count up the cost delta for some initplans
+ * SS_compute_initplan_cost - 计算一组 InitPlan 的代价增量
  *
- * The total cost returned in *initplan_cost_p should be added to both the
- * startup and total costs of the plan node the initplans get attached to.
- * We also report whether any of the initplans are not parallel-safe.
+ * *initplan_cost_p 中返回的总代价应同时加到所附加计划节点的启动代价
+ * 和总代价上。我们还会报告其中是否有任何 InitPlan 不是并行安全的。
  *
- * The primary user of this is SS_charge_for_initplans, but it's also
- * used in adjusting costs when we move initplans to another plan node.
+ * 主要使用者是 SS_charge_for_initplans，但在将 InitPlan 移动到另一个
+ * 计划节点时调整代价也会用到它。
  */
 void
 SS_compute_initplan_cost(List *init_plans,
@@ -2506,9 +2371,8 @@ SS_compute_initplan_cost(List *init_plans,
 	ListCell   *lc;
 
 	/*
-	 * We assume each initPlan gets run once during top plan startup.  This is
-	 * a conservative overestimate, since in fact an initPlan might be
-	 * executed later than plan startup, or even not at all.
+	 * 我们假定每个 InitPlan 在顶层计划启动期间运行一次。这是保守的高估，
+	 * 因为实际上 InitPlan 可能在计划启动之后才执行，甚至根本不会执行。
 	 */
 	initplan_cost = 0;
 	unsafe_initplans = false;
@@ -2525,17 +2389,16 @@ SS_compute_initplan_cost(List *init_plans,
 }
 
 /*
- * SS_attach_initplans - attach initplans to topmost plan node
+ * SS_attach_initplans - 将 InitPlan 附加到最顶层计划节点
  *
- * Attach any initplans created in the current query level to the specified
- * plan node, which should normally be the topmost node for the query level.
- * (In principle the initPlans could go in any node at or above where they're
- * referenced; but there seems no reason to put them any lower than the
- * topmost node, so we don't bother to track exactly where they came from.)
+ * 将当前查询层级中创建的所有 InitPlan 附加到指定的计划节点，
+ * 该节点通常应是该查询层级的最顶层节点。（原则上 InitPlan 可以放在
+ * 引用它们的任意节点处或其上方；但似乎没有理由放得比最顶层节点更低，
+ * 因此无需费心跟踪它们的精确来源位置。）
  *
- * We do not touch the plan node's cost or parallel_safe flag.  The initplans
- * must have been accounted for in SS_charge_for_initplans, or by any later
- * code that adds initplans via SS_make_initplan_from_plan.
+ * 我们不修改计划节点的代价或 parallel_safe 标志。这些 InitPlan
+ * 必须已在 SS_charge_for_initplans 中计入，或者由后续通过
+ * SS_make_initplan_from_plan 添加 InitPlan 的代码计入。
  */
 void
 SS_attach_initplans(PlannerInfo *root, Plan *plan)
@@ -2544,51 +2407,45 @@ SS_attach_initplans(PlannerInfo *root, Plan *plan)
 }
 
 /*
- * SS_finalize_plan - do final parameter processing for a completed Plan.
+ * SS_finalize_plan - 对已完成的 Plan 执行最终参数处理。
  *
- * This recursively computes the extParam and allParam sets for every Plan
- * node in the given plan tree.  (Oh, and RangeTblFunction.funcparams too.)
+ * 此函数递归计算给定计划树中每个 Plan 节点的 extParam 和 allParam 集合。
+ * （顺便也计算 RangeTblFunction.funcparams。）
  *
- * We assume that SS_finalize_plan has already been run on any initplans or
- * subplans the plan tree could reference.
+ * 假定计划树可能引用的所有 InitPlan 或子计划都已经运行过
+ * SS_finalize_plan。
  */
 void
 SS_finalize_plan(PlannerInfo *root, Plan *plan)
 {
-	/* No setup needed, just recurse through plan tree. */
+	/* 无需准备，直接递归遍历计划树。 */
 	(void) finalize_plan(root, plan, -1, root->outer_params, NULL);
 }
 
 /*
- * Recursive processing of all nodes in the plan tree
+ * 递归处理计划树中的所有节点
  *
- * gather_param is the rescan_param of an ancestral Gather/GatherMerge,
- * or -1 if there is none.
+ * gather_param 是祖先 Gather/GatherMerge 的 rescan_param；若无则为 -1。
  *
- * valid_params is the set of param IDs supplied by outer plan levels
- * that are valid to reference in this plan node or its children.
+ * valid_params 是由外层计划层级提供、可在此计划节点或其子节点中
+ * 合法引用的参数 ID 集合。
  *
- * scan_params is a set of param IDs to force scan plan nodes to reference.
- * This is for EvalPlanQual support, and is always NULL at the top of the
- * recursion.
+ * scan_params 是强制扫描计划节点引用的参数 ID 集合。
+ * 这用于支持 EvalPlanQual，在递归顶层始终为 NULL。
  *
- * The return value is the computed allParam set for the given Plan node.
- * This is just an internal notational convenience: we can add a child
- * plan's allParams to the set of param IDs of interest to this level
- * in the same statement that recurses to that child.
+ * 返回值是给定 Plan 节点计算出的 allParam 集合。这只是为了内部书写方便：
+ * 可以在递归调用子计划的同一条语句中，将子计划的 allParam 添加到
+ * 本层级关心的参数 ID 集合中。
  *
- * Do not scribble on caller's values of valid_params or scan_params!
+ * 不得修改调用方传入的 valid_params 或 scan_params！
  *
- * Note: although we attempt to deal with initPlans anywhere in the tree, the
- * logic is not really right.  The problem is that a plan node might return an
- * output Param of its initPlan as a targetlist item, in which case it's valid
- * for the parent plan level to reference that same Param; the parent's usage
- * will be converted into a Var referencing the child plan node by setrefs.c.
- * But this function would see the parent's reference as out of scope and
- * complain about it.  For now, this does not matter because the planner only
- * attaches initPlans to the topmost plan node in a query level, so the case
- * doesn't arise.  If we ever merge this processing into setrefs.c, maybe it
- * can be handled more cleanly.
+ * 注意：尽管我们试图处理树中任意位置的 InitPlan，但这里的逻辑并不完全正确。
+ * 问题在于，某个计划节点可能将其 InitPlan 的输出 Param 作为目标列表项返回，
+ * 此时父计划层级引用同一 Param 是合法的；父层的该引用将由 setrefs.c 转换为
+ * 引用子计划节点的 Var。但此函数会把父层的引用视为越界并报错。
+ * 就目前而言这不成问题，因为规划器只将 InitPlan 附加到查询层级的最顶层
+ * 计划节点，因此不会出现该情形。如果以后将此处理合并进 setrefs.c，
+ * 或许能更干净地处理它。
  */
 static Bitmapset *
 finalize_plan(PlannerInfo *root, Plan *plan,
@@ -2608,14 +2465,13 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 		return NULL;
 
 	context.root = root;
-	context.paramids = NULL;	/* initialize set to empty */
-	locally_added_param = -1;	/* there isn't one */
-	nestloop_params = NULL;		/* there aren't any */
+	context.paramids = NULL;	/* 初始化集合为空 */
+	locally_added_param = -1;	/* 不存在此类参数 */
+	nestloop_params = NULL;		/* 不存在此类参数 */
 
 	/*
-	 * Examine any initPlans to determine the set of external params they
-	 * reference and the set of output params they supply.  (We assume
-	 * SS_finalize_plan was run on them already.)
+	 * 检查所有 InitPlan，以确定它们引用的外部参数集合以及提供的输出参数集合。
+	 * （假定已对它们运行过 SS_finalize_plan。）
 	 */
 	initExtParam = initSetParam = NULL;
 	foreach(l, plan->initPlan)
@@ -2631,24 +2487,23 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 		}
 	}
 
-	/* Any setParams are validly referenceable in this node and children */
+	/* 所有 setParam 都可以在本节点及其子节点中合法引用 */
 	if (initSetParam)
 		valid_params = bms_union(valid_params, initSetParam);
 
 	/*
-	 * When we call finalize_primnode, context.paramids sets are automatically
-	 * merged together.  But when recursing to self, we have to do it the hard
-	 * way.  We want the paramids set to include params in subplans as well as
-	 * at this level.
+	 * 调用 finalize_primnode 时，context.paramids 集合会自动合并在一起。
+	 * 但在递归调用自身时，必须手动合并。我们希望 paramids 集合同时包含
+	 * 子计划中以及本层级的参数。
 	 */
 
-	/* Find params in targetlist and qual */
+	/* 查找目标列表和 qual 中的参数 */
 	finalize_primnode((Node *) plan->targetlist, &context);
 	finalize_primnode((Node *) plan->qual, &context);
 
 	/*
-	 * If it's a parallel-aware scan node, mark it as dependent on the parent
-	 * Gather/GatherMerge's rescan Param.
+	 * 如果是并行感知（parallel-aware）扫描节点，将其标记为依赖父
+	 * Gather/GatherMerge 的 rescan Param。
 	 */
 	if (plan->parallel_aware)
 	{
@@ -2658,7 +2513,7 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 			bms_add_member(context.paramids, gather_param);
 	}
 
-	/* Check additional node-type-specific fields */
+	/* 检查特定节点类型的附加字段 */
 	switch (nodeTag(plan))
 	{
 		case T_Result:
@@ -2683,9 +2538,8 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 							  &context);
 
 			/*
-			 * we need not look at indexqualorig, since it will have the same
-			 * param references as indexqual.  Likewise, we can ignore
-			 * indexorderbyorig.
+			 * 无需查看 indexqualorig，因为它的参数引用与 indexqual 相同。
+			 * 同样，可以忽略 indexorderbyorig。
 			 */
 			context.paramids = bms_add_members(context.paramids, scan_params);
 			break;
@@ -2699,7 +2553,7 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 							  &context);
 
 			/*
-			 * we need not look at indextlist, since it cannot contain Params.
+			 * 无需查看 indextlist，因为它不可能包含 Param。
 			 */
 			context.paramids = bms_add_members(context.paramids, scan_params);
 			break;
@@ -2709,8 +2563,7 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 							  &context);
 
 			/*
-			 * we need not look at indexqualorig, since it will have the same
-			 * param references as indexqual.
+			 * 无需查看 indexqualorig，因为它的参数引用与 indexqual 相同。
 			 */
 			break;
 
@@ -2738,7 +2591,7 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 				RelOptInfo *rel;
 				Bitmapset  *subquery_params;
 
-				/* We must run finalize_plan on the subquery */
+				/* 必须对子查询运行 finalize_plan */
 				rel = find_base_rel(root, sscan->scan.scanrelid);
 				subquery_params = rel->subroot->outer_params;
 				if (gather_param >= 0)
@@ -2747,10 +2600,10 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 				finalize_plan(rel->subroot, sscan->subplan, gather_param,
 							  subquery_params, NULL);
 
-				/* Now we can add its extParams to the parent's params */
+				/* 现在可以将其 extParam 添加到父节点的参数中 */
 				context.paramids = bms_add_members(context.paramids,
 												   sscan->subplan->extParam);
-				/* We need scan_params too, though */
+				/* 不过我们也需要 scan_params */
 				context.paramids = bms_add_members(context.paramids,
 												   scan_params);
 			}
@@ -2762,10 +2615,8 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 				ListCell   *lc;
 
 				/*
-				 * Call finalize_primnode independently on each function
-				 * expression, so that we can record which params are
-				 * referenced in each, in order to decide which need
-				 * re-evaluating during rescan.
+				 * 对每个函数表达式独立调用 finalize_primnode，以便记录每个函数中
+				 * 引用了哪些参数，从而决定在重新扫描期间需要重新求值哪些函数。
 				 */
 				foreach(lc, fscan->functions)
 				{
@@ -2777,10 +2628,10 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 
 					finalize_primnode(rtfunc->funcexpr, &funccontext);
 
-					/* remember results for execution */
+					/* 保存结果供执行阶段使用 */
 					rtfunc->funcparams = funccontext.paramids;
 
-					/* add the function's params to the overall set */
+					/* 将函数的参数添加到总体集合中 */
 					context.paramids = bms_add_members(context.paramids,
 													   funccontext.paramids);
 				}
@@ -2805,20 +2656,17 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 		case T_CteScan:
 			{
 				/*
-				 * You might think we should add the node's cteParam to
-				 * paramids, but we shouldn't because that param is just a
-				 * linkage mechanism for multiple CteScan nodes for the same
-				 * CTE; it is never used for changed-param signaling.  What we
-				 * have to do instead is to find the referenced CTE plan and
-				 * incorporate its external paramids, so that the correct
-				 * things will happen if the CTE references outer-level
-				 * variables.  See test cases for bug #4902.  (We assume
-				 * SS_finalize_plan was run on the CTE plan already.)
+				 * 你可能以为应当将该节点的 cteParam 添加到 paramids 中，
+				 * 但实际上不应如此，因为该参数只是同一 CTE 的多个 CteScan 节点之间
+				 * 的链接机制；它绝不用于参数变更信号传递。相反，我们必须找到所引用的
+				 * CTE 计划并并入其外部 paramid，以便在 CTE 引用外层变量时发生正确的
+				 * 行为。参见缺陷 #4902 的测试用例。（假定已对 CTE 计划运行过
+				 * SS_finalize_plan。）
 				 */
 				int			plan_id = ((CteScan *) plan)->ctePlanId;
 				Plan	   *cteplan;
 
-				/* so, do this ... */
+				/* 因此，这样做... */
 				if (plan_id < 1 || plan_id > list_length(root->glob->subplans))
 					elog(ERROR, "could not find plan for CteScan referencing plan ID %d",
 						 plan_id);
@@ -2827,7 +2675,7 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 					bms_add_members(context.paramids, cteplan->extParam);
 
 #ifdef NOT_USED
-				/* ... but not this */
+				/* ... 而不是这样做 */
 				context.paramids =
 					bms_add_member(context.paramids,
 								   ((CteScan *) plan)->cteParam);
@@ -2858,7 +2706,7 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 				finalize_primnode((Node *) fscan->fdw_recheck_quals,
 								  &context);
 
-				/* We assume fdw_scan_tlist cannot contain Params */
+				/* 假定 fdw_scan_tlist 不可能包含 Param */
 				context.paramids = bms_add_members(context.paramids,
 												   scan_params);
 			}
@@ -2871,11 +2719,11 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 
 				finalize_primnode((Node *) cscan->custom_exprs,
 								  &context);
-				/* We assume custom_scan_tlist cannot contain Params */
+				/* 假定 custom_scan_tlist 不可能包含 Param */
 				context.paramids =
 					bms_add_members(context.paramids, scan_params);
 
-				/* child nodes if any */
+				/* 子节点（若有） */
 				foreach(lc, cscan->custom_plans)
 				{
 					context.paramids =
@@ -2893,7 +2741,7 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 			{
 				ModifyTable *mtplan = (ModifyTable *) plan;
 
-				/* Force descendant scan nodes to reference epqParam */
+				/* 强制后代扫描节点引用 epqParam */
 				locally_added_param = mtplan->epqParam;
 				valid_params = bms_add_member(bms_copy(valid_params),
 											  locally_added_param);
@@ -2905,7 +2753,7 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 								  &context);
 				finalize_primnode((Node *) mtplan->onConflictWhere,
 								  &context);
-				/* exclRelTlist contains only Vars, doesn't need examination */
+				/* exclRelTlist 仅包含 Var，无需检查 */
 			}
 			break;
 
@@ -2973,7 +2821,7 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 			{
 				finalize_primnode((Node *) ((Join *) plan)->joinqual,
 								  &context);
-				/* collect set of params that will be passed to right child */
+				/* 收集将传递给右子节点的参数集合 */
 				foreach(l, ((NestLoop *) plan)->nestParams)
 				{
 					NestLoopParam *nlp = (NestLoopParam *) lfirst(l);
@@ -3011,15 +2859,15 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 			break;
 
 		case T_RecursiveUnion:
-			/* child nodes are allowed to reference wtParam */
+			/* 子节点允许引用 wtParam */
 			locally_added_param = ((RecursiveUnion *) plan)->wtParam;
 			valid_params = bms_add_member(bms_copy(valid_params),
 										  locally_added_param);
-			/* wtParam does *not* get added to scan_params */
+			/* wtParam 不会添加到 scan_params 中 */
 			break;
 
 		case T_LockRows:
-			/* Force descendant scan nodes to reference epqParam */
+			/* 强制后代扫描节点引用 epqParam */
 			locally_added_param = ((LockRows *) plan)->epqParam;
 			valid_params = bms_add_member(bms_copy(valid_params),
 										  locally_added_param);
@@ -3032,8 +2880,8 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 				Agg		   *agg = (Agg *) plan;
 
 				/*
-				 * AGG_HASHED plans need to know which Params are referenced
-				 * in aggregate calls.  Do a separate scan to identify them.
+				 * AGG_HASHED 计划需要知道聚合调用中引用了哪些 Param。
+				 * 执行单独的扫描以识别它们。
 				 */
 				if (agg->aggstrategy == AGG_HASHED)
 				{
@@ -3058,7 +2906,7 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 			break;
 
 		case T_Gather:
-			/* child nodes are allowed to reference rescan_param, if any */
+			/* 子节点允许引用 rescan_param（若有） */
 			locally_added_param = ((Gather *) plan)->rescan_param;
 			if (locally_added_param >= 0)
 			{
@@ -3066,19 +2914,18 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 											  locally_added_param);
 
 				/*
-				 * We currently don't support nested Gathers.  The issue so
-				 * far as this function is concerned would be how to identify
-				 * which child nodes depend on which Gather.
+				 * 目前不支持嵌套 Gather。就此函数而言，问题在于如何识别
+				 * 哪些子节点依赖于哪个 Gather。
 				 */
 				Assert(gather_param < 0);
-				/* Pass down rescan_param to child parallel-aware nodes */
+				/* 将 rescan_param 向下传递给子并行感知节点 */
 				gather_param = locally_added_param;
 			}
-			/* rescan_param does *not* get added to scan_params */
+			/* rescan_param 不会添加到 scan_params 中 */
 			break;
 
 		case T_GatherMerge:
-			/* child nodes are allowed to reference rescan_param, if any */
+			/* 子节点允许引用 rescan_param（若有） */
 			locally_added_param = ((GatherMerge *) plan)->rescan_param;
 			if (locally_added_param >= 0)
 			{
@@ -3086,15 +2933,14 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 											  locally_added_param);
 
 				/*
-				 * We currently don't support nested Gathers.  The issue so
-				 * far as this function is concerned would be how to identify
-				 * which child nodes depend on which Gather.
+				 * 目前不支持嵌套 Gather。就此函数而言，问题在于如何识别
+				 * 哪些子节点依赖于哪个 Gather。
 				 */
 				Assert(gather_param < 0);
-				/* Pass down rescan_param to child parallel-aware nodes */
+				/* 将 rescan_param 向下传递给子并行感知节点 */
 				gather_param = locally_added_param;
 			}
-			/* rescan_param does *not* get added to scan_params */
+			/* rescan_param 不会添加到 scan_params 中 */
 			break;
 
 		case T_Memoize:
@@ -3109,7 +2955,7 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 		case T_Unique:
 		case T_SetOp:
 		case T_Group:
-			/* no node-type-specific fields need fixing */
+			/* 没有特定节点类型的字段需要修复 */
 			break;
 
 		default:
@@ -3117,7 +2963,7 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 				 (int) nodeTag(plan));
 	}
 
-	/* Process left and right child plans, if any */
+	/* 处理左子计划和右子计划（若有） */
 	child_params = finalize_plan(root,
 								 plan->lefttree,
 								 gather_param,
@@ -3127,19 +2973,19 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 
 	if (nestloop_params)
 	{
-		/* right child can reference nestloop_params as well as valid_params */
+		/* 右子节点既可引用 valid_params 也可引用 nestloop_params */
 		child_params = finalize_plan(root,
 									 plan->righttree,
 									 gather_param,
 									 bms_union(nestloop_params, valid_params),
 									 scan_params);
-		/* ... and they don't count as parameters used at my level */
+		/* ... 且它们不计作本层级使用的参数 */
 		child_params = bms_difference(child_params, nestloop_params);
 		bms_free(nestloop_params);
 	}
 	else
 	{
-		/* easy case */
+		/* 简单情形 */
 		child_params = finalize_plan(root,
 									 plan->righttree,
 									 gather_param,
@@ -3149,10 +2995,9 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 	context.paramids = bms_add_members(context.paramids, child_params);
 
 	/*
-	 * Any locally generated parameter doesn't count towards its generating
-	 * plan node's external dependencies.  (Note: if we changed valid_params
-	 * and/or scan_params, we leak those bitmapsets; not worth the notational
-	 * trouble to clean them up.)
+	 * 任何局部生成的参数都不计入生成它的计划节点的外部依赖。
+	 * （注意：如果修改了 valid_params 和/或 scan_params，这些位图集合会泄漏；
+	 * 为了清理它们而在书写上大费周章并不值得。）
 	 */
 	if (locally_added_param >= 0)
 	{
@@ -3160,33 +3005,32 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 										  locally_added_param);
 	}
 
-	/* Now we have all the paramids referenced in this node and children */
+	/* 现在已得到本节点及子节点中引用的全部 paramid */
 
 	if (!bms_is_subset(context.paramids, valid_params))
 		elog(ERROR, "plan should not reference subplan's variable");
 
 	/*
-	 * The plan node's allParam and extParam fields should include all its
-	 * referenced paramids, plus contributions from any child initPlans.
-	 * However, any setParams of the initPlans should not be present in the
-	 * parent node's extParams, only in its allParams.  (It's possible that
-	 * some initPlans have extParams that are setParams of other initPlans.)
+	 * 计划节点的 allParam 和 extParam 字段应包含它引用的全部 paramid，
+	 * 外加所有子 InitPlan 的贡献。不过，InitPlan 的任何 setParam
+	 * 不应出现在父节点的 extParam 中，而只能出现在 allParam 中。
+	 * （某些 InitPlan 的 extParam 可能是其他 InitPlan 的 setParam。）
 	 */
 
-	/* allParam must include initplans' extParams and setParams */
+	/* allParam 必须包含 InitPlan 的 extParam 和 setParam */
 	plan->allParam = bms_union(context.paramids, initExtParam);
 	plan->allParam = bms_add_members(plan->allParam, initSetParam);
-	/* extParam must include any initplan extParams */
+	/* extParam 必须包含所有 InitPlan 的 extParam */
 	plan->extParam = bms_union(context.paramids, initExtParam);
-	/* but not any initplan setParams */
+	/* 但不包含任何 InitPlan 的 setParam */
 	plan->extParam = bms_del_members(plan->extParam, initSetParam);
 
 	return plan->allParam;
 }
 
 /*
- * finalize_primnode: add IDs of all PARAM_EXEC params that appear (or will
- * appear) in the given expression tree to the result set.
+ * finalize_primnode：将给定表达式树中出现（或将要出现）的所有
+ * PARAM_EXEC 参数 ID 添加到结果集合中。
  */
 static bool
 finalize_primnode(Node *node, finalize_primnode_context *context)
@@ -3201,17 +3045,15 @@ finalize_primnode(Node *node, finalize_primnode_context *context)
 
 			context->paramids = bms_add_member(context->paramids, paramid);
 		}
-		return false;			/* no more to do here */
+		return false;			/* 此处无需继续处理 */
 	}
 	else if (IsA(node, Aggref))
 	{
 		/*
-		 * Check to see if the aggregate will be replaced by a Param
-		 * referencing a subquery output during setrefs.c.  If so, we must
-		 * account for that Param here.  (For various reasons, it's not
-		 * convenient to perform that substitution earlier than setrefs.c, nor
-		 * to perform this processing after setrefs.c.  Thus we need a wart
-		 * here.)
+		 * 检查该聚合在 setrefs.c 期间是否会被替换为引用子查询输出的 Param。
+		 * 若是，则必须在此处计入该 Param。（由于各种原因，既不便在 setrefs.c
+		 * 之前执行该替换，也不便在 setrefs.c 之后执行此处理。因此此处需要
+		 * 这样一个小补丁。）
 		 */
 		Aggref	   *aggref = (Aggref *) node;
 		Param	   *aggparam;
@@ -3229,16 +3071,14 @@ finalize_primnode(Node *node, finalize_primnode_context *context)
 		ListCell   *lc;
 		Bitmapset  *subparamids;
 
-		/* Recurse into the testexpr, but not into the Plan */
+		/* 递归进入 testexpr，但不进入 Plan */
 		finalize_primnode(subplan->testexpr, context);
 
 		/*
-		 * Remove any param IDs of output parameters of the subplan that were
-		 * referenced in the testexpr.  These are not interesting for
-		 * parameter change signaling since we always re-evaluate the subplan.
-		 * Note that this wouldn't work too well if there might be uses of the
-		 * same param IDs elsewhere in the plan, but that can't happen because
-		 * generate_new_exec_param never tries to merge params.
+		 * 移除在 testexpr 中引用的任何子计划输出参数 ID。这些参数与参数变更
+		 * 信号传递无关，因为我们总是重新求值该子计划。注意，如果同一参数 ID
+		 * 可能在计划的其他地方使用，这种做法就不太行得通；但这种情况不可能发生，
+		 * 因为 generate_new_exec_param 从不尝试合并参数。
 		 */
 		foreach(lc, subplan->paramIds)
 		{
@@ -3246,13 +3086,12 @@ finalize_primnode(Node *node, finalize_primnode_context *context)
 											   lfirst_int(lc));
 		}
 
-		/* Also examine args list */
+		/* 同时检查 args 列表 */
 		finalize_primnode((Node *) subplan->args, context);
 
 		/*
-		 * Add params needed by the subplan to paramids, but excluding those
-		 * we will pass down to it.  (We assume SS_finalize_plan was run on
-		 * the subplan already.)
+		 * 将子计划所需的参数添加到 paramids 中，但排除我们将向下传递给它的
+		 * 参数。（假定已对该子计划运行过 SS_finalize_plan。）
 		 */
 		subparamids = bms_copy(plan->extParam);
 		foreach(lc, subplan->parParam)
@@ -3261,15 +3100,14 @@ finalize_primnode(Node *node, finalize_primnode_context *context)
 		}
 		context->paramids = bms_join(context->paramids, subparamids);
 
-		return false;			/* no more to do here */
+		return false;			/* 此处无需继续处理 */
 	}
 	return expression_tree_walker(node, finalize_primnode, context);
 }
 
 /*
- * finalize_agg_primnode: find all Aggref nodes in the given expression tree,
- * and add IDs of all PARAM_EXEC params appearing within their aggregated
- * arguments to the result set.
+ * finalize_agg_primnode：查找给定表达式树中的所有 Aggref 节点，
+ * 并将出现在其被聚合参数中的所有 PARAM_EXEC 参数 ID 添加到结果集合中。
  */
 static bool
 finalize_agg_primnode(Node *node, finalize_primnode_context *context)
@@ -3280,22 +3118,21 @@ finalize_agg_primnode(Node *node, finalize_primnode_context *context)
 	{
 		Aggref	   *agg = (Aggref *) node;
 
-		/* we should not consider the direct arguments, if any */
+		/* 不应考虑直接参数（若有） */
 		finalize_primnode((Node *) agg->args, context);
 		finalize_primnode((Node *) agg->aggfilter, context);
-		return false;			/* there can't be any Aggrefs below here */
+		return false;			/* 此处下方不可能有任何 Aggref */
 	}
 	return expression_tree_walker(node, finalize_agg_primnode, context);
 }
 
 /*
- * SS_make_initplan_output_param - make a Param for an initPlan's output
+ * SS_make_initplan_output_param - 为 InitPlan 的输出创建一个 Param
  *
- * The plan is expected to return a scalar value of the given type/collation.
+ * 该计划预期返回给定类型/排序规则的标量值。
  *
- * Note that in some cases the initplan may not ever appear in the finished
- * plan tree.  If that happens, we'll have wasted a PARAM_EXEC slot, which
- * is no big deal.
+ * 注意，在某些情况下，该 InitPlan 可能根本不会出现在最终计划树中。
+ * 如果发生这种情况，只是浪费了一个 PARAM_EXEC 槽，没什么大不了的。
  */
 Param *
 SS_make_initplan_output_param(PlannerInfo *root,
@@ -3307,11 +3144,11 @@ SS_make_initplan_output_param(PlannerInfo *root,
 }
 
 /*
- * SS_make_initplan_from_plan - given a plan tree, make it an InitPlan
+ * SS_make_initplan_from_plan - 给定一个计划树，将其制作成 InitPlan
  *
- * We build an EXPR_SUBLINK SubPlan node and put it into the initplan
- * list for the outer query level.  A Param that represents the initplan's
- * output has already been assigned using SS_make_initplan_output_param.
+ * 我们构建一个 EXPR_SUBLINK SubPlan 节点，并将其放入外层查询层级的
+ * InitPlan 列表中。表示该 InitPlan 输出的 Param 已通过
+ * SS_make_initplan_output_param 预先分配。
  */
 void
 SS_make_initplan_from_plan(PlannerInfo *root,
@@ -3321,20 +3158,19 @@ SS_make_initplan_from_plan(PlannerInfo *root,
 	SubPlan    *node;
 
 	/*
-	 * Add the subplan and its PlannerInfo, as well as a dummy path entry, to
-	 * the global lists.  Ideally we'd save a real path, but right now our
-	 * sole caller doesn't build a path that exactly matches the plan.  Since
-	 * we're not currently going to need the path for an initplan, it's not
-	 * worth requiring construction of such a path.
+	 * 将子计划及其 PlannerInfo 以及一个占位路径条目添加到全局列表中。
+	 * 理想情况下应该保存真正的路径，但目前唯一的调用方没有构建与该计划
+	 * 精确匹配的路径。由于目前不需要 InitPlan 的路径，不值得强制要求
+	 * 构造这样的路径。
 	 */
 	root->glob->subplans = lappend(root->glob->subplans, plan);
 	root->glob->subpaths = lappend(root->glob->subpaths, NULL);
 	root->glob->subroots = lappend(root->glob->subroots, subroot);
 
 	/*
-	 * Create a SubPlan node and add it to the outer list of InitPlans. Note
-	 * it has to appear after any other InitPlans it might depend on (see
-	 * comments in ExecReScan).
+	 * 创建一个 SubPlan 节点，并将其添加到外层 InitPlan 列表中。
+	 * 注意，它必须出现在它可能依赖的任何其他 InitPlan 之后
+	 * （参见 ExecReScan 中的注释）。
 	 */
 	node = makeNode(SubPlan);
 	node->subLinkType = EXPR_SUBLINK;
@@ -3349,16 +3185,16 @@ SS_make_initplan_from_plan(PlannerInfo *root,
 	root->init_plans = lappend(root->init_plans, node);
 
 	/*
-	 * The node can't have any inputs (since it's an initplan), so the
-	 * parParam and args lists remain empty.
+	 * 该节点不能有任何输入（因为它是 InitPlan），因此 parParam 和 args
+	 * 列表保持为空。
 	 */
 
-	/* Set costs of SubPlan using info from the plan tree */
+	/* 使用计划树中的信息设置 SubPlan 的代价 */
 	cost_subplan(subroot, node, plan);
 }
 
 /*
- * Get a string equivalent of a given subLinkType.
+ * 获取给定 subLinkType 的等效字符串。
  */
 static const char *
 sublinktype_to_string(SubLinkType subLinkType)

@@ -11,7 +11,7 @@
  */
 
 /*
- * contributed by:
+ * 贡献者：
  * =*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=
  * *  Martin Utesch				 * Institute of Automatic Control	   *
  * =							 = University of Mining and Technology =
@@ -19,18 +19,18 @@
  * =*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=
  */
 
-/* this is adopted from D. Whitley's Genitor algorithm */
+/* 本代码改编自 D. Whitley 的 Genitor 算法 */
 
 /*************************************************************/
 /*															 */
-/*	Copyright (c) 1990										 */
-/*	Darrell L. Whitley										 */
-/*	Computer Science Department								 */
-/*	Colorado State University								 */
+/* Copyright (c) 1990 */
+/* Darrell L. Whitley */
+/* Computer Science Department */
+/* Colorado State University */
 /*															 */
-/*	Permission is hereby granted to copy all or any part of  */
-/*	this program for free distribution.   The author's name  */
-/*	and this copyright notice must be included in any copy.  */
+/* 版权声明：Permission is hereby granted to copy all or any part of */
+/* 版权声明：this program for free distribution.   The author's name */
+/* 版权声明：and this copyright notice must be included in any copy. */
 /*															 */
 /*************************************************************/
 
@@ -40,8 +40,7 @@
 /*
  * geqo_copy
  *
- *	 copies one gene to another
- *
+ * 	 将一个基因拷贝到另一个基因
  */
 void
 geqo_copy(PlannerInfo *root, Chromosome *chromo1, Chromosome *chromo2,

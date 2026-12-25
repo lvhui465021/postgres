@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * nodeTableFuncscan.c
- *	  Support routines for scanning RangeTableFunc (XMLTABLE like functions).
+ * 	  用于扫描 RangeTableFunc（类似 XMLTABLE 的函数）的支持例程。
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -13,12 +13,12 @@
  *-------------------------------------------------------------------------
  */
 /*
- * INTERFACE ROUTINES
- *		ExecTableFuncScan		scans a function.
- *		ExecFunctionNext		retrieve next tuple in sequential order.
- *		ExecInitTableFuncScan	creates and initializes a TableFuncscan node.
- *		ExecEndTableFuncScan		releases any storage allocated.
- *		ExecReScanTableFuncScan rescans the function
+ * 接口例程
+ * 		ExecTableFuncScan		扫描函数。
+ * 		ExecFunctionNext		按顺序获取下一个元组。
+ * 		ExecInitTableFuncScan	创建并初始化 TableFuncscan 节点。
+ * 		ExecEndTableFuncScan		释放已分配的任何存储空间。
+ * 		ExecReScanTableFuncScan 重新扫描该函数。
  */
 #include "postgres.h"
 
@@ -42,13 +42,13 @@ static void tfuncInitialize(TableFuncScanState *tstate, ExprContext *econtext, D
 static void tfuncLoadRows(TableFuncScanState *tstate, ExprContext *econtext);
 
 /* ----------------------------------------------------------------
- *						Scan Support
+ * 						扫描支持
  * ----------------------------------------------------------------
  */
 /* ----------------------------------------------------------------
- *		TableFuncNext
+ * 		TableFuncNext
  *
- *		This is a workhorse for ExecTableFuncScan
+ * 		这是 ExecTableFuncScan 的核心执行函数
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -59,14 +59,14 @@ TableFuncNext(TableFuncScanState *node)
 	scanslot = node->ss.ss_ScanTupleSlot;
 
 	/*
-	 * If first time through, read all tuples from function and put them in a
-	 * tuplestore. Subsequent calls just fetch tuples from tuplestore.
+	 * 如果是首次执行，从函数读取所有元组并放入 tuplestore 中。
+	 * 后续调用只需从 tuplestore 中获取元组即可。
 	 */
 	if (node->tupstore == NULL)
 		tfuncFetchRows(node, node->ss.ps.ps_ExprContext);
 
 	/*
-	 * Get the next tuple from tuplestore.
+	 * 从 tuplestore 获取下一个元组。
 	 */
 	(void) tuplestore_gettupleslot(node->tupstore,
 								   true,
@@ -76,22 +76,20 @@ TableFuncNext(TableFuncScanState *node)
 }
 
 /*
- * TableFuncRecheck -- access method routine to recheck a tuple in EvalPlanQual
+ * TableFuncRecheck -- 在 EvalPlanQual 中重新检查元组的访问方法例程
  */
 static bool
 TableFuncRecheck(TableFuncScanState *node, TupleTableSlot *slot)
 {
-	/* nothing to check */
+	/* 无需检查 */
 	return true;
 }
 
 /* ----------------------------------------------------------------
- *		ExecTableFuncScan(node)
+ * 		ExecTableFuncScan(node)
  *
- *		Scans the function sequentially and returns the next qualifying
- *		tuple.
- *		We call the ExecScan() routine and pass it the appropriate
- *		access method functions.
+ * 		按顺序扫描函数并返回下一个满足条件的元组。
+ * 		我们调用 ExecScan() 例程并向其传递适当的访问方法函数。
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -105,7 +103,7 @@ ExecTableFuncScan(PlanState *pstate)
 }
 
 /* ----------------------------------------------------------------
- *		ExecInitTableFuncScan
+ * 		ExecInitTableFuncScan
  * ----------------------------------------------------------------
  */
 TableFuncScanState *
@@ -116,17 +114,17 @@ ExecInitTableFuncScan(TableFuncScan *node, EState *estate, int eflags)
 	TupleDesc	tupdesc;
 	int			i;
 
-	/* check for unsupported flags */
+	/* 检查不支持的标志 */
 	Assert(!(eflags & EXEC_FLAG_MARK));
 
 	/*
-	 * TableFuncscan should not have any children.
+	 * TableFuncscan 不应有任何子节点。
 	 */
 	Assert(outerPlan(node) == NULL);
 	Assert(innerPlan(node) == NULL);
 
 	/*
-	 * create new ScanState for node
+	 * 为节点创建新的 ScanState
 	 */
 	scanstate = makeNode(TableFuncScanState);
 	scanstate->ss.ps.plan = (Plan *) node;
@@ -134,36 +132,36 @@ ExecInitTableFuncScan(TableFuncScan *node, EState *estate, int eflags)
 	scanstate->ss.ps.ExecProcNode = ExecTableFuncScan;
 
 	/*
-	 * Miscellaneous initialization
+	 * 杂项初始化
 	 *
-	 * create expression context for node
+	 * 为节点创建表达式上下文
 	 */
 	ExecAssignExprContext(estate, &scanstate->ss.ps);
 
 	/*
-	 * initialize source tuple type
+	 * 初始化源元组类型
 	 */
 	tupdesc = BuildDescFromLists(tf->colnames,
 								 tf->coltypes,
 								 tf->coltypmods,
 								 tf->colcollations);
-	/* and the corresponding scan slot */
+	/* 以及对应的扫描槽 */
 	ExecInitScanTupleSlot(estate, &scanstate->ss, tupdesc,
 						  &TTSOpsMinimalTuple, 0);
 
 	/*
-	 * Initialize result type and projection.
+	 * 初始化结果类型和投影。
 	 */
 	ExecInitResultTypeTL(&scanstate->ss.ps);
 	ExecAssignScanProjectionInfo(&scanstate->ss);
 
 	/*
-	 * initialize child expressions
+	 * 初始化子表达式
 	 */
 	scanstate->ss.ps.qual =
 		ExecInitQual(node->scan.plan.qual, &scanstate->ss.ps);
 
-	/* Only XMLTABLE and JSON_TABLE are supported currently */
+	/* 目前仅支持 XMLTABLE 和 JSON_TABLE */
 	scanstate->routine =
 		tf->functype == TFT_XMLTABLE ? &XmlTableRoutine : &JsonbTableRoutine;
 
@@ -171,7 +169,7 @@ ExecInitTableFuncScan(TableFuncScan *node, EState *estate, int eflags)
 		AllocSetContextCreate(CurrentMemoryContext,
 							  "TableFunc per value context",
 							  ALLOCSET_DEFAULT_SIZES);
-	scanstate->opaque = NULL;	/* initialized at runtime */
+	scanstate->opaque = NULL;	/* 在运行时初始化 */
 
 	scanstate->ns_names = tf->ns_names;
 
@@ -192,12 +190,12 @@ ExecInitTableFuncScan(TableFuncScan *node, EState *estate, int eflags)
 
 	scanstate->notnulls = tf->notnulls;
 
-	/* these are allocated now and initialized later */
+	/* 这些现已分配，稍后初始化 */
 	scanstate->in_functions = palloc_array(FmgrInfo, tupdesc->natts);
 	scanstate->typioparams = palloc_array(Oid, tupdesc->natts);
 
 	/*
-	 * Fill in the necessary fmgr infos.
+	 * 填充所需的 fmgr 信息。
 	 */
 	for (i = 0; i < tupdesc->natts; i++)
 	{
@@ -212,16 +210,16 @@ ExecInitTableFuncScan(TableFuncScan *node, EState *estate, int eflags)
 }
 
 /* ----------------------------------------------------------------
- *		ExecEndTableFuncScan
+ * 		ExecEndTableFuncScan
  *
- *		frees any storage allocated through C routines.
+ * 		释放通过 C 例程分配的任何存储空间。
  * ----------------------------------------------------------------
  */
 void
 ExecEndTableFuncScan(TableFuncScanState *node)
 {
 	/*
-	 * Release tuplestore resources
+	 * 释放 tuplestore 资源
 	 */
 	if (node->tupstore != NULL)
 		tuplestore_end(node->tupstore);
@@ -229,9 +227,9 @@ ExecEndTableFuncScan(TableFuncScanState *node)
 }
 
 /* ----------------------------------------------------------------
- *		ExecReScanTableFuncScan
+ * 		ExecReScanTableFuncScan
  *
- *		Rescans the relation.
+ * 		重新扫描关系。
  * ----------------------------------------------------------------
  */
 void
@@ -244,7 +242,7 @@ ExecReScanTableFuncScan(TableFuncScanState *node)
 	ExecScanReScan(&node->ss);
 
 	/*
-	 * Recompute when parameters are changed.
+	 * 参数变更时重新计算。
 	 */
 	if (chgparam)
 	{
@@ -260,9 +258,9 @@ ExecReScanTableFuncScan(TableFuncScanState *node)
 }
 
 /* ----------------------------------------------------------------
- *		tfuncFetchRows
+ * 		tfuncFetchRows
  *
- *		Read rows from a TableFunc producer
+ * 		从 TableFunc 生产者读取行
  * ----------------------------------------------------------------
  */
 static void
@@ -275,18 +273,15 @@ tfuncFetchRows(TableFuncScanState *tstate, ExprContext *econtext)
 
 	Assert(tstate->opaque == NULL);
 
-	/* build tuplestore for the result */
+	/* 为结果构建 tuplestore */
 	oldcxt = MemoryContextSwitchTo(econtext->ecxt_per_query_memory);
 	tstate->tupstore = tuplestore_begin_heap(false, false, work_mem);
 
 	/*
-	 * Each call to fetch a new set of rows - of which there may be very many
-	 * if XMLTABLE or JSON_TABLE is being used in a lateral join - will
-	 * allocate a possibly substantial amount of memory, so we cannot use the
-	 * per-query context here. perTableCxt now serves the same function as
-	 * "argcontext" does in FunctionScan - a place to store per-one-call (i.e.
-	 * one result table) lifetime data (as opposed to per-query or
-	 * per-result-tuple).
+	 * 每次调用获取新的一组行（如果 XMLTABLE 或 JSON_TABLE 用于 lateral 连接中，
+	 * 调用次数可能非常多）都可能分配大量内存，因此这里无法使用每查询内存上下文。
+	 * perTableCxt 现在起着与 FunctionScan 中 "argcontext" 相同的作用：
+	 * 存放单次调用（即一张结果表）生命周期的数据（区别于每查询或每结果元组生命周期）。
 	 */
 	MemoryContextSwitchTo(tstate->perTableCxt);
 
@@ -296,20 +291,19 @@ tfuncFetchRows(TableFuncScanState *tstate, ExprContext *econtext)
 							tstate->ss.ss_ScanTupleSlot->tts_tupleDescriptor->natts);
 
 		/*
-		 * If evaluating the document expression returns NULL, the table
-		 * expression is empty and we return immediately.
+		 * 如果对文档表达式求值返回 NULL，则表表达式为空，我们立即返回。
 		 */
 		value = ExecEvalExpr(tstate->docexpr, econtext, &isnull);
 
 		if (!isnull)
 		{
-			/* otherwise, pass the document value to the table builder */
+			/* 否则，将文档值传递给表构建器 */
 			tfuncInitialize(tstate, econtext, value);
 
-			/* initialize ordinality counter */
+			/* 初始化序数计数器 */
 			tstate->ordinal = 1;
 
-			/* Load all rows into the tuplestore, and we're done */
+			/* 将所有行加载到 tuplestore 中，然后完成 */
 			tfuncLoadRows(tstate, econtext);
 		}
 	}
@@ -321,7 +315,7 @@ tfuncFetchRows(TableFuncScanState *tstate, ExprContext *econtext)
 	}
 	PG_END_TRY();
 
-	/* clean up and return to original memory context */
+	/* 清理并返回原内存上下文 */
 
 	if (tstate->opaque != NULL)
 	{
@@ -334,8 +328,7 @@ tfuncFetchRows(TableFuncScanState *tstate, ExprContext *econtext)
 }
 
 /*
- * Fill in namespace declarations, the row filter, and column filters in a
- * table expression builder context.
+ * 在表表达式构建器上下文中填充命名空间声明、行过滤器和列过滤器。
  */
 static void
 tfuncInitialize(TableFuncScanState *tstate, ExprContext *econtext, Datum doc)
@@ -351,12 +344,11 @@ tfuncInitialize(TableFuncScanState *tstate, ExprContext *econtext, Datum doc)
 		((TableFuncScan *) (tstate->ss.ps.plan))->tablefunc->ordinalitycol;
 
 	/*
-	 * Install the document as a possibly-toasted Datum into the tablefunc
-	 * context.
+	 * 将文档作为可能经过 TOAST 处理的 Datum 安装到 tablefunc 上下文中。
 	 */
 	routine->SetDocument(tstate, doc);
 
-	/* Evaluate namespace specifications */
+	/* 对命名空间规范求值 */
 	forboth(lc1, tstate->ns_uris, lc2, tstate->ns_names)
 	{
 		ExprState  *expr = (ExprState *) lfirst(lc1);
@@ -371,15 +363,14 @@ tfuncInitialize(TableFuncScanState *tstate, ExprContext *econtext, Datum doc)
 					 errmsg("namespace URI must not be null")));
 		ns_uri = TextDatumGetCString(value);
 
-		/* DEFAULT is passed down to SetNamespace as NULL */
+		/* DEFAULT 作为 NULL 向下传递给 SetNamespace */
 		ns_name = ns_node ? strVal(ns_node) : NULL;
 
 		routine->SetNamespace(tstate, ns_name, ns_uri);
 	}
 
 	/*
-	 * Install the row filter expression, if any, into the table builder
-	 * context.
+	 * 如果有行过滤器表达式，则将其安装到表构建器上下文中。
 	 */
 	if (routine->SetRowFilter)
 	{
@@ -393,9 +384,8 @@ tfuncInitialize(TableFuncScanState *tstate, ExprContext *econtext, Datum doc)
 	}
 
 	/*
-	 * Install the column filter expressions into the table builder context.
-	 * If an expression is given, use that; otherwise the column name itself
-	 * is the column filter.
+	 * 将列过滤器表达式安装到表构建器上下文中。
+	 * 如果提供了表达式，则使用该表达式；否则列名本身就是列过滤器。
 	 */
 	colno = 0;
 	tupdesc = tstate->ss.ss_ScanTupleSlot->tts_tupleDescriptor;
@@ -430,7 +420,7 @@ tfuncInitialize(TableFuncScanState *tstate, ExprContext *econtext, Datum doc)
 }
 
 /*
- * Load all the rows from the TableFunc table builder into a tuplestore.
+ * 将所有行从 TableFunc 表构建器加载到 tuplestore 中。
  */
 static void
 tfuncLoadRows(TableFuncScanState *tstate, ExprContext *econtext)
@@ -448,15 +438,13 @@ tfuncLoadRows(TableFuncScanState *tstate, ExprContext *econtext)
 		((TableFuncScan *) (tstate->ss.ps.plan))->tablefunc->ordinalitycol;
 
 	/*
-	 * We need a short-lived memory context that we can clean up each time
-	 * around the loop, to avoid wasting space. Our default per-tuple context
-	 * is fine for the job, since we won't have used it for anything yet in
-	 * this tuple cycle.
+	 * 我们需要一个可在每次循环中清理的短生命周期内存上下文，以避免浪费空间。
+	 * 默认的每元组上下文适合此用途，因为我们在当前元组周期中尚未将其用于其他任何事情。
 	 */
 	oldcxt = MemoryContextSwitchTo(econtext->ecxt_per_tuple_memory);
 
 	/*
-	 * Keep requesting rows from the table builder until there aren't any.
+	 * 持续向表构建器请求行，直到没有更多行为止。
 	 */
 	while (routine->FetchRow(tstate))
 	{
@@ -468,8 +456,7 @@ tfuncLoadRows(TableFuncScanState *tstate, ExprContext *econtext)
 		ExecClearTuple(tstate->ss.ss_ScanTupleSlot);
 
 		/*
-		 * Obtain the value of each column for this row, installing them into
-		 * the slot; then add the tuple to the tuplestore.
+		 * 获取该行每一列的值并放入槽中；然后将元组添加到 tuplestore。
 		 */
 		for (colno = 0; colno < natts; colno++)
 		{
@@ -477,7 +464,7 @@ tfuncLoadRows(TableFuncScanState *tstate, ExprContext *econtext)
 
 			if (colno == ordinalitycol)
 			{
-				/* Fast path for ordinality column */
+				/* 序数列的快速路径 */
 				values[colno] = Int32GetDatum(tstate->ordinal++);
 				nulls[colno] = false;
 			}
@@ -491,7 +478,7 @@ tfuncLoadRows(TableFuncScanState *tstate, ExprContext *econtext)
 												  att->atttypmod,
 												  &isnull);
 
-				/* No value?  Evaluate and apply the default, if any */
+				/* 没有值？如果有默认值，则求值并应用默认值 */
 				if (isnull && cell != NULL)
 				{
 					ExprState  *coldefexpr = (ExprState *) lfirst(cell);
@@ -501,7 +488,7 @@ tfuncLoadRows(TableFuncScanState *tstate, ExprContext *econtext)
 													 &isnull);
 				}
 
-				/* Verify a possible NOT NULL constraint */
+				/* 验证可能存在的 NOT NULL 约束 */
 				if (isnull && bms_is_member(colno, tstate->notnulls))
 					ereport(ERROR,
 							(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
@@ -511,7 +498,7 @@ tfuncLoadRows(TableFuncScanState *tstate, ExprContext *econtext)
 				nulls[colno] = isnull;
 			}
 
-			/* advance list of default expressions */
+			/* 推进默认值表达式列表 */
 			if (cell != NULL)
 				cell = lnext(tstate->coldefexprs, cell);
 		}

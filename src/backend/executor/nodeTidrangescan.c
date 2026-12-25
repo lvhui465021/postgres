@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * nodeTidrangescan.c
- *	  Routines to support TID range scans of relations
+ * 	  用于支持关系的 TID 范围扫描的例程
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -27,10 +27,9 @@
 
 
 /*
- * It's sufficient to check varattno to identify the CTID variable, as any
- * Var in the relation scan qual must be for our table.  (Even if it's a
- * parameterized scan referencing some other table's CTID, the other table's
- * Var would have become a Param by the time it gets here.)
+ * 只需检查 varattno 即可识别 CTID 变量，因为关系扫描过滤条件中的任何 Var
+ * 都必然属于我们的表。（即使它是引用其他表 CTID 的参数化扫描，到此处时
+ * 另一张表的 Var 也已经变成了 Param。）
  */
 #define IsCTIDVar(node)  \
 	((node) != NULL && \
@@ -43,17 +42,17 @@ typedef enum
 	TIDEXPR_LOWER_BOUND,
 } TidExprType;
 
-/* Upper or lower range bound for scan */
+/* 扫描的范围上界或下界 */
 typedef struct TidOpExpr
 {
-	TidExprType exprtype;		/* type of op; lower or upper */
-	ExprState  *exprstate;		/* ExprState for a TID-yielding subexpr */
-	bool		inclusive;		/* whether op is inclusive */
+	TidExprType exprtype;		/* 操作类型；下界或上界 */
+	ExprState  *exprstate;		/* 生成 TID 的子表达式对应的 ExprState */
+	bool		inclusive;		/* 操作是否包含边界 */
 } TidOpExpr;
 
 /*
- * For the given 'expr', build and return an appropriate TidOpExpr taking into
- * account the expr's operator and operand order.
+ * 对于给定的 'expr'，结合该表达式的操作符和操作数顺序，构建并返回一个
+ * 合适的 TidOpExpr。
  */
 static TidOpExpr *
 MakeTidOpExpr(OpExpr *expr, TidRangeScanState *tidstate)
@@ -75,7 +74,7 @@ MakeTidOpExpr(OpExpr *expr, TidRangeScanState *tidstate)
 		elog(ERROR, "could not identify CTID variable");
 
 	tidopexpr = palloc_object(TidOpExpr);
-	tidopexpr->inclusive = false;	/* for now */
+	tidopexpr->inclusive = false;	/* 目前如此 */
 
 	switch (expr->opno)
 	{
@@ -101,8 +100,8 @@ MakeTidOpExpr(OpExpr *expr, TidRangeScanState *tidstate)
 }
 
 /*
- * Extract the qual subexpressions that yield TIDs to search for,
- * and compile them into ExprStates if they're ordinary expressions.
+ * 提取生成待搜索 TID 的过滤子表达式，如果它们是普通表达式，则将其编译为
+ * ExprState。
  */
 static void
 TidExprListCreate(TidRangeScanState *tidrangestate)
@@ -127,14 +126,12 @@ TidExprListCreate(TidRangeScanState *tidrangestate)
 }
 
 /* ----------------------------------------------------------------
- *		TidRangeEval
+ * 		TidRangeEval
  *
- *		Compute and set node's block and offset range to scan by evaluating
- *		node->trss_tidexprs.  Returns false if we detect the range cannot
- *		contain any tuples.  Returns true if it's possible for the range to
- *		contain tuples.  We don't bother validating that trss_mintid is less
- *		than or equal to trss_maxtid, as the scan_set_tidrange() table AM
- *		function will handle that.
+ * 		通过求值 node->trss_tidexprs 来计算并设置节点要扫描的块和偏移量范围。
+ * 		如果检测到该范围不可能包含任何元组，则返回 false。如果该范围可能
+ * 		包含元组，则返回 true。我们不费心验证 trss_mintid 是否小于或等于
+ * 		trss_maxtid，因为 scan_set_tidrange() 表访问方法函数会处理这一点。
  * ----------------------------------------------------------------
  */
 static bool
@@ -146,9 +143,8 @@ TidRangeEval(TidRangeScanState *node)
 	ListCell   *l;
 
 	/*
-	 * Set the upper and lower bounds to the absolute limits of the range of
-	 * the ItemPointer type.  Below we'll try to narrow this range on either
-	 * side by looking at the TidOpExprs.
+	 * 将上下界设为 ItemPointer 类型取值范围的绝对极限。下面我们将通过检查
+	 * TidOpExpr 来尝试缩小任一侧的范围。
 	 */
 	ItemPointerSet(&lowerBound, 0, 0);
 	ItemPointerSet(&upperBound, InvalidBlockNumber, PG_UINT16_MAX);
@@ -159,13 +155,13 @@ TidRangeEval(TidRangeScanState *node)
 		ItemPointer itemptr;
 		bool		isNull;
 
-		/* Evaluate this bound. */
+		/* 求值此边界。 */
 		itemptr = (ItemPointer)
 			DatumGetPointer(ExecEvalExprSwitchContext(tidopexpr->exprstate,
 													  econtext,
 													  &isNull));
 
-		/* If the bound is NULL, *nothing* matches the qual. */
+		/* 如果边界为 NULL，则*没有任何东西*匹配该过滤条件。 */
 		if (isNull)
 			return false;
 
@@ -176,13 +172,13 @@ TidRangeEval(TidRangeScanState *node)
 			ItemPointerCopy(itemptr, &lb);
 
 			/*
-			 * Normalize non-inclusive ranges to become inclusive.  The
-			 * resulting ItemPointer here may not be a valid item pointer.
+			 * 将非闭区间边界规范化为闭区间边界。这里得到的 ItemPointer 可能不是有效
+			 * 的项指针。
 			 */
 			if (!tidopexpr->inclusive)
 				ItemPointerInc(&lb);
 
-			/* Check if we can narrow the range using this qual */
+			/* 检查我们是否可以使用此过滤条件缩小范围 */
 			if (ItemPointerCompare(&lb, &lowerBound) > 0)
 				ItemPointerCopy(&lb, &lowerBound);
 		}
@@ -194,13 +190,13 @@ TidRangeEval(TidRangeScanState *node)
 			ItemPointerCopy(itemptr, &ub);
 
 			/*
-			 * Normalize non-inclusive ranges to become inclusive.  The
-			 * resulting ItemPointer here may not be a valid item pointer.
+			 * 将非闭区间边界规范化为闭区间边界。这里得到的 ItemPointer 可能不是有效
+			 * 的项指针。
 			 */
 			if (!tidopexpr->inclusive)
 				ItemPointerDec(&ub);
 
-			/* Check if we can narrow the range using this qual */
+			/* 检查我们是否可以使用此过滤条件缩小范围 */
 			if (ItemPointerCompare(&ub, &upperBound) < 0)
 				ItemPointerCopy(&ub, &upperBound);
 		}
@@ -213,10 +209,10 @@ TidRangeEval(TidRangeScanState *node)
 }
 
 /* ----------------------------------------------------------------
- *		TidRangeNext
+ * 		TidRangeNext
  *
- *		Retrieve a tuple from the TidRangeScan node's currentRelation
- *		using the TIDs in the TidRangeScanState information.
+ * 		使用 TidRangeScanState 信息中的 TID，从 TidRangeScan 节点的
+ * 		currentRelation 中获取一个元组。
  *
  * ----------------------------------------------------------------
  */
@@ -229,7 +225,7 @@ TidRangeNext(TidRangeScanState *node)
 	TupleTableSlot *slot;
 
 	/*
-	 * extract necessary information from TID scan node
+	 * 从 TID 扫描节点提取必要信息
 	 */
 	scandesc = node->ss.ss_currentScanDesc;
 	estate = node->ss.ps.state;
@@ -238,7 +234,7 @@ TidRangeNext(TidRangeScanState *node)
 
 	if (!node->trss_inScan)
 	{
-		/* First time through, compute TID range to scan */
+		/* 首次进入，计算要扫描的 TID 范围 */
 		if (!TidRangeEval(node))
 			return NULL;
 
@@ -261,7 +257,7 @@ TidRangeNext(TidRangeScanState *node)
 		}
 		else
 		{
-			/* rescan with the updated TID range */
+			/* 使用更新后的 TID 范围重新扫描 */
 			table_rescan_tidrange(scandesc, &node->trss_mintid,
 								  &node->trss_maxtid);
 		}
@@ -269,7 +265,7 @@ TidRangeNext(TidRangeScanState *node)
 		node->trss_inScan = true;
 	}
 
-	/* Fetch the next tuple. */
+	/* 获取下一个元组。 */
 	if (!table_scan_getnextslot_tidrange(scandesc, direction, slot))
 	{
 		node->trss_inScan = false;
@@ -280,7 +276,7 @@ TidRangeNext(TidRangeScanState *node)
 }
 
 /*
- * TidRangeRecheck -- access method routine to recheck a tuple in EvalPlanQual
+ * TidRangeRecheck -- 在 EvalPlanQual 中复检元组的访问方法例程
  */
 static bool
 TidRangeRecheck(TidRangeScanState *node, TupleTableSlot *slot)
@@ -290,7 +286,7 @@ TidRangeRecheck(TidRangeScanState *node, TupleTableSlot *slot)
 
 	Assert(ItemPointerIsValid(&slot->tts_tid));
 
-	/* Recheck the ctid is still within range */
+	/* 复检 ctid 是否仍在范围内 */
 	if (ItemPointerCompare(&slot->tts_tid, &node->trss_mintid) < 0 ||
 		ItemPointerCompare(&slot->tts_tid, &node->trss_maxtid) > 0)
 		return false;
@@ -299,18 +295,16 @@ TidRangeRecheck(TidRangeScanState *node, TupleTableSlot *slot)
 }
 
 /* ----------------------------------------------------------------
- *		ExecTidRangeScan(node)
+ * 		ExecTidRangeScan(node)
  *
- *		Scans the relation using tids and returns the next qualifying tuple.
- *		We call the ExecScan() routine and pass it the appropriate
- *		access method functions.
+ * 		使用 TID 扫描关系并返回下一个符合条件的元组。我们调用 ExecScan()
+ * 		例程，并向其传入合适的访问方法函数。
  *
- *		Conditions:
- *		  -- the "cursor" maintained by the AMI is positioned at the tuple
- *			 returned previously.
+ * 		前提条件：
+ * 		  -- AMI 维护的"游标"停留在先前返回的元组上。
  *
- *		Initial States:
- *		  -- the relation indicated is opened for TID range scanning.
+ * 		初始状态：
+ * 		  -- 指定的表关系已打开用于 TID 范围扫描。
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -324,26 +318,26 @@ ExecTidRangeScan(PlanState *pstate)
 }
 
 /* ----------------------------------------------------------------
- *		ExecReScanTidRangeScan(node)
+ * 		ExecReScanTidRangeScan(node) —— 重新扫描 TID 范围扫描节点
  * ----------------------------------------------------------------
  */
 void
 ExecReScanTidRangeScan(TidRangeScanState *node)
 {
-	/* mark scan as not in progress, and tid range list as not computed yet */
+	/* 将扫描标记为未在进行中，并将 TID 范围列表标记为尚未计算 */
 	node->trss_inScan = false;
 
 	/*
-	 * We must wait until TidRangeNext before calling table_rescan_tidrange.
+	 * 我们必须等到 TidRangeNext 时再调用 table_rescan_tidrange。
 	 */
 	ExecScanReScan(&node->ss);
 }
 
 /* ----------------------------------------------------------------
- *		ExecEndTidRangeScan
+ * 		ExecEndTidRangeScan
  *
- *		Releases any storage allocated through C routines.
- *		Returns nothing.
+ * 		释放通过 C 例程分配的任何存储空间。
+ * 		不返回任何内容。
  * ----------------------------------------------------------------
  */
 void
@@ -351,7 +345,7 @@ ExecEndTidRangeScan(TidRangeScanState *node)
 {
 	TableScanDesc scan = node->ss.ss_currentScanDesc;
 
-	/* Collect IO stats for this process into shared instrumentation */
+	/* 将本进程的 IO 统计信息收集到共享统计信息中 */
 	if (node->trss_sinstrument != NULL && IsParallelWorker())
 	{
 		TidRangeScanInstrumentation *si;
@@ -370,14 +364,13 @@ ExecEndTidRangeScan(TidRangeScanState *node)
 }
 
 /* ----------------------------------------------------------------
- *		ExecInitTidRangeScan
+ * 		ExecInitTidRangeScan
  *
- *		Initializes the tid range scan's state information, creates
- *		scan keys, and opens the scan relation.
+ * 		初始化 TID 范围扫描的状态信息、创建扫描键，并打开扫描关系。
  *
- *		Parameters:
- *		  node: TidRangeScan node produced by the planner.
- *		  estate: the execution state initialized in InitPlan.
+ * 		参数：
+ * 		  node：规划器生成的 TidRangeScan 节点。
+ * 		  estate：在 InitPlan 中初始化的执行状态。
  * ----------------------------------------------------------------
  */
 TidRangeScanState *
@@ -387,7 +380,7 @@ ExecInitTidRangeScan(TidRangeScan *node, EState *estate, int eflags)
 	Relation	currentRelation;
 
 	/*
-	 * create state structure
+	 * 创建状态结构
 	 */
 	tidrangestate = makeNode(TidRangeScanState);
 	tidrangestate->ss.ps.plan = (Plan *) node;
@@ -395,27 +388,27 @@ ExecInitTidRangeScan(TidRangeScan *node, EState *estate, int eflags)
 	tidrangestate->ss.ps.ExecProcNode = ExecTidRangeScan;
 
 	/*
-	 * Miscellaneous initialization
+	 * 杂项初始化
 	 *
-	 * create expression context for node
+	 * 为节点创建表达式上下文
 	 */
 	ExecAssignExprContext(estate, &tidrangestate->ss.ps);
 
 	/*
-	 * mark scan as not in progress, and TID range as not computed yet
+	 * 将扫描标记为未在进行中，并将 TID 范围标记为尚未计算
 	 */
 	tidrangestate->trss_inScan = false;
 
 	/*
-	 * open the scan relation
+	 * 打开扫描关系
 	 */
 	currentRelation = ExecOpenScanRelation(estate, node->scan.scanrelid, eflags);
 
 	tidrangestate->ss.ss_currentRelation = currentRelation;
-	tidrangestate->ss.ss_currentScanDesc = NULL;	/* no table scan here */
+	tidrangestate->ss.ss_currentScanDesc = NULL;	/* 此处不做表扫描 */
 
 	/*
-	 * get the scan type from the relation descriptor.
+	 * 从关系描述符中获取扫描类型。
 	 */
 	ExecInitScanTupleSlot(estate, &tidrangestate->ss,
 						  RelationGetDescr(currentRelation),
@@ -423,13 +416,13 @@ ExecInitTidRangeScan(TidRangeScan *node, EState *estate, int eflags)
 						  TTS_FLAG_OBEYS_NOT_NULL_CONSTRAINTS);
 
 	/*
-	 * Initialize result type and projection.
+	 * 初始化结果类型和投影。
 	 */
 	ExecInitResultTypeTL(&tidrangestate->ss.ps);
 	ExecAssignScanProjectionInfo(&tidrangestate->ss);
 
 	/*
-	 * initialize child expressions
+	 * 初始化子表达式
 	 */
 	tidrangestate->ss.ps.qual =
 		ExecInitQual(node->scan.plan.qual, (PlanState *) tidrangestate);
@@ -437,21 +430,21 @@ ExecInitTidRangeScan(TidRangeScan *node, EState *estate, int eflags)
 	TidExprListCreate(tidrangestate);
 
 	/*
-	 * all done.
+	 * 全部完成。
 	 */
 	return tidrangestate;
 }
 
 /* ----------------------------------------------------------------
- *						Parallel Scan Support
+ * 						并行扫描支持
  * ----------------------------------------------------------------
  */
 
 /* ----------------------------------------------------------------
- *		ExecTidRangeScanEstimate
+ * 		ExecTidRangeScanEstimate
  *
- *		Compute the amount of space we'll need in the parallel
- *		query DSM, and inform pcxt->estimator about our needs.
+ * 		计算我们在并行查询 DSM 中所需的空间大小，并将我们的需求告知
+ * 		pcxt->estimator。
  * ----------------------------------------------------------------
  */
 void
@@ -467,9 +460,9 @@ ExecTidRangeScanEstimate(TidRangeScanState *node, ParallelContext *pcxt)
 }
 
 /* ----------------------------------------------------------------
- *		ExecTidRangeScanInitializeDSM
+ * 		ExecTidRangeScanInitializeDSM
  *
- *		Set up a parallel TID range scan descriptor.
+ * 		设置并行 TID 范围扫描描述符。
  * ----------------------------------------------------------------
  */
 void
@@ -496,9 +489,9 @@ ExecTidRangeScanInitializeDSM(TidRangeScanState *node, ParallelContext *pcxt)
 }
 
 /* ----------------------------------------------------------------
- *		ExecTidRangeScanReInitializeDSM
+ * 		ExecTidRangeScanReInitializeDSM
  *
- *		Reset shared state before beginning a fresh scan.
+ * 		在开始新一轮扫描之前重置共享状态。
  * ----------------------------------------------------------------
  */
 void
@@ -512,9 +505,9 @@ ExecTidRangeScanReInitializeDSM(TidRangeScanState *node,
 }
 
 /* ----------------------------------------------------------------
- *		ExecTidRangeScanInitializeWorker
+ * 		ExecTidRangeScanInitializeWorker
  *
- *		Copy relevant information from TOC into planstate.
+ * 		从 TOC 中将相关信息复制到 planstate。
  * ----------------------------------------------------------------
  */
 void
@@ -537,8 +530,7 @@ ExecTidRangeScanInitializeWorker(TidRangeScanState *node,
 }
 
 /*
- * Compute the amount of space we'll need for the shared instrumentation and
- * inform pcxt->estimator.
+ * 计算共享统计信息所需的空间大小，并告知 pcxt->estimator。
  */
 void
 ExecTidRangeScanInstrumentEstimate(TidRangeScanState *node,
@@ -558,7 +550,7 @@ ExecTidRangeScanInstrumentEstimate(TidRangeScanState *node,
 }
 
 /*
- * Set up parallel scan instrumentation.
+ * 设置并行扫描统计信息。
  */
 void
 ExecTidRangeScanInstrumentInitDSM(TidRangeScanState *node,
@@ -584,7 +576,7 @@ ExecTidRangeScanInstrumentInitDSM(TidRangeScanState *node,
 }
 
 /*
- * Look up and save the location of the shared instrumentation.
+ * 查找并保存共享统计信息的位置。
  */
 void
 ExecTidRangeScanInstrumentInitWorker(TidRangeScanState *node,
@@ -602,7 +594,7 @@ ExecTidRangeScanInstrumentInitWorker(TidRangeScanState *node,
 }
 
 /*
- * Transfer scan instrumentation from DSM to private memory.
+ * 将扫描统计信息从 DSM 传输到私有内存。
  */
 void
 ExecTidRangeScanRetrieveInstrumentation(TidRangeScanState *node)

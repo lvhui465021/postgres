@@ -1,37 +1,29 @@
 /*-------------------------------------------------------------------------
  *
  * nodeResult.c
- *	  support for constant nodes needing special code.
+ * 	  对需要特殊代码的常量节点的支持。
  *
- * DESCRIPTION
+ * 描述
  *
- *		Result nodes are used in queries where no relations are scanned.
- *		Examples of such queries are:
+ * 		Result 节点用于不扫描任何关系的查询。此类查询的示例包括：
  *
- *				select 1 * 2
+ * 				select 1 * 2
  *
- *				insert into emp values ('mike', 15000)
+ * 				insert into emp values ('mike', 15000)
  *
- *		(Remember that in an INSERT or UPDATE, we need a plan tree that
- *		generates the new rows.)
+ * 		（请记住，在 INSERT 或 UPDATE 中，我们需要一棵用于生成新行的计划树。）
  *
- *		Result nodes are also used to optimise queries with constant
- *		qualifications (ie, quals that do not depend on the scanned data),
- *		such as:
+ * 		Result 节点也用于优化带有常量过滤条件（即不依赖于扫描数据的 qual）的查询，例如：
  *
- *				select * from emp where 2 > 1
+ * 				select * from emp where 2 > 1
  *
- *		In this case, the plan generated is
+ * 		在这种情况下，生成的计划为：
  *
- *						Result	(with 2 > 1 qual)
- *						/
- *				   SeqScan (emp.*)
+ * 						Result	(带 2 > 1 过滤条件)
+ * 						/
+ * 				   SeqScan (emp.*)
  *
- *		At runtime, the Result node evaluates the constant qual once,
- *		which is shown by EXPLAIN as a One-Time Filter.  If it's
- *		false, we can return an empty result set without running the
- *		controlled plan at all.  If it's true, we run the controlled
- *		plan normally and pass back the results.
+ * 		在运行期，Result 节点仅对常量过滤条件求值一次，在 EXPLAIN 中显示为 One-Time Filter。如果结果为 false，就可以在不运行受控计划的情况下直接返回空结果集。如果为 true，则正常运行受控计划并返回结果。
  *
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
@@ -51,16 +43,11 @@
 
 
 /* ----------------------------------------------------------------
- *		ExecResult(node)
+ * 		ExecResult(node)
  *
- *		returns the tuples from the outer plan which satisfy the
- *		qualification clause.  Since result nodes with right
- *		subtrees are never planned, we ignore the right subtree
- *		entirely (for now).. -cim 10/7/89
+ * 		从外层计划返回满足限定条件子句的元组。由于绝不会规划带有右子树的 Result 节点，我们（暂时）完全忽略右子树。-cim 10/7/89
  *
- *		The qualification containing only constant clauses are
- *		checked first before any processing is done. It always returns
- *		'nil' if the constant qualification is not satisfied.
+ * 		仅包含常量子句的限定条件会在进行任何处理之前首先检查。如果不满足常量限定条件，则始终返回 'nil'。
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -76,7 +63,7 @@ ExecResult(PlanState *pstate)
 	econtext = node->ps.ps_ExprContext;
 
 	/*
-	 * check constant qualifications like (2 > 1), if not already done
+	 * 如果尚未检查，则检查诸如 (2 > 1) 之类的常量限定条件
 	 */
 	if (node->rs_checkqual)
 	{
@@ -91,16 +78,12 @@ ExecResult(PlanState *pstate)
 	}
 
 	/*
-	 * Reset per-tuple memory context to free any expression evaluation
-	 * storage allocated in the previous tuple cycle.
+	 * 重置每元组内存上下文，以释放在上一个元组周期中分配的所有表达式求值存储。
 	 */
 	ResetExprContext(econtext);
 
 	/*
-	 * if rs_done is true then it means that we were asked to return a
-	 * constant tuple and we already did the last time ExecResult() was
-	 * called, OR that we failed the constant qual check. Either way, now we
-	 * are through.
+	 * 如果 rs_done 为 true，说明我们被要求返回一个常量元组且在上次调用 ExecResult() 时已经返回过了，或者我们未能通过常量过滤条件检查。无论哪种情况，现在都已完成。
 	 */
 	if (!node->rs_done)
 	{
@@ -109,7 +92,7 @@ ExecResult(PlanState *pstate)
 		if (outerPlan != NULL)
 		{
 			/*
-			 * retrieve tuples from the outer plan until there are no more.
+			 * 从外层计划检索元组，直到没有更多元组。
 			 */
 			outerTupleSlot = ExecProcNode(outerPlan);
 
@@ -117,21 +100,19 @@ ExecResult(PlanState *pstate)
 				return NULL;
 
 			/*
-			 * prepare to compute projection expressions, which will expect to
-			 * access the input tuples as varno OUTER.
+			 * 准备计算投影表达式，它们将期望以 varno OUTER 的形式访问输入元组。
 			 */
 			econtext->ecxt_outertuple = outerTupleSlot;
 		}
 		else
 		{
 			/*
-			 * if we don't have an outer plan, then we are just generating the
-			 * results from a constant target list.  Do it only once.
+			 * 如果没有外层计划，那么我们只是从常量目标列表生成结果。仅执行一次。
 			 */
 			node->rs_done = true;
 		}
 
-		/* form the result tuple using ExecProject(), and return it */
+		/* 使用 ExecProject() 构建结果元组并返回 */
 		return ExecProject(node->ps.ps_ProjInfo);
 	}
 
@@ -139,7 +120,7 @@ ExecResult(PlanState *pstate)
 }
 
 /* ----------------------------------------------------------------
- *		ExecResultMarkPos
+ * 		ExecResultMarkPos
  * ----------------------------------------------------------------
  */
 void
@@ -154,7 +135,7 @@ ExecResultMarkPos(ResultState *node)
 }
 
 /* ----------------------------------------------------------------
- *		ExecResultRestrPos
+ * 		ExecResultRestrPos
  * ----------------------------------------------------------------
  */
 void
@@ -169,11 +150,9 @@ ExecResultRestrPos(ResultState *node)
 }
 
 /* ----------------------------------------------------------------
- *		ExecInitResult
+ * 		ExecInitResult
  *
- *		Creates the run-time state information for the result node
- *		produced by the planner and initializes outer relations
- *		(child nodes).
+ * 		为规划器生成的 Result 节点创建运行期状态信息，并初始化外层关系（子节点）。
  * ----------------------------------------------------------------
  */
 ResultState *
@@ -181,12 +160,12 @@ ExecInitResult(Result *node, EState *estate, int eflags)
 {
 	ResultState *resstate;
 
-	/* check for unsupported flags */
+	/* 检查不支持的标志 */
 	Assert(!(eflags & (EXEC_FLAG_MARK | EXEC_FLAG_BACKWARD)) ||
 		   outerPlan(node) != NULL);
 
 	/*
-	 * create state structure
+	 * 创建状态结构体
 	 */
 	resstate = makeNode(ResultState);
 	resstate->ps.plan = (Plan *) node;
@@ -197,30 +176,30 @@ ExecInitResult(Result *node, EState *estate, int eflags)
 	resstate->rs_checkqual = (node->resconstantqual != NULL);
 
 	/*
-	 * Miscellaneous initialization
+	 * 杂项初始化
 	 *
-	 * create expression context for node
+	 * 为节点创建表达式上下文
 	 */
 	ExecAssignExprContext(estate, &resstate->ps);
 
 	/*
-	 * initialize child nodes
+	 * 初始化子节点
 	 */
 	outerPlanState(resstate) = ExecInitNode(outerPlan(node), estate, eflags);
 
 	/*
-	 * we don't use inner plan
+	 * 我们不使用内层计划
 	 */
 	Assert(innerPlan(node) == NULL);
 
 	/*
-	 * Initialize result slot, type and projection.
+	 * 初始化结果槽、类型和投影。
 	 */
 	ExecInitResultTupleSlotTL(&resstate->ps, &TTSOpsVirtual);
 	ExecAssignProjectionInfo(&resstate->ps, NULL);
 
 	/*
-	 * initialize child expressions
+	 * 初始化子表达式
 	 */
 	resstate->ps.qual =
 		ExecInitQual(node->plan.qual, (PlanState *) resstate);
@@ -231,16 +210,16 @@ ExecInitResult(Result *node, EState *estate, int eflags)
 }
 
 /* ----------------------------------------------------------------
- *		ExecEndResult
+ * 		ExecEndResult
  *
- *		frees up storage allocated through C routines
+ * 		释放通过 C 例程分配的存储
  * ----------------------------------------------------------------
  */
 void
 ExecEndResult(ResultState *node)
 {
 	/*
-	 * shut down subplans
+	 * 关闭子计划
 	 */
 	ExecEndNode(outerPlanState(node));
 }
@@ -254,8 +233,7 @@ ExecReScanResult(ResultState *node)
 	node->rs_checkqual = (node->resconstantqual != NULL);
 
 	/*
-	 * If chgParam of subnode is not null then plan will be re-scanned by
-	 * first ExecProcNode.
+	 * 如果子节点的 chgParam 非空，则该计划将在首次 ExecProcNode 时重新扫描。
 	 */
 	if (outerPlan && outerPlan->chgParam == NULL)
 		ExecReScan(outerPlan);

@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * nodeAppend.c
- *	  routines to handle append nodes.
+ * 	  处理 Append 节点的例程。
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -13,47 +13,36 @@
  *-------------------------------------------------------------------------
  */
 /*
- * INTERFACE ROUTINES
- *		ExecInitAppend	- initialize the append node
- *		ExecAppend		- retrieve the next tuple from the node
- *		ExecEndAppend	- shut down the append node
- *		ExecReScanAppend - rescan the append node
+ * 接口例程
+ * 		ExecInitAppend	- 初始化 Append 节点
+ * 		ExecAppend		- 从该节点检索下一个元组
+ * 		ExecEndAppend	- 关闭 Append 节点
+ * 		ExecReScanAppend - 重新扫描 Append 节点
  *
- *	 NOTES
- *		Each append node contains a list of one or more subplans which
- *		must be iteratively processed (forwards or backwards).
- *		Tuples are retrieved by executing the 'whichplan'th subplan
- *		until the subplan stops returning tuples, at which point that
- *		plan is shut down and the next started up.
+ * 	 说明
+ * 		每个 Append 节点包含一个或多个子计划的列表，必须迭代处理这些子计划（正向或反向）。通过执行第 'whichplan' 个子计划来检索元组，直到该子计划停止返回元组，此时关闭该计划并启动下一个计划。
  *
- *		Append nodes don't make use of their left and right
- *		subtrees, rather they maintain a list of subplans so
- *		a typical append node looks like this in the plan tree:
+ * 		Append 节点不使用其左右子树，而是维护一个子计划列表，因此典型的 Append 节点在计划树中如下所示：
  *
- *				   ...
- *				   /
- *				Append -------+------+------+--- nil
- *				/	\		  |		 |		|
- *			  nil	nil		 ...    ...    ...
- *								 subplans
+ * 				   ...
+ * 				   /
+ * 				Append -------+------+------+--- nil
+ * 				/	\		  |		 |		|
+ * 			  nil	nil		 ...    ...    ...
+ * 								 子计划
  *
- *		Append nodes are currently used for unions, and to support
- *		inheritance queries, where several relations need to be scanned.
- *		For example, in our standard person/student/employee/student-emp
- *		example, where student and employee inherit from person
- *		and student-emp inherits from student and employee, the
- *		query:
+ * 		Append 节点目前用于 UNION，以及支持需要扫描多个关系的继承查询。例如，在标准的 person/student/employee/student-emp 示例中，student 和 employee 继承自 person，student-emp 继承自 student 和 employee，查询：
  *
- *				select name from person
+ * 				SELECT name FROM person
  *
- *		generates the plan:
+ * 		会生成如下计划：
  *
- *				  |
- *				Append -------+-------+--------+--------+
- *				/	\		  |		  |		   |		|
- *			  nil	nil		 Scan	 Scan	  Scan	   Scan
- *							  |		  |		   |		|
- *							person employee student student-emp
+ * 				  |
+ * 				Append -------+-------+--------+--------+
+ * 				/	\		  |		  |		   |		|
+ * 			  nil	nil		 Scan	 Scan	  Scan	   Scan
+ * 							  |		  |		   |		|
+ * 							person employee student student-emp
  */
 
 #include "postgres.h"
@@ -68,17 +57,14 @@
 #include "storage/lwlock.h"
 #include "utils/wait_event.h"
 
-/* Shared state for parallel-aware Append. */
+/* 并行感知 Append 的共享状态。 */
 struct ParallelAppendState
 {
-	LWLock		pa_lock;		/* mutual exclusion to choose next subplan */
-	int			pa_next_plan;	/* next plan to choose by any worker */
+	LWLock		pa_lock;		/* 用于选择下一个子计划的互斥锁 */
+	int			pa_next_plan;	/* 任意工作进程待选择的下一个计划 */
 
 	/*
-	 * pa_finished[i] should be true if no more workers should select subplan
-	 * i.  for a non-partial plan, this should be set to true as soon as a
-	 * worker selects the plan; for a partial plan, it remains false until
-	 * some worker executes the plan to completion.
+	 * 如果不应再有更多工作进程选择子计划 i，则 pa_finished[i] 应为 true。对于非部分（non-partial）计划，一旦有工作进程选择了该计划就应将其设为 true；对于部分（partial）计划，它保持为 false，直到某个工作进程将该计划执行完成。
 	 */
 	bool		pa_finished[FLEXIBLE_ARRAY_MEMBER];
 };
@@ -99,14 +85,11 @@ static void ExecAppendAsyncReset(AppendState *node);
 static void classify_matching_subplans(AppendState *node);
 
 /* ----------------------------------------------------------------
- *		ExecInitAppend
+ * 		ExecInitAppend
  *
- *		Begin all of the subscans of the append node.
+ * 		启动 Append 节点的所有子扫描。
  *
- *	   (This is potentially wasteful, since the entire result of the
- *		append node may not be scanned, but this way all of the
- *		structures get allocated in the executor's top level memory
- *		block instead of that of the call to ExecAppend.)
+ * 	   （这可能造成浪费，因为 Append 节点的整个结果可能不会被扫描完，但这样一来所有结构都会在执行器的顶层内存块中分配，而不是在调用 ExecAppend 的内存上下文中分配。）
  * ----------------------------------------------------------------
  */
 AppendState *
@@ -123,30 +106,28 @@ ExecInitAppend(Append *node, EState *estate, int eflags)
 	int			i,
 				j;
 
-	/* check for unsupported flags */
+	/* 检查不支持的标志 */
 	Assert(!(eflags & EXEC_FLAG_MARK));
 
 	/*
-	 * create new AppendState for our append node
+	 * 为我们的 Append 节点创建新的 AppendState
 	 */
 	appendstate->ps.plan = (Plan *) node;
 	appendstate->ps.state = estate;
 	appendstate->ps.ExecProcNode = ExecAppend;
 
-	/* Let choose_next_subplan_* function handle setting the first subplan */
+	/* 由 choose_next_subplan_* 函数负责设置第一个子计划 */
 	appendstate->as_whichplan = INVALID_SUBPLAN_INDEX;
 	appendstate->as_syncdone = false;
 	appendstate->as_begun = false;
 
-	/* If run-time partition pruning is enabled, then set that up now */
+	/* 如果启用了运行期分区剪枝，则现在进行设置 */
 	if (node->part_prune_index >= 0)
 	{
 		PartitionPruneState *prunestate;
 
 		/*
-		 * Set up pruning data structure.  This also initializes the set of
-		 * subplans to initialize (validsubplans) by taking into account the
-		 * result of performing initial pruning if any.
+		 * 设置剪枝数据结构。这也会结合初始剪枝结果（如有），初始化待初始化的子计划集合（validsubplans）。
 		 */
 		prunestate = ExecInitPartitionExecPruning(&appendstate->ps,
 												  list_length(node->appendplans),
@@ -157,9 +138,7 @@ ExecInitAppend(Append *node, EState *estate, int eflags)
 		nplans = bms_num_members(validsubplans);
 
 		/*
-		 * When no run-time pruning is required and there's at least one
-		 * subplan, we can fill as_valid_subplans immediately, preventing
-		 * later calls to ExecFindMatchingSubPlans.
+		 * 当不需要运行期剪枝且至少有一个子计划时，可以立即填充 as_valid_subplans，避免后续调用 ExecFindMatchingSubPlans。
 		 */
 		if (!prunestate->do_exec_prune && nplans > 0)
 		{
@@ -172,8 +151,7 @@ ExecInitAppend(Append *node, EState *estate, int eflags)
 		nplans = list_length(node->appendplans);
 
 		/*
-		 * When run-time partition pruning is not enabled we can just mark all
-		 * subplans as valid; they must also all be initialized.
+		 * 当未启用运行期分区剪枝时，可以直接将所有子计划标记为有效；它们也都必须被初始化。
 		 */
 		Assert(nplans > 0);
 		appendstate->as_valid_subplans = validsubplans =
@@ -186,10 +164,9 @@ ExecInitAppend(Append *node, EState *estate, int eflags)
 											 sizeof(PlanState *));
 
 	/*
-	 * call ExecInitNode on each of the valid plans to be executed and save
-	 * the results into the appendplanstates array.
+	 * 对每个待执行的有效计划调用 ExecInitNode，并将结果保存到 appendplanstates 数组中。
 	 *
-	 * While at it, find out the first valid partial plan.
+	 * 在此期间，找出第一个有效的部分计划。
 	 */
 	j = 0;
 	asyncplans = NULL;
@@ -201,9 +178,7 @@ ExecInitAppend(Append *node, EState *estate, int eflags)
 		Plan	   *initNode = (Plan *) list_nth(node->appendplans, i);
 
 		/*
-		 * Record async subplans.  When executing EvalPlanQual, we treat them
-		 * as sync ones; don't do this when initializing an EvalPlanQual plan
-		 * tree.
+		 * 记录异步子计划。执行 EvalPlanQual 时，我们将其当作同步子计划处理；初始化 EvalPlanQual 计划树时不要执行此操作。
 		 */
 		if (initNode->async_capable && estate->es_epq_active == NULL)
 		{
@@ -212,7 +187,7 @@ ExecInitAppend(Append *node, EState *estate, int eflags)
 		}
 
 		/*
-		 * Record the lowest appendplans index which is a valid partial plan.
+		 * 记录作为有效部分计划的最小 appendplans 索引。
 		 */
 		if (i >= node->first_partial_plan && j < firstvalid)
 			firstvalid = j;
@@ -225,13 +200,7 @@ ExecInitAppend(Append *node, EState *estate, int eflags)
 	appendstate->as_nplans = nplans;
 
 	/*
-	 * Initialize Append's result tuple type and slot.  If the child plans all
-	 * produce the same fixed slot type, we can use that slot type; otherwise
-	 * make a virtual slot.  (Note that the result slot itself is used only to
-	 * return a null tuple at end of execution; real tuples are returned to
-	 * the caller in the children's own result slots.  What we are doing here
-	 * is allowing the parent plan node to optimize if the Append will return
-	 * only one kind of slot.)
+	 * 初始化 Append 的结果元组类型和槽。如果所有子计划都产生相同的固定槽类型，我们可以使用该槽类型；否则创建一个虚拟槽。（注意：结果槽本身仅用于在执行结束时返回空元组；真正的元组通过子计划各自的结果槽返回给调用方。我们这里所做的是允许父计划节点在 Append 仅返回一种槽类型时进行优化。）
 	 */
 	appendops = ExecGetCommonSlotOps(appendplanstates, j);
 	if (appendops != NULL)
@@ -241,12 +210,12 @@ ExecInitAppend(Append *node, EState *estate, int eflags)
 	else
 	{
 		ExecInitResultTupleSlotTL(&appendstate->ps, &TTSOpsVirtual);
-		/* show that the output slot type is not fixed */
+		/* 表明输出槽类型不固定 */
 		appendstate->ps.resultopsset = true;
 		appendstate->ps.resultopsfixed = false;
 	}
 
-	/* Initialize async state */
+	/* 初始化异步状态 */
 	appendstate->as_asyncplans = asyncplans;
 	appendstate->as_nasyncplans = nasyncplans;
 	appendstate->as_asyncrequests = NULL;
@@ -286,21 +255,21 @@ ExecInitAppend(Append *node, EState *estate, int eflags)
 	}
 
 	/*
-	 * Miscellaneous initialization
+	 * 杂项初始化
 	 */
 
 	appendstate->ps.ps_ProjInfo = NULL;
 
-	/* For parallel query, this will be overridden later. */
+	/* 对于并行查询，这将在稍后被覆盖。 */
 	appendstate->choose_next_subplan = choose_next_subplan_locally;
 
 	return appendstate;
 }
 
 /* ----------------------------------------------------------------
- *	   ExecAppend
+ * 	   ExecAppend
  *
- *		Handles iteration over multiple subplans.
+ * 		处理在多个子计划上的迭代。
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -310,25 +279,23 @@ ExecAppend(PlanState *pstate)
 	TupleTableSlot *result;
 
 	/*
-	 * If this is the first call after Init or ReScan, we need to do the
-	 * initialization work.
+	 * 如果这是 Init 或 ReScan 后的首次调用，我们需要执行初始化工作。
 	 */
 	if (!node->as_begun)
 	{
 		Assert(node->as_whichplan == INVALID_SUBPLAN_INDEX);
 		Assert(!node->as_syncdone);
 
-		/* Nothing to do if there are no subplans */
+		/* 如果没有子计划则无需做任何事 */
 		if (node->as_nplans == 0)
 			return ExecClearTuple(node->ps.ps_ResultTupleSlot);
 
-		/* If there are any async subplans, begin executing them. */
+		/* 如果有任何异步子计划，则开始执行它们。 */
 		if (node->as_nasyncplans > 0)
 			ExecAppendAsyncBegin(node);
 
 		/*
-		 * If no sync subplan has been chosen, we must choose one before
-		 * proceeding.
+		 * 如果尚未选择同步子计划，则必须在继续之前选择一个。
 		 */
 		if (!node->choose_next_subplan(node) && node->as_nasyncremain == 0)
 			return ExecClearTuple(node->ps.ps_ResultTupleSlot);
@@ -337,7 +304,7 @@ ExecAppend(PlanState *pstate)
 			   (node->as_whichplan >= 0 &&
 				node->as_whichplan < node->as_nplans));
 
-		/* And we're initialized. */
+		/* 现在已完成初始化。 */
 		node->as_begun = true;
 	}
 
@@ -348,7 +315,7 @@ ExecAppend(PlanState *pstate)
 		CHECK_FOR_INTERRUPTS();
 
 		/*
-		 * try to get a tuple from an async subplan if any
+		 * 尝试从异步子计划获取一个元组（如有）
 		 */
 		if (node->as_syncdone || !bms_is_empty(node->as_needrequest))
 		{
@@ -359,46 +326,42 @@ ExecAppend(PlanState *pstate)
 		}
 
 		/*
-		 * figure out which sync subplan we are currently processing
+		 * 确定当前正在处理哪个同步子计划
 		 */
 		Assert(node->as_whichplan >= 0 && node->as_whichplan < node->as_nplans);
 		subnode = node->appendplans[node->as_whichplan];
 
 		/*
-		 * get a tuple from the subplan
+		 * 从子计划获取一个元组
 		 */
 		result = ExecProcNode(subnode);
 
 		if (!TupIsNull(result))
 		{
 			/*
-			 * If the subplan gave us something then return it as-is. We do
-			 * NOT make use of the result slot that was set up in
-			 * ExecInitAppend; there's no need for it.
+			 * 如果子计划返回了内容，则原样返回。我们*不*使用在 ExecInitAppend 中设置的结果槽；没有这个必要。
 			 */
 			return result;
 		}
 
 		/*
-		 * wait or poll for async events if any. We do this before checking
-		 * for the end of iteration, because it might drain the remaining
-		 * async subplans.
+		 * 等待或轮询异步事件（如有）。我们在检查迭代是否结束之前执行此操作，因为它可能会排空剩余的异步子计划。
 		 */
 		if (node->as_nasyncremain > 0)
 			ExecAppendAsyncEventWait(node);
 
-		/* choose new sync subplan; if no sync/async subplans, we're done */
+		/* 选择新的同步子计划；如果没有同步/异步子计划，则完成 */
 		if (!node->choose_next_subplan(node) && node->as_nasyncremain == 0)
 			return ExecClearTuple(node->ps.ps_ResultTupleSlot);
 	}
 }
 
 /* ----------------------------------------------------------------
- *		ExecEndAppend
+ * 		ExecEndAppend
  *
- *		Shuts down the subscans of the append node.
+ * 		关闭 Append 节点的子扫描。
  *
- *		Returns nothing of interest.
+ * 		不返回任何有意义的值。
  * ----------------------------------------------------------------
  */
 void
@@ -409,13 +372,13 @@ ExecEndAppend(AppendState *node)
 	int			i;
 
 	/*
-	 * get information from the node
+	 * 从节点获取信息
 	 */
 	appendplans = node->appendplans;
 	nplans = node->as_nplans;
 
 	/*
-	 * shut down each of the subscans
+	 * 关闭每一个子扫描
 	 */
 	for (i = 0; i < nplans; i++)
 		ExecEndNode(appendplans[i]);
@@ -427,14 +390,12 @@ ExecReScanAppend(AppendState *node)
 	int			nasyncplans = node->as_nasyncplans;
 	int			i;
 
-	/* If there are any async subplans, reset async requests made for them. */
+	/* 如果有任何异步子计划，则重置为它们发出的异步请求。 */
 	if (nasyncplans > 0)
 		ExecAppendAsyncReset(node);
 
 	/*
-	 * If any PARAM_EXEC Params used in pruning expressions have changed, then
-	 * we'd better unset the valid subplans so that they are reselected for
-	 * the new parameter values.
+	 * 如果剪枝表达式中使用的任何 PARAM_EXEC 参数发生了变化，那么我们最好重置有效子计划集合，以便按新参数值重新选择。
 	 */
 	if (node->as_prune_state &&
 		bms_overlap(node->ps.chgParam,
@@ -452,36 +413,33 @@ ExecReScanAppend(AppendState *node)
 		PlanState  *subnode = node->appendplans[i];
 
 		/*
-		 * ExecReScan doesn't know about my subplans, so I have to do
-		 * changed-parameter signaling myself.
+		 * ExecReScan 不了解我的子计划，因此我必须自己发送参数变更信号。
 		 */
 		if (node->ps.chgParam != NULL)
 			UpdateChangedParamSet(subnode, node->ps.chgParam);
 
 		/*
-		 * If chgParam of subnode is not null then plan will be re-scanned by
-		 * first ExecProcNode or by first ExecAsyncRequest.
+		 * 如果子节点的 chgParam 非空，则该计划将在首次 ExecProcNode 或首次 ExecAsyncRequest 时重新扫描。
 		 */
 		if (subnode->chgParam == NULL)
 			ExecReScan(subnode);
 	}
 
-	/* Let choose_next_subplan_* function handle setting the first subplan */
+	/* 由 choose_next_subplan_* 函数负责设置第一个子计划 */
 	node->as_whichplan = INVALID_SUBPLAN_INDEX;
 	node->as_syncdone = false;
 	node->as_begun = false;
 }
 
 /* ----------------------------------------------------------------
- *						Parallel Append Support
+ * 						并行 Append 支持
  * ----------------------------------------------------------------
  */
 
 /* ----------------------------------------------------------------
- *		ExecAppendEstimate
+ * 		ExecAppendEstimate
  *
- *		Compute the amount of space we'll need in the parallel
- *		query DSM, and inform pcxt->estimator about our needs.
+ * 		计算我们在并行查询 DSM 中所需的空间大小，并将需求通知 pcxt->estimator。
  * ----------------------------------------------------------------
  */
 void
@@ -498,9 +456,9 @@ ExecAppendEstimate(AppendState *node,
 
 
 /* ----------------------------------------------------------------
- *		ExecAppendInitializeDSM
+ * 		ExecAppendInitializeDSM
  *
- *		Set up shared state for Parallel Append.
+ * 		为并行 Append 设置共享状态。
  * ----------------------------------------------------------------
  */
 void
@@ -519,9 +477,9 @@ ExecAppendInitializeDSM(AppendState *node,
 }
 
 /* ----------------------------------------------------------------
- *		ExecAppendReInitializeDSM
+ * 		ExecAppendReInitializeDSM
  *
- *		Reset shared state before beginning a fresh scan.
+ * 		在开始新一轮扫描前重置共享状态。
  * ----------------------------------------------------------------
  */
 void
@@ -534,10 +492,9 @@ ExecAppendReInitializeDSM(AppendState *node, ParallelContext *pcxt)
 }
 
 /* ----------------------------------------------------------------
- *		ExecAppendInitializeWorker
+ * 		ExecAppendInitializeWorker
  *
- *		Copy relevant information from TOC into planstate, and initialize
- *		whatever is required to choose and execute the optimal subplan.
+ * 		将相关信息从 TOC 复制到 planstate，并初始化选择和执行最优子计划所需的一切内容。
  * ----------------------------------------------------------------
  */
 void
@@ -548,10 +505,9 @@ ExecAppendInitializeWorker(AppendState *node, ParallelWorkerContext *pwcxt)
 }
 
 /* ----------------------------------------------------------------
- *		choose_next_subplan_locally
+ * 		choose_next_subplan_locally
  *
- *		Choose next sync subplan for a non-parallel-aware Append,
- *		returning false if there are no more.
+ * 		为非并行感知的 Append 选择下一个同步子计划；如果没有更多子计划则返回 false。
  * ----------------------------------------------------------------
  */
 static bool
@@ -560,25 +516,21 @@ choose_next_subplan_locally(AppendState *node)
 	int			whichplan = node->as_whichplan;
 	int			nextplan;
 
-	/* We should never be called when there are no subplans */
+	/* 在没有子计划时绝不应调用我们 */
 	Assert(node->as_nplans > 0);
 
-	/* Nothing to do if syncdone */
+	/* 如果 syncdone 则无需做任何事 */
 	if (node->as_syncdone)
 		return false;
 
 	/*
-	 * If first call then have the bms member function choose the first valid
-	 * sync subplan by initializing whichplan to -1.  If there happen to be no
-	 * valid sync subplans then the bms member function will handle that by
-	 * returning a negative number which will allow us to exit returning a
-	 * false value.
+	 * 如果是首次调用，则将 whichplan 初始化为 -1，让 bms 成员函数选择第一个有效的同步子计划。如果恰好没有有效的同步子计划，bms 成员函数会通过返回负数来处理该情况，从而使我们能够返回 false 退出。
 	 */
 	if (whichplan == INVALID_SUBPLAN_INDEX)
 	{
 		if (node->as_nasyncplans > 0)
 		{
-			/* We'd have filled as_valid_subplans already */
+			/* 此时我们应该已经填充了 as_valid_subplans */
 			Assert(node->as_valid_subplans_identified);
 		}
 		else if (!node->as_valid_subplans_identified)
@@ -591,7 +543,7 @@ choose_next_subplan_locally(AppendState *node)
 		whichplan = -1;
 	}
 
-	/* Ensure whichplan is within the expected range */
+	/* 确保 whichplan 处于预期范围内 */
 	Assert(whichplan >= -1 && whichplan <= node->as_nplans);
 
 	if (ScanDirectionIsForward(node->ps.state->es_direction))
@@ -601,7 +553,7 @@ choose_next_subplan_locally(AppendState *node)
 
 	if (nextplan < 0)
 	{
-		/* Set as_syncdone if in async mode */
+		/* 如果处于异步模式，则设置 as_syncdone */
 		if (node->as_nasyncplans > 0)
 			node->as_syncdone = true;
 		return false;
@@ -613,11 +565,9 @@ choose_next_subplan_locally(AppendState *node)
 }
 
 /* ----------------------------------------------------------------
- *		choose_next_subplan_for_leader
+ * 		choose_next_subplan_for_leader
  *
- *      Try to pick a plan which doesn't commit us to doing much
- *      work locally, so that as much work as possible is done in
- *      the workers.  Cheapest subplans are at the end.
+ *      尽量挑选一个无需在本地承担过多工作的计划，以便尽可能多的工作由工作进程完成。代价最低的子计划位于末尾。
  * ----------------------------------------------------------------
  */
 static bool
@@ -625,28 +575,26 @@ choose_next_subplan_for_leader(AppendState *node)
 {
 	ParallelAppendState *pstate = node->as_pstate;
 
-	/* Backward scan is not supported by parallel-aware plans */
+	/* 并行感知计划不支持反向扫描 */
 	Assert(ScanDirectionIsForward(node->ps.state->es_direction));
 
-	/* We should never be called when there are no subplans */
+	/* 在没有子计划时绝不应调用我们 */
 	Assert(node->as_nplans > 0);
 
 	LWLockAcquire(&pstate->pa_lock, LW_EXCLUSIVE);
 
 	if (node->as_whichplan != INVALID_SUBPLAN_INDEX)
 	{
-		/* Mark just-completed subplan as finished. */
+		/* 将刚完成的子计划标记为已完成。 */
 		node->as_pstate->pa_finished[node->as_whichplan] = true;
 	}
 	else
 	{
-		/* Start with last subplan. */
+		/* 从最后一个子计划开始。 */
 		node->as_whichplan = node->as_nplans - 1;
 
 		/*
-		 * If we've yet to determine the valid subplans then do so now.  If
-		 * run-time pruning is disabled then the valid subplans will always be
-		 * set to all subplans.
+		 * 如果尚未确定有效子计划，则现在确定。如果禁用了运行期剪枝，有效子计划将始终设为所有子计划。
 		 */
 		if (!node->as_valid_subplans_identified)
 		{
@@ -655,14 +603,13 @@ choose_next_subplan_for_leader(AppendState *node)
 			node->as_valid_subplans_identified = true;
 
 			/*
-			 * Mark each invalid plan as finished to allow the loop below to
-			 * select the first valid subplan.
+			 * 将每个无效计划标记为已完成，以允许下方循环选择第一个有效子计划。
 			 */
 			mark_invalid_subplans_as_finished(node);
 		}
 	}
 
-	/* Loop until we find a subplan to execute. */
+	/* 循环直到找到一个要执行的子计划。 */
 	while (pstate->pa_finished[node->as_whichplan])
 	{
 		if (node->as_whichplan == 0)
@@ -674,13 +621,12 @@ choose_next_subplan_for_leader(AppendState *node)
 		}
 
 		/*
-		 * We needn't pay attention to as_valid_subplans here as all invalid
-		 * plans have been marked as finished.
+		 * 这里无需关注 as_valid_subplans，因为所有无效计划都已被标记为已完成。
 		 */
 		node->as_whichplan--;
 	}
 
-	/* If non-partial, immediately mark as finished. */
+	/* 若为非部分计划，立即标记为已完成。 */
 	if (node->as_whichplan < node->as_first_partial_plan)
 		node->as_pstate->pa_finished[node->as_whichplan] = true;
 
@@ -690,16 +636,11 @@ choose_next_subplan_for_leader(AppendState *node)
 }
 
 /* ----------------------------------------------------------------
- *		choose_next_subplan_for_worker
+ * 		choose_next_subplan_for_worker
  *
- *		Choose next subplan for a parallel-aware Append, returning
- *		false if there are no more.
+ * 		为并行感知的 Append 选择下一个子计划；如果没有更多子计划则返回 false。
  *
- *		We start from the first plan and advance through the list;
- *		when we get back to the end, we loop back to the first
- *		partial plan.  This assigns the non-partial plans first in
- *		order of descending cost and then spreads out the workers
- *		as evenly as possible across the remaining partial plans.
+ * 		我们从第一个计划开始并沿列表前进；到达末尾时，绕回第一个部分计划。这会先按代价降序分配非部分计划，然后将工作进程尽可能均匀地分散到其余部分计划上。
  * ----------------------------------------------------------------
  */
 static bool
@@ -707,22 +648,20 @@ choose_next_subplan_for_worker(AppendState *node)
 {
 	ParallelAppendState *pstate = node->as_pstate;
 
-	/* Backward scan is not supported by parallel-aware plans */
+	/* 并行感知计划不支持反向扫描 */
 	Assert(ScanDirectionIsForward(node->ps.state->es_direction));
 
-	/* We should never be called when there are no subplans */
+	/* 在没有子计划时绝不应调用我们 */
 	Assert(node->as_nplans > 0);
 
 	LWLockAcquire(&pstate->pa_lock, LW_EXCLUSIVE);
 
-	/* Mark just-completed subplan as finished. */
+	/* 将刚完成的子计划标记为已完成。 */
 	if (node->as_whichplan != INVALID_SUBPLAN_INDEX)
 		node->as_pstate->pa_finished[node->as_whichplan] = true;
 
 	/*
-	 * If we've yet to determine the valid subplans then do so now.  If
-	 * run-time pruning is disabled then the valid subplans will always be set
-	 * to all subplans.
+	 * 如果尚未确定有效子计划，则现在确定。如果禁用了运行期剪枝，有效子计划将始终设为所有子计划。
 	 */
 	else if (!node->as_valid_subplans_identified)
 	{
@@ -733,17 +672,17 @@ choose_next_subplan_for_worker(AppendState *node)
 		mark_invalid_subplans_as_finished(node);
 	}
 
-	/* If all the plans are already done, we have nothing to do */
+	/* 如果所有计划都已经完成，我们无事可做 */
 	if (pstate->pa_next_plan == INVALID_SUBPLAN_INDEX)
 	{
 		LWLockRelease(&pstate->pa_lock);
 		return false;
 	}
 
-	/* Save the plan from which we are starting the search. */
+	/* 保存开始搜索时的计划。 */
 	node->as_whichplan = pstate->pa_next_plan;
 
-	/* Loop until we find a valid subplan to execute. */
+	/* 循环直到找到一个待执行的有效子计划。 */
 	while (pstate->pa_finished[pstate->pa_next_plan])
 	{
 		int			nextplan;
@@ -752,14 +691,13 @@ choose_next_subplan_for_worker(AppendState *node)
 								   pstate->pa_next_plan);
 		if (nextplan >= 0)
 		{
-			/* Advance to the next valid plan. */
+			/* 前进到下一个有效计划。 */
 			pstate->pa_next_plan = nextplan;
 		}
 		else if (node->as_whichplan > node->as_first_partial_plan)
 		{
 			/*
-			 * Try looping back to the first valid partial plan, if there is
-			 * one.  If there isn't, arrange to bail out below.
+			 * 如果存在有效部分计划，则尝试绕回第一个有效部分计划。如果不存在，则安排在下方退出。
 			 */
 			nextplan = bms_next_member(node->as_valid_subplans,
 									   node->as_first_partial_plan - 1);
@@ -769,29 +707,27 @@ choose_next_subplan_for_worker(AppendState *node)
 		else
 		{
 			/*
-			 * At last plan, and either there are no partial plans or we've
-			 * tried them all.  Arrange to bail out.
+			 * 已到达最后一个计划，且要么没有部分计划，要么我们已尝试了全部部分计划。安排退出。
 			 */
 			pstate->pa_next_plan = node->as_whichplan;
 		}
 
 		if (pstate->pa_next_plan == node->as_whichplan)
 		{
-			/* We've tried everything! */
+			/* 我们已经尝试了一切！ */
 			pstate->pa_next_plan = INVALID_SUBPLAN_INDEX;
 			LWLockRelease(&pstate->pa_lock);
 			return false;
 		}
 	}
 
-	/* Pick the plan we found, and advance pa_next_plan one more time. */
+	/* 选取找到的计划，并将 pa_next_plan 再前进一次。 */
 	node->as_whichplan = pstate->pa_next_plan;
 	pstate->pa_next_plan = bms_next_member(node->as_valid_subplans,
 										   pstate->pa_next_plan);
 
 	/*
-	 * If there are no more valid plans then try setting the next plan to the
-	 * first valid partial plan.
+	 * 如果没有更多有效计划，则尝试将下一个计划设为第一个有效部分计划。
 	 */
 	if (pstate->pa_next_plan < 0)
 	{
@@ -803,15 +739,13 @@ choose_next_subplan_for_worker(AppendState *node)
 		else
 		{
 			/*
-			 * There are no valid partial plans, and we already chose the last
-			 * non-partial plan; so flag that there's nothing more for our
-			 * fellow workers to do.
+			 * 没有有效的部分计划了，且我们已选择了最后一个非部分计划；因此标记其他工作进程已无事可做。
 			 */
 			pstate->pa_next_plan = INVALID_SUBPLAN_INDEX;
 		}
 	}
 
-	/* If non-partial, immediately mark as finished. */
+	/* 若为非部分计划，立即标记为已完成。 */
 	if (node->as_whichplan < node->as_first_partial_plan)
 		node->as_pstate->pa_finished[node->as_whichplan] = true;
 
@@ -822,28 +756,26 @@ choose_next_subplan_for_worker(AppendState *node)
 
 /*
  * mark_invalid_subplans_as_finished
- *		Marks the ParallelAppendState's pa_finished as true for each invalid
- *		subplan.
+ * 		将每个无效子计划对应的 ParallelAppendState->pa_finished 标记为 true。
  *
- * This function should only be called for parallel Append with run-time
- * pruning enabled.
+ * 仅当启用了运行期剪枝的并行 Append 模式下才应调用此函数。
  */
 static void
 mark_invalid_subplans_as_finished(AppendState *node)
 {
 	int			i;
 
-	/* Only valid to call this while in parallel Append mode */
+	/* 仅在并行 Append 模式下调用此函数才有效 */
 	Assert(node->as_pstate);
 
-	/* Shouldn't have been called when run-time pruning is not enabled */
+	/* 未启用运行期剪枝时不应调用 */
 	Assert(node->as_prune_state);
 
-	/* Nothing to do if all plans are valid */
+	/* 如果所有计划都有效则无需做任何事 */
 	if (bms_num_members(node->as_valid_subplans) == node->as_nplans)
 		return;
 
-	/* Mark all non-valid plans as finished */
+	/* 将所有无效计划标记为已完成 */
 	for (i = 0; i < node->as_nplans; i++)
 	{
 		if (!bms_is_member(i, node->as_valid_subplans))
@@ -852,14 +784,14 @@ mark_invalid_subplans_as_finished(AppendState *node)
 }
 
 /* ----------------------------------------------------------------
- *						Asynchronous Append Support
+ * 						异步 Append 支持
  * ----------------------------------------------------------------
  */
 
 /* ----------------------------------------------------------------
- *		ExecAppendAsyncBegin
+ * 		ExecAppendAsyncBegin
  *
- *		Begin executing designed async-capable subplans.
+ * 		开始执行指定的支持异步操作的子计划。
  * ----------------------------------------------------------------
  */
 static void
@@ -867,16 +799,16 @@ ExecAppendAsyncBegin(AppendState *node)
 {
 	int			i;
 
-	/* Backward scan is not supported by async-aware Appends. */
+	/* 异步感知 Append 不支持反向扫描。 */
 	Assert(ScanDirectionIsForward(node->ps.state->es_direction));
 
-	/* We should never be called when there are no subplans */
+	/* 在没有子计划时绝不应调用我们 */
 	Assert(node->as_nplans > 0);
 
-	/* We should never be called when there are no async subplans. */
+	/* 在没有异步子计划时绝不应调用我们。 */
 	Assert(node->as_nasyncplans > 0);
 
-	/* If we've yet to determine the valid subplans then do so now. */
+	/* 如果尚未确定有效子计划，则现在确定。 */
 	if (!node->as_valid_subplans_identified)
 	{
 		node->as_valid_subplans =
@@ -886,15 +818,15 @@ ExecAppendAsyncBegin(AppendState *node)
 		classify_matching_subplans(node);
 	}
 
-	/* Initialize state variables. */
+	/* 初始化状态变量。 */
 	node->as_syncdone = bms_is_empty(node->as_valid_subplans);
 	node->as_nasyncremain = bms_num_members(node->as_valid_asyncplans);
 
-	/* Nothing to do if there are no valid async subplans. */
+	/* 如果没有有效的异步子计划则无需做任何事。 */
 	if (node->as_nasyncremain == 0)
 		return;
 
-	/* Make a request for each of the valid async subplans. */
+	/* 为每个有效的异步子计划发起一次请求。 */
 	i = -1;
 	while ((i = bms_next_member(node->as_valid_asyncplans, i)) >= 0)
 	{
@@ -903,15 +835,15 @@ ExecAppendAsyncBegin(AppendState *node)
 		Assert(areq->request_index == i);
 		Assert(!areq->callback_pending);
 
-		/* Do the actual work. */
+		/* 执行实际工作。 */
 		ExecAsyncRequest(areq);
 	}
 }
 
 /* ----------------------------------------------------------------
- *		ExecAppendAsyncGetNext
+ * 		ExecAppendAsyncGetNext
  *
- *		Get the next tuple from any of the asynchronous subplans.
+ * 		从任意一个异步子计划获取下一个元组。
  * ----------------------------------------------------------------
  */
 static bool
@@ -919,10 +851,10 @@ ExecAppendAsyncGetNext(AppendState *node, TupleTableSlot **result)
 {
 	*result = NULL;
 
-	/* We should never be called when there are no valid async subplans. */
+	/* 在没有有效异步子计划时绝不应调用我们。 */
 	Assert(node->as_nasyncremain > 0);
 
-	/* Request a tuple asynchronously. */
+	/* 异步请求一个元组。 */
 	if (ExecAppendAsyncRequest(node, result))
 		return true;
 
@@ -930,22 +862,20 @@ ExecAppendAsyncGetNext(AppendState *node, TupleTableSlot **result)
 	{
 		CHECK_FOR_INTERRUPTS();
 
-		/* Wait or poll for async events. */
+		/* 等待或轮询异步事件。 */
 		ExecAppendAsyncEventWait(node);
 
-		/* Request a tuple asynchronously. */
+		/* 异步请求一个元组。 */
 		if (ExecAppendAsyncRequest(node, result))
 			return true;
 
-		/* Break from loop if there's any sync subplan that isn't complete. */
+		/* 如果有任何同步子计划尚未完成，则跳出循环。 */
 		if (!node->as_syncdone)
 			break;
 	}
 
 	/*
-	 * If all sync subplans are complete, we're totally done scanning the
-	 * given node.  Otherwise, we're done with the asynchronous stuff but must
-	 * continue scanning the sync subplans.
+	 * 如果所有同步子计划都已完成，则我们彻底完成了对给定节点的扫描。否则，我们结束了异步部分的工作，但必须继续扫描同步子计划。
 	 */
 	if (node->as_syncdone)
 	{
@@ -958,9 +888,9 @@ ExecAppendAsyncGetNext(AppendState *node, TupleTableSlot **result)
 }
 
 /* ----------------------------------------------------------------
- *		ExecAppendAsyncRequest
+ * 		ExecAppendAsyncRequest
  *
- *		Request a tuple asynchronously.
+ * 		异步请求一个元组。
  * ----------------------------------------------------------------
  */
 static bool
@@ -969,7 +899,7 @@ ExecAppendAsyncRequest(AppendState *node, TupleTableSlot **result)
 	Bitmapset  *needrequest;
 	int			i;
 
-	/* Nothing to do if there are no async subplans needing a new request. */
+	/* 如果没有需要发起新请求的异步子计划，则无需做任何事。 */
 	if (bms_is_empty(node->as_needrequest))
 	{
 		Assert(node->as_nasyncresults == 0);
@@ -977,8 +907,7 @@ ExecAppendAsyncRequest(AppendState *node, TupleTableSlot **result)
 	}
 
 	/*
-	 * If there are any asynchronously-generated results that have not yet
-	 * been returned, we have nothing to do; just return one of them.
+	 * 如果存在尚未返回的异步生成结果，我们无需做任何事；直接返回其中之一即可。
 	 */
 	if (node->as_nasyncresults > 0)
 	{
@@ -987,7 +916,7 @@ ExecAppendAsyncRequest(AppendState *node, TupleTableSlot **result)
 		return true;
 	}
 
-	/* Make a new request for each of the async subplans that need it. */
+	/* 为每个需要新请求的异步子计划发起新请求。 */
 	needrequest = node->as_needrequest;
 	node->as_needrequest = NULL;
 	i = -1;
@@ -995,12 +924,12 @@ ExecAppendAsyncRequest(AppendState *node, TupleTableSlot **result)
 	{
 		AsyncRequest *areq = node->as_asyncrequests[i];
 
-		/* Do the actual work. */
+		/* 执行实际工作。 */
 		ExecAsyncRequest(areq);
 	}
 	bms_free(needrequest);
 
-	/* Return one of the asynchronously-generated results if any. */
+	/* 如果有异步生成的结果，则返回其中之一。 */
 	if (node->as_nasyncresults > 0)
 	{
 		--node->as_nasyncresults;
@@ -1012,9 +941,9 @@ ExecAppendAsyncRequest(AppendState *node, TupleTableSlot **result)
 }
 
 /* ----------------------------------------------------------------
- *		ExecAppendAsyncEventWait
+ * 		ExecAppendAsyncEventWait
  *
- *		Wait or poll for file descriptor events and fire callbacks.
+ * 		等待或轮询文件描述符事件并触发回调。
  * ----------------------------------------------------------------
  */
 static void
@@ -1026,7 +955,7 @@ ExecAppendAsyncEventWait(AppendState *node)
 	int			noccurred;
 	int			i;
 
-	/* We should never be called when there are no valid async subplans. */
+	/* 在没有有效异步子计划时绝不应调用我们。 */
 	Assert(node->as_nasyncremain > 0);
 
 	Assert(node->as_eventset == NULL);
@@ -1034,7 +963,7 @@ ExecAppendAsyncEventWait(AppendState *node)
 	AddWaitEventToSet(node->as_eventset, WL_EXIT_ON_PM_DEATH, PGINVALID_SOCKET,
 					  NULL, NULL);
 
-	/* Give each waiting subplan a chance to add an event. */
+	/* 给每个等待中的子计划一个添加事件的机会。 */
 	i = -1;
 	while ((i = bms_next_member(node->as_asyncplans, i)) >= 0)
 	{
@@ -1045,8 +974,7 @@ ExecAppendAsyncEventWait(AppendState *node)
 	}
 
 	/*
-	 * No need for further processing if none of the subplans configured any
-	 * events.
+	 * 如果没有任何子计划配置任何事件，则无需进一步处理。
 	 */
 	if (GetNumRegisteredWaitEvents(node->as_eventset) == 1)
 	{
@@ -1056,27 +984,19 @@ ExecAppendAsyncEventWait(AppendState *node)
 	}
 
 	/*
-	 * Add the process latch to the set, so that we wake up to process the
-	 * standard interrupts with CHECK_FOR_INTERRUPTS().
+	 * 将进程锁存器添加到集合中，以便唤醒我们通过 CHECK_FOR_INTERRUPTS() 处理标准中断。
 	 *
-	 * NOTE: For historical reasons, it's important that this is added to the
-	 * WaitEventSet after the ExecAsyncConfigureWait() calls.  Namely,
-	 * postgres_fdw calls "GetNumRegisteredWaitEvents(set) == 1" to check if
-	 * any other events are in the set.  That's a poor design, it's
-	 * questionable for postgres_fdw to be doing that in the first place, but
-	 * we cannot change it now.  The pattern has possibly been copied to other
-	 * extensions too.
+	 * 注意：出于历史原因，必须在 ExecAsyncConfigureWait() 调用之后才将其添加到 WaitEventSet 中。具体来说，postgres_fdw 会调用 "GetNumRegisteredWaitEvents(set) == 1" 来检查集合中是否还有其他事件。这是一个糟糕的设计，postgres_fdw 最初就不该这样做，但我们现在无法更改它。这种模式可能也已被复制到其他扩展中。
 	 */
 	AddWaitEventToSet(node->as_eventset, WL_LATCH_SET, PGINVALID_SOCKET,
 					  MyLatch, NULL);
 
-	/* Return at most EVENT_BUFFER_SIZE events in one call. */
+	/* 单次调用最多返回 EVENT_BUFFER_SIZE 个事件。 */
 	if (nevents > EVENT_BUFFER_SIZE)
 		nevents = EVENT_BUFFER_SIZE;
 
 	/*
-	 * If the timeout is -1, wait until at least one event occurs.  If the
-	 * timeout is 0, poll for events, but do not wait at all.
+	 * 如果 timeout 为 -1，则等待直到至少发生一个事件。如果 timeout 为 0，则轮询事件，但完全不等待。
 	 */
 	noccurred = WaitEventSetWait(node->as_eventset, timeout, occurred_event,
 								 nevents, WAIT_EVENT_APPEND_READY);
@@ -1085,14 +1005,13 @@ ExecAppendAsyncEventWait(AppendState *node)
 	if (noccurred == 0)
 		return;
 
-	/* Deliver notifications. */
+	/* 投递通知。 */
 	for (i = 0; i < noccurred; i++)
 	{
 		WaitEvent  *w = &occurred_event[i];
 
 		/*
-		 * Each waiting subplan should have registered its wait event with
-		 * user_data pointing back to its AsyncRequest.
+		 * 每个等待中的子计划都应已将其等待事件的 user_data 设为指回其 AsyncRequest。
 		 */
 		if ((w->events & WL_SOCKET_READABLE) != 0)
 		{
@@ -1101,18 +1020,16 @@ ExecAppendAsyncEventWait(AppendState *node)
 			if (areq->callback_pending)
 			{
 				/*
-				 * Mark it as no longer needing a callback.  We must do this
-				 * before dispatching the callback in case the callback resets
-				 * the flag.
+				 * 将其标记为不再需要回调。必须在分派回调之前执行此操作，以防回调重新设置该标志。
 				 */
 				areq->callback_pending = false;
 
-				/* Do the actual work. */
+				/* 执行实际工作。 */
 				ExecAsyncNotify(areq);
 			}
 		}
 
-		/* Handle standard interrupts */
+		/* 处理标准中断 */
 		if ((w->events & WL_LATCH_SET) != 0)
 		{
 			ResetLatch(MyLatch);
@@ -1122,9 +1039,9 @@ ExecAppendAsyncEventWait(AppendState *node)
 }
 
 /* ----------------------------------------------------------------
- *		ExecAppendAsyncReset
+ * 		ExecAppendAsyncReset
  *
- *		Reset asynchronous requests made for async-capable subplans.
+ * 		重置为支持异步操作的子计划发起的异步请求。
  * ----------------------------------------------------------------
  */
 static void
@@ -1132,13 +1049,11 @@ ExecAppendAsyncReset(AppendState *node)
 {
 	int			i;
 
-	/* We should never be called when there are no async subplans. */
+	/* 在没有异步子计划时绝不应调用我们。 */
 	Assert(node->as_nasyncplans > 0);
 
 	/*
-	 * Drain pending async requests if any.  We force the as_syncdone flag to
-	 * be true so that ExecAppendAsyncEventWait() waits until at least one
-	 * event occurs.
+	 * 排空待处理的异步请求（如有）。我们强制将 as_syncdone 标志设为 true，以便 ExecAppendAsyncEventWait() 一直等待直到至少发生一个事件。
 	 */
 	node->as_syncdone = true;
 	for (;;)
@@ -1146,12 +1061,7 @@ ExecAppendAsyncReset(AppendState *node)
 		bool		found = false;
 
 		/*
-		 * When called from ExecAppendAsyncEventWait(), postgres_fdw (and
-		 * possibly other FDWs) will skip configuration of events for pending
-		 * requests in some cases if as_needrequest isn't empty.  To avoid
-		 * that, discard results we already have.  Note that we need to do
-		 * this on every iteration, as the call to that function may produce
-		 * new results.
+		 * 从 ExecAppendAsyncEventWait() 调用时，若 as_needrequest 非空，postgres_fdw（以及其他可能的 FDW）在某些情况下会跳过为待处理请求配置事件。为避免这种情况，我们丢弃已有的结果。注意需要在每次迭代中都这样做，因为对该函数的调用可能会产生新结果。
 		 */
 		node->as_nasyncresults = 0;
 		bms_free(node->as_needrequest);
@@ -1173,11 +1083,11 @@ ExecAppendAsyncReset(AppendState *node)
 
 		CHECK_FOR_INTERRUPTS();
 
-		/* Wait or poll for async events. */
+		/* 等待或轮询异步事件。 */
 		ExecAppendAsyncEventWait(node);
 	}
 
-	/* Reset async requests. */
+	/* 重置异步请求。 */
 	i = -1;
 	while ((i = bms_next_member(node->as_asyncplans, i)) >= 0)
 	{
@@ -1188,16 +1098,16 @@ ExecAppendAsyncReset(AppendState *node)
 		areq->result = NULL;
 	}
 
-	/* Reset state variables. */
+	/* 重置状态变量。 */
 	Assert(node->as_nasyncresults == 0);
 	Assert(node->as_needrequest == NULL);
 	node->as_nasyncremain = 0;
 }
 
 /* ----------------------------------------------------------------
- *		ExecAsyncAppendResponse
+ * 		ExecAsyncAppendResponse
  *
- *		Receive a response from an asynchronous request we made.
+ * 		接收来自我们所发起异步请求的响应。
  * ----------------------------------------------------------------
  */
 void
@@ -1206,44 +1116,41 @@ ExecAsyncAppendResponse(AsyncRequest *areq)
 	AppendState *node = (AppendState *) areq->requestor;
 	TupleTableSlot *slot = areq->result;
 
-	/* The result should be a TupleTableSlot or NULL. */
+	/* 结果应为 TupleTableSlot 或 NULL。 */
 	Assert(slot == NULL || IsA(slot, TupleTableSlot));
 
-	/* Nothing to do if the request is pending. */
+	/* 如果请求仍在挂起，则无需做任何事。 */
 	if (!areq->request_complete)
 	{
-		/* The request would have been pending for a callback. */
+		/* 该请求此前应当正在等待回调。 */
 		Assert(areq->callback_pending);
 		return;
 	}
 
-	/* If the result is NULL or an empty slot, there's nothing more to do. */
+	/* 如果结果为 NULL 或空槽，则无需再做任何事。 */
 	if (TupIsNull(slot))
 	{
-		/* The ending subplan wouldn't have been pending for a callback. */
+		/* 已结束的子计划此前不应处于等待回调状态。 */
 		Assert(!areq->callback_pending);
 		--node->as_nasyncremain;
 		return;
 	}
 
-	/* Save result so we can return it. */
+	/* 保存结果以便我们返回它。 */
 	Assert(node->as_nasyncresults < node->as_nasyncplans);
 	node->as_asyncresults[node->as_nasyncresults++] = slot;
 
 	/*
-	 * Mark the subplan that returned a result as ready for a new request.  We
-	 * don't launch another one here immediately because it might complete.
+	 * 将返回了结果的子计划标记为准备好接收新请求。我们不在这里立即发起另一个请求，因为它可能会直接完成。
 	 */
 	node->as_needrequest = bms_add_member(node->as_needrequest,
 										  areq->request_index);
 }
 
 /* ----------------------------------------------------------------
- *		classify_matching_subplans
+ * 		classify_matching_subplans
  *
- *		Classify the node's as_valid_subplans into sync ones and
- *		async ones, adjust it to contain sync ones only, and save
- *		async ones in the node's as_valid_asyncplans.
+ * 		将节点的 as_valid_subplans 分类为同步和异步子计划，调整 as_valid_subplans 使其仅包含同步子计划，并将异步子计划保存到节点的 as_valid_asyncplans 中。
  * ----------------------------------------------------------------
  */
 static void
@@ -1254,7 +1161,7 @@ classify_matching_subplans(AppendState *node)
 	Assert(node->as_valid_subplans_identified);
 	Assert(node->as_valid_asyncplans == NULL);
 
-	/* Nothing to do if there are no valid subplans. */
+	/* 如果没有有效子计划则无需做任何事。 */
 	if (bms_is_empty(node->as_valid_subplans))
 	{
 		node->as_syncdone = true;
@@ -1262,21 +1169,21 @@ classify_matching_subplans(AppendState *node)
 		return;
 	}
 
-	/* Nothing to do if there are no valid async subplans. */
+	/* 如果没有有效的异步子计划则无需做任何事。 */
 	if (!bms_overlap(node->as_valid_subplans, node->as_asyncplans))
 	{
 		node->as_nasyncremain = 0;
 		return;
 	}
 
-	/* Get valid async subplans. */
+	/* 获取有效的异步子计划。 */
 	valid_asyncplans = bms_intersect(node->as_asyncplans,
 									 node->as_valid_subplans);
 
-	/* Adjust the valid subplans to contain sync subplans only. */
+	/* 调整有效子计划，使其仅包含同步子计划。 */
 	node->as_valid_subplans = bms_del_members(node->as_valid_subplans,
 											  valid_asyncplans);
 
-	/* Save valid async subplans. */
+	/* 保存有效的异步子计划。 */
 	node->as_valid_asyncplans = valid_asyncplans;
 }

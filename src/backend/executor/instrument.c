@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * instrument.c
- *	 functions for instrumentation of plan execution
+ * 	 用于计划执行仪表监控（instrumentation）的函数
  *
  *
  * Copyright (c) 2001-2026, PostgreSQL Global Development Group
@@ -31,7 +31,7 @@ static void BufferUsageAdd(BufferUsage *dst, const BufferUsage *add);
 static void WalUsageAdd(WalUsage *dst, WalUsage *add);
 
 
-/* General purpose instrumentation handling */
+/* 通用仪表监控处理 */
 Instrumentation *
 InstrAlloc(int instrument_options)
 {
@@ -60,7 +60,7 @@ InstrStart(Instrumentation *instr)
 			INSTR_TIME_SET_CURRENT_FAST(instr->starttime);
 	}
 
-	/* save buffer usage totals at start, if needed */
+	/* 如果需要，在开始时保存缓冲区使用总量 */
 	if (instr->need_bufusage)
 		instr->bufusage_start = pgBufferUsage;
 
@@ -69,15 +69,15 @@ InstrStart(Instrumentation *instr)
 }
 
 /*
- * Helper for InstrStop() and InstrStopNode(), to avoid code duplication
- * despite slightly different needs about how time is accumulated.
+ * InstrStop() 和 InstrStopNode() 的辅助函数，尽管两者在时间累积方式上
+ * 需求略有不同，但仍可避免代码重复。
  */
 static inline void
 InstrStopCommon(Instrumentation *instr, instr_time *accum_time)
 {
 	instr_time	endtime;
 
-	/* update the time only if the timer was requested */
+	/* 仅在请求了计时器时才更新时间 */
 	if (instr->need_timer)
 	{
 		if (INSTR_TIME_IS_ZERO(instr->starttime))
@@ -89,7 +89,7 @@ InstrStopCommon(Instrumentation *instr, instr_time *accum_time)
 		INSTR_TIME_SET_ZERO(instr->starttime);
 	}
 
-	/* Add delta of buffer usage since InstrStart to the totals */
+	/* 将自 InstrStart 以来的缓冲区使用增量累加到总量中 */
 	if (instr->need_bufusage)
 		BufferUsageAccumDiff(&instr->bufusage,
 							 &pgBufferUsage, &instr->bufusage_start);
@@ -105,9 +105,9 @@ InstrStop(Instrumentation *instr)
 	InstrStopCommon(instr, &instr->total);
 }
 
-/* Node instrumentation handling */
+/* 节点仪表监控处理 */
 
-/* Allocate new node instrumentation structure */
+/* 分配新的节点仪表监控结构体 */
 NodeInstrumentation *
 InstrAllocNode(int instrument_options, bool async_mode)
 {
@@ -118,7 +118,7 @@ InstrAllocNode(int instrument_options, bool async_mode)
 	return instr;
 }
 
-/* Initialize a pre-allocated instrumentation structure. */
+/* 初始化预分配的仪表监控结构体。 */
 void
 InstrInitNode(NodeInstrumentation *instr, int instrument_options, bool async_mode)
 {
@@ -127,32 +127,30 @@ InstrInitNode(NodeInstrumentation *instr, int instrument_options, bool async_mod
 	instr->async_mode = async_mode;
 }
 
-/* Entry to a plan node */
+/* 进入计划节点 */
 inline void
 InstrStartNode(NodeInstrumentation *instr)
 {
 	InstrStart(&instr->instr);
 }
 
-/* Exit from a plan node */
+/* 退出计划节点 */
 inline void
 InstrStopNode(NodeInstrumentation *instr, double nTuples)
 {
 	double		save_tuplecount = instr->tuplecount;
 
-	/* count the returned tuples */
+	/* 统计返回的元组数 */
 	instr->tuplecount += nTuples;
 
 	/*
-	 * Note that in contrast to InstrStop() the time is accumulated into
-	 * NodeInstrumentation->counter, with total only getting updated in
-	 * InstrEndLoop.  We need the separate counter variable because we need to
-	 * calculate start-up time for the first tuple in each cycle, and then
-	 * accumulate it together.
+	 * 请注意，与 InstrStop() 不同，这里的时间累积到 NodeInstrumentation->counter 中，
+	 * 而 total 仅在 InstrEndLoop 中更新。我们需要单独的 counter 变量，是因为需要
+	 * 计算每个周期首个元组的启动时间，然后再将其累加到一起。
 	 */
 	InstrStopCommon(&instr->instr, &instr->counter);
 
-	/* Is this the first tuple of this cycle? */
+	/* 这是本周期的第一个元组吗？ */
 	if (!instr->running)
 	{
 		instr->running = true;
@@ -161,8 +159,7 @@ InstrStopNode(NodeInstrumentation *instr, double nTuples)
 	else
 	{
 		/*
-		 * In async mode, if the plan node hadn't emitted any tuples before,
-		 * this might be the first tuple
+		 * 在异步模式下，如果该计划节点之前尚未发出任何元组，这可能是第一个元组
 		 */
 		if (instr->async_mode && save_tuplecount < 1.0)
 			instr->firsttuple = instr->counter;
@@ -170,12 +167,11 @@ InstrStopNode(NodeInstrumentation *instr, double nTuples)
 }
 
 /*
- * ExecProcNode wrapper that performs instrumentation calls.  By keeping
- * this a separate function, we avoid overhead in the normal case where
- * no instrumentation is wanted.
+ * 执行仪表监控调用的 ExecProcNode 包装函数。通过将其保留为独立函数，
+ * 我们避免了在不需要仪表监控的常规情况下的开销。
  *
- * This is implemented in instrument.c as all the functions it calls directly
- * are here, allowing them to be inlined even when not using LTO.
+ * 该函数实现在 instrument.c 中，因为其直接调用的所有函数都在这里，
+ * 这样即使不使用 LTO 也能内联这些调用。
  */
 TupleTableSlot *
 ExecProcNodeInstr(PlanState *node)
@@ -191,32 +187,32 @@ ExecProcNodeInstr(PlanState *node)
 	return result;
 }
 
-/* Update tuple count */
+/* 更新元组计数 */
 void
 InstrUpdateTupleCount(NodeInstrumentation *instr, double nTuples)
 {
-	/* count the returned tuples */
+	/* 统计返回的元组数 */
 	instr->tuplecount += nTuples;
 }
 
-/* Finish a run cycle for a plan node */
+/* 结束计划节点的一个运行周期 */
 void
 InstrEndLoop(NodeInstrumentation *instr)
 {
-	/* Skip if nothing has happened, or already shut down */
+	/* 如果什么都没发生或已关闭，则跳过 */
 	if (!instr->running)
 		return;
 
 	if (!INSTR_TIME_IS_ZERO(instr->instr.starttime))
 		elog(ERROR, "InstrEndLoop called on running node");
 
-	/* Accumulate per-cycle statistics into totals */
+	/* 将每个周期的统计信息累加到总量中 */
 	INSTR_TIME_ADD(instr->startup, instr->firsttuple);
 	INSTR_TIME_ADD(instr->instr.total, instr->counter);
 	instr->ntuples += instr->tuplecount;
 	instr->nloops += 1;
 
-	/* Reset for next cycle (if any) */
+	/* 为下一周期（如果有）重置 */
 	instr->running = false;
 	INSTR_TIME_SET_ZERO(instr->instr.starttime);
 	INSTR_TIME_SET_ZERO(instr->counter);
@@ -225,8 +221,7 @@ InstrEndLoop(NodeInstrumentation *instr)
 }
 
 /*
- * Aggregate instrumentation from parallel workers. Must be called after
- * InstrEndLoop.
+ * 汇聚来自并行工作进程的仪表监控信息。必须在 InstrEndLoop 之后调用。
  */
 void
 InstrAggNode(NodeInstrumentation *dst, NodeInstrumentation *add)
@@ -248,7 +243,7 @@ InstrAggNode(NodeInstrumentation *dst, NodeInstrumentation *add)
 		WalUsageAdd(&dst->instr.walusage, &add->instr.walusage);
 }
 
-/* Trigger instrumentation handling */
+/* 触发器仪表监控处理 */
 TriggerInstrumentation *
 InstrAllocTrigger(int n, int instrument_options)
 {
@@ -274,7 +269,7 @@ InstrStopTrigger(TriggerInstrumentation *tginstr, int64 firings)
 	tginstr->firings += firings;
 }
 
-/* note current values during parallel executor startup */
+/* 在并行执行器启动期间记录当前值 */
 void
 InstrStartParallelQuery(void)
 {
@@ -282,7 +277,7 @@ InstrStartParallelQuery(void)
 	save_pgWalUsage = pgWalUsage;
 }
 
-/* report usage after parallel executor shutdown */
+/* 在并行执行器关闭后报告使用情况 */
 void
 InstrEndParallelQuery(BufferUsage *bufusage, WalUsage *walusage)
 {
@@ -292,7 +287,7 @@ InstrEndParallelQuery(BufferUsage *bufusage, WalUsage *walusage)
 	WalUsageAccumDiff(walusage, &pgWalUsage, &save_pgWalUsage);
 }
 
-/* accumulate work done by workers in leader's stats */
+/* 将工作进程完成的工作累加到领导进程的统计信息中 */
 void
 InstrAccumParallelQuery(BufferUsage *bufusage, WalUsage *walusage)
 {
@@ -300,7 +295,7 @@ InstrAccumParallelQuery(BufferUsage *bufusage, WalUsage *walusage)
 	WalUsageAdd(&pgWalUsage, walusage);
 }
 
-/* dst += add */
+/* dst += add（累加使用量） */
 static void
 BufferUsageAdd(BufferUsage *dst, const BufferUsage *add)
 {
@@ -322,7 +317,7 @@ BufferUsageAdd(BufferUsage *dst, const BufferUsage *add)
 	INSTR_TIME_ADD(dst->temp_blk_write_time, add->temp_blk_write_time);
 }
 
-/* dst += add - sub */
+/* dst += add - sub（累加增量） */
 inline void
 BufferUsageAccumDiff(BufferUsage *dst,
 					 const BufferUsage *add,
@@ -352,7 +347,7 @@ BufferUsageAccumDiff(BufferUsage *dst,
 						  add->temp_blk_write_time, sub->temp_blk_write_time);
 }
 
-/* helper functions for WAL usage accumulation */
+/* 用于 WAL 使用量累加的辅助函数 */
 static inline void
 WalUsageAdd(WalUsage *dst, WalUsage *add)
 {
@@ -373,17 +368,16 @@ WalUsageAccumDiff(WalUsage *dst, const WalUsage *add, const WalUsage *sub)
 	dst->wal_buffers_full += add->wal_buffers_full - sub->wal_buffers_full;
 }
 
-/* GUC hooks for timing_clock_source */
+/* timing_clock_source 的 GUC 钩子 */
 
 bool
 check_timing_clock_source(int *newval, void **extra, GucSource source)
 {
 	/*
-	 * Do nothing if timing is not initialized. This is only expected on child
-	 * processes in EXEC_BACKEND builds, as GUC hooks can be called during
-	 * InitializeGUCOptions() before InitProcessGlobals() has had a chance to
-	 * run pg_initialize_timing(). Instead, TSC will be initialized via
-	 * restore_backend_variables.
+	 * 如果计时尚未初始化，则什么也不做。这种情况预期仅发生在 EXEC_BACKEND
+	 * 构建的子进程中，因为 GUC 钩子可能在 InitializeGUCOptions() 期间、
+	 * InitProcessGlobals() 有机会运行 pg_initialize_timing() 之前被调用。
+	 * 相反，TSC 将通过 restore_backend_variables 初始化。
 	 */
 #ifdef EXEC_BACKEND
 	if (!timing_initialized)
@@ -416,8 +410,7 @@ assign_timing_clock_source(int newval, void *extra)
 #endif
 
 	/*
-	 * Ignore the return code since the check hook already verified TSC is
-	 * usable if it's explicitly requested.
+	 * 忽略返回码，因为检查钩子在显式请求 TSC 时已经验证过它是可用的。
 	 */
 	pg_set_timing_clock_source(newval);
 }

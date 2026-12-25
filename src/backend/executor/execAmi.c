@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * execAmi.c
- *	  miscellaneous executor access method routines
+ * 	  各种执行器访问方法例程
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -69,30 +69,27 @@ static bool IndexSupportsBackwardScan(Oid indexid);
 
 /*
  * ExecReScan
- *		Reset a plan node so that its output can be re-scanned.
+ * 		重置计划节点，使其输出可以被重新扫描。
  *
- * Note that if the plan node has parameters that have changed value,
- * the output might be different from last time.
+ * 请注意，如果计划节点的参数值已发生变化，其输出可能与上一次不同。
  */
 void
 ExecReScan(PlanState *node)
 {
-	/* If collecting timing stats, update them */
+	/* 如果正在收集计时统计信息，则更新它们 */
 	if (node->instrument)
 		InstrEndLoop(node->instrument);
 
 	/*
-	 * If we have changed parameters, propagate that info.
+	 * 如果有已变更的参数，则传播该信息。
 	 *
-	 * Note: ExecReScanSetParamPlan() can add bits to node->chgParam,
-	 * corresponding to the output param(s) that the InitPlan will update.
-	 * Since we make only one pass over the list, that means that an InitPlan
-	 * can depend on the output param(s) of a sibling InitPlan only if that
-	 * sibling appears earlier in the list.  This is workable for now given
-	 * the limited ways in which one InitPlan could depend on another, but
-	 * eventually we might need to work harder (or else make the planner
-	 * enlarge the extParam/allParam sets to include the params of depended-on
-	 * InitPlans).
+	 * 注意：ExecReScanSetParamPlan() 可能会向 node->chgParam 添加位，
+	 * 这些位对应于该 InitPlan 将要更新的输出参数。由于我们对列表
+	 * 只遍历一遍，这意味着一个 InitPlan 只有在另一个兄弟 InitPlan
+	 * 出现在列表中更靠前的位置时，才能依赖后者的输出参数。考虑到目前
+	 * 一个 InitPlan 依赖另一个 InitPlan 的方式非常有限，这种做法暂且
+	 * 可行，但最终我们可能需要做更多工作（或者让规划器扩大
+	 * extParam/allParam 集合以包含所依赖 InitPlan 的参数）。
 	 */
 	if (node->chgParam != NULL)
 	{
@@ -103,8 +100,8 @@ ExecReScan(PlanState *node)
 			SubPlanState *sstate = (SubPlanState *) lfirst(l);
 			PlanState  *splan = sstate->planstate;
 
-			if (splan->plan->extParam != NULL)	/* don't care about child
-												 * local Params */
+			if (splan->plan->extParam != NULL)	/* 不关心子节点的
+ * 局部 Param */
 				UpdateChangedParamSet(splan, node->chgParam);
 			if (splan->chgParam != NULL)
 				ExecReScanSetParamPlan(sstate, node);
@@ -117,18 +114,18 @@ ExecReScan(PlanState *node)
 			if (splan->plan->extParam != NULL)
 				UpdateChangedParamSet(splan, node->chgParam);
 		}
-		/* Well. Now set chgParam for child trees. */
+		/* 好了，现在为子树设置 chgParam。 */
 		if (outerPlanState(node) != NULL)
 			UpdateChangedParamSet(outerPlanState(node), node->chgParam);
 		if (innerPlanState(node) != NULL)
 			UpdateChangedParamSet(innerPlanState(node), node->chgParam);
 	}
 
-	/* Call expression callbacks */
+	/* 调用表达式回调函数 */
 	if (node->ps_ExprContext)
 		ReScanExprContext(node->ps_ExprContext);
 
-	/* And do node-type-specific processing */
+	/* 然后执行特定于节点类型的处理 */
 	switch (nodeTag(node))
 	{
 		case T_ResultState:
@@ -314,15 +311,13 @@ ExecReScan(PlanState *node)
 /*
  * ExecMarkPos
  *
- * Marks the current scan position.
+ * 标记当前扫描位置。
  *
- * NOTE: mark/restore capability is currently needed only for plan nodes
- * that are the immediate inner child of a MergeJoin node.  Since MergeJoin
- * requires sorted input, there is never any need to support mark/restore in
- * node types that cannot produce sorted output.  There are some cases in
- * which a node can pass through sorted data from its child; if we don't
- * implement mark/restore for such a node type, the planner compensates by
- * inserting a Material node above that node.
+ * 注意：目前只有作为 MergeJoin 节点直接内子节点的计划节点才需要
+ * mark/restore 能力。由于 MergeJoin 需要有序输入，无法产生有序输出
+ * 的节点类型永远不需要支持 mark/restore。在某些情况下，节点可以透传
+ * 其子节点的有序数据；如果我们没有为这类节点类型实现 mark/restore，
+ * 规划器会通过在该节点上方插入一个 Material 节点来补偿。
  */
 void
 ExecMarkPos(PlanState *node)
@@ -354,7 +349,7 @@ ExecMarkPos(PlanState *node)
 			break;
 
 		default:
-			/* don't make hard error unless caller asks to restore... */
+			/* 除非调用方请求恢复位置，否则不报硬错误... */
 			elog(DEBUG2, "unrecognized node type: %d", (int) nodeTag(node));
 			break;
 	}
@@ -363,15 +358,13 @@ ExecMarkPos(PlanState *node)
 /*
  * ExecRestrPos
  *
- * restores the scan position previously saved with ExecMarkPos()
+ * 恢复先前通过 ExecMarkPos() 保存的扫描位置。
  *
- * NOTE: the semantics of this are that the first ExecProcNode following
- * the restore operation will yield the same tuple as the first one following
- * the mark operation.  It is unspecified what happens to the plan node's
- * result TupleTableSlot.  (In most cases the result slot is unchanged by
- * a restore, but the node may choose to clear it or to load it with the
- * restored-to tuple.)	Hence the caller should discard any previously
- * returned TupleTableSlot after doing a restore.
+ * 注意：其语义是恢复操作之后的第一次 ExecProcNode 将返回与标记操作
+ * 之后第一次相同的元组。计划节点的结果 TupleTableSlot 会发生什么是
+ * 未指定的。（在大多数情况下，恢复操作不会改变结果槽，但节点可以
+ * 选择清空它，或者将恢复位置的元组加载到其中。）因此调用方在执行
+ * 恢复操作后，应丢弃先前返回的任何 TupleTableSlot。
  */
 void
 ExecRestrPos(PlanState *node)
@@ -409,19 +402,18 @@ ExecRestrPos(PlanState *node)
 }
 
 /*
- * ExecSupportsMarkRestore - does a Path support mark/restore?
+ * ExecSupportsMarkRestore - 判断某个 Path 是否支持 mark/restore？
  *
- * This is used during planning and so must accept a Path, not a Plan.
- * We keep it here to be adjacent to the routines above, which also must
- * know which plan types support mark/restore.
+ * 该函数在规划期间使用，因此必须接受 Path 而不是 Plan。
+ * 我们将其放在这里，是为了紧邻上面那些同样需要知道哪些计划类型
+ * 支持 mark/restore 的例程。
  */
 bool
 ExecSupportsMarkRestore(Path *pathnode)
 {
 	/*
-	 * For consistency with the routines above, we do not examine the nodeTag
-	 * but rather the pathtype, which is the Plan node type the Path would
-	 * produce.
+	 * 为了与上面的例程保持一致，我们不检查 nodeTag，而是检查 pathtype，
+	 * 即该 Path 将要生成的 Plan 节点类型。
 	 */
 	switch (pathnode->pathtype)
 	{
@@ -429,7 +421,7 @@ ExecSupportsMarkRestore(Path *pathnode)
 		case T_IndexOnlyScan:
 
 			/*
-			 * Not all index types support mark/restore.
+			 * 并非所有索引类型都支持 mark/restore。
 			 */
 			return castNode(IndexPath, pathnode)->indexinfo->amcanmarkpos;
 
@@ -445,22 +437,21 @@ ExecSupportsMarkRestore(Path *pathnode)
 		case T_Result:
 
 			/*
-			 * Result supports mark/restore iff it has a child plan that does.
+			 * 当且仅当 Result 拥有支持 mark/restore 的子计划时，它才支持 mark/restore。
 			 *
-			 * We have to be careful here because there is more than one Path
-			 * type that can produce a Result plan node.
+			 * 这里必须小心，因为不止一种 Path 类型可以生成 Result 计划节点。
 			 */
 			if (IsA(pathnode, ProjectionPath))
 				return ExecSupportsMarkRestore(((ProjectionPath *) pathnode)->subpath);
 			else if (IsA(pathnode, MinMaxAggPath))
-				return false;	/* childless Result */
+				return false;	/* 无子节点的 Result */
 			else if (IsA(pathnode, GroupResultPath))
-				return false;	/* childless Result */
+				return false;	/* 无子节点的 Result */
 			else
 			{
-				/* Simple RTE_RESULT base relation */
+				/* 简单的 RTE_RESULT 基关系 */
 				Assert(IsA(pathnode, Path));
-				return false;	/* childless Result */
+				return false;	/* 无子节点的 Result */
 			}
 
 		case T_Append:
@@ -468,13 +459,12 @@ ExecSupportsMarkRestore(Path *pathnode)
 				AppendPath *appendPath = castNode(AppendPath, pathnode);
 
 				/*
-				 * If there's exactly one child, then there will be no Append
-				 * in the final plan, so we can handle mark/restore if the
-				 * child plan node can.
+				 * 如果恰好只有一个子节点，那么最终计划中不会有 Append，
+				 * 因此只要该子计划节点支持 mark/restore，我们就可以处理它。
 				 */
 				if (list_length(appendPath->subpaths) == 1)
 					return ExecSupportsMarkRestore((Path *) linitial(appendPath->subpaths));
-				/* Otherwise, Append can't handle it */
+				/* 否则，Append 无法处理它 */
 				return false;
 			}
 
@@ -483,13 +473,12 @@ ExecSupportsMarkRestore(Path *pathnode)
 				MergeAppendPath *mapath = castNode(MergeAppendPath, pathnode);
 
 				/*
-				 * Like the Append case above, single-subpath MergeAppends
-				 * won't be in the final plan, so just return the child's
-				 * mark/restore ability.
+				 * 与上面的 Append 情况类似，单子路径的 MergeAppend 不会出现在
+				 * 最终计划中，因此直接返回子节点的 mark/restore 能力即可。
 				 */
 				if (list_length(mapath->subpaths) == 1)
 					return ExecSupportsMarkRestore((Path *) linitial(mapath->subpaths));
-				/* Otherwise, MergeAppend can't handle it */
+				/* 否则，MergeAppend 无法处理它 */
 				return false;
 			}
 
@@ -501,12 +490,12 @@ ExecSupportsMarkRestore(Path *pathnode)
 }
 
 /*
- * ExecSupportsBackwardScan - does a plan type support backwards scanning?
+ * ExecSupportsBackwardScan - 判断某个计划类型是否支持反向扫描？
  *
- * Ideally, all plan types would support backwards scan, but that seems
- * unlikely to happen soon.  In some cases, a plan node passes the backwards
- * scan down to its children, and so supports backwards scan only if its
- * children do.  Therefore, this routine must be passed a complete plan tree.
+ * 理想情况下，所有计划类型都应支持反向扫描，但这短期内不太可能实现。
+ * 在某些情况下，计划节点会将反向扫描下推给其子节点，因此只有当其
+ * 子节点支持反向扫描时，它才支持反向扫描。所以本例程必须传入完整的
+ * 计划树。
  */
 bool
 ExecSupportsBackwardScan(Plan *node)
@@ -515,9 +504,9 @@ ExecSupportsBackwardScan(Plan *node)
 		return false;
 
 	/*
-	 * Parallel-aware nodes return a subset of the tuples in each worker, and
-	 * in general we can't expect to have enough bookkeeping state to know
-	 * which ones we returned in this worker as opposed to some other worker.
+	 * 并行感知节点在每个工作进程中返回元组的一个子集，通常我们无法
+	 * 期望拥有足够的记账状态来区分哪些元组是在当前工作进程返回的，
+	 * 哪些是在其他工作进程返回的。
 	 */
 	if (node->parallel_aware)
 		return false;
@@ -534,7 +523,7 @@ ExecSupportsBackwardScan(Plan *node)
 			{
 				ListCell   *l;
 
-				/* With async, tuples may be interleaved, so can't back up. */
+				/* 使用异步执行时，元组可能交错返回，因此无法回退。 */
 				if (((Append *) node)->nasyncplans > 0)
 					return false;
 
@@ -543,12 +532,12 @@ ExecSupportsBackwardScan(Plan *node)
 					if (!ExecSupportsBackwardScan((Plan *) lfirst(l)))
 						return false;
 				}
-				/* need not check tlist because Append doesn't evaluate it */
+				/* 无需检查 tlist，因为 Append 不对其求值 */
 				return true;
 			}
 
 		case T_SampleScan:
-			/* Simplify life for tablesample methods by disallowing this */
+			/* 通过禁止反向扫描来简化表采样方法的实现 */
 			return false;
 
 		case T_Gather:
@@ -576,14 +565,13 @@ ExecSupportsBackwardScan(Plan *node)
 		case T_CteScan:
 		case T_Material:
 		case T_Sort:
-			/* these don't evaluate tlist */
+			/* 这些节点不对 tlist 求值 */
 			return true;
 
 		case T_IncrementalSort:
 
 			/*
-			 * Unlike full sort, incremental sort keeps only a single group of
-			 * tuples in memory, so it can't scan backwards.
+			 * 与完整排序不同，增量排序在内存中仅保留单组元组，因此无法反向扫描。
 			 */
 			return false;
 
@@ -597,8 +585,7 @@ ExecSupportsBackwardScan(Plan *node)
 }
 
 /*
- * An IndexScan or IndexOnlyScan node supports backward scan only if the
- * index's AM does.
+ * 仅当索引的 AM 支持反向扫描时，IndexScan 或 IndexOnlyScan 节点才支持反向扫描。
  */
 static bool
 IndexSupportsBackwardScan(Oid indexid)
@@ -608,13 +595,13 @@ IndexSupportsBackwardScan(Oid indexid)
 	Form_pg_class idxrelrec;
 	const IndexAmRoutine *amroutine;
 
-	/* Fetch the pg_class tuple of the index relation */
+	/* 获取索引关系的 pg_class 元组 */
 	ht_idxrel = SearchSysCache1(RELOID, ObjectIdGetDatum(indexid));
 	if (!HeapTupleIsValid(ht_idxrel))
 		elog(ERROR, "cache lookup failed for relation %u", indexid);
 	idxrelrec = (Form_pg_class) GETSTRUCT(ht_idxrel);
 
-	/* Fetch the index AM's API struct */
+	/* 获取索引 AM 的 API 结构体 */
 	amroutine = GetIndexAmRoutineByAmId(idxrelrec->relam, false);
 
 	result = amroutine->amcanbackward;
@@ -625,12 +612,11 @@ IndexSupportsBackwardScan(Oid indexid)
 }
 
 /*
- * ExecMaterializesOutput - does a plan type materialize its output?
+ * ExecMaterializesOutput - 判断某个计划类型是否物化其输出？
  *
- * Returns true if the plan node type is one that automatically materializes
- * its output (typically by keeping it in a tuplestore).  For such plans,
- * a rescan without any parameter change will have zero startup cost and
- * very low per-tuple cost.
+ * 如果计划节点类型会自动物化其输出（通常通过将其保存在 tuplestore 中），
+ * 则返回 true。对于这类计划，在参数未变化的情况下重新扫描具有零启动代价
+ * 和非常低的每元组代价。
  */
 bool
 ExecMaterializesOutput(NodeTag plantype)

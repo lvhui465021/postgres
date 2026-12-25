@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * geqo_selection.c
- *	  linear selection scheme for the genetic query optimizer
+ * 	  遗传查询优化器的线性选择方案
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -12,7 +12,7 @@
  */
 
 /*
- * contributed by:
+ * 贡献者：
  * =*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=
  * *  Martin Utesch				 * Institute of Automatic Control	   *
  * =							 = University of Mining and Technology =
@@ -20,18 +20,18 @@
  * =*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=
  */
 
-/* this is adopted from D. Whitley's Genitor algorithm */
+/* 该算法采纳自 D. Whitley 的 Genitor 算法 */
 
 /*************************************************************/
 /*															 */
-/*	Copyright (c) 1990										 */
-/*	Darrell L. Whitley										 */
-/*	Computer Science Department								 */
-/*	Colorado State University								 */
+/* Copyright (c) 1990 */
+/* Darrell L. Whitley */
+/* Computer Science Department */
+/* Colorado State University */
 /*															 */
-/*	Permission is hereby granted to copy all or any part of  */
-/*	this program for free distribution.   The author's name  */
-/*	and this copyright notice must be included in any copy.  */
+/* 许可声明：Permission is hereby granted to copy all or any part of */
+/* 许可声明：this program for free distribution.   The author's name */
+/* 许可声明：and this copyright notice must be included in any copy. */
 /*															 */
 /*************************************************************/
 
@@ -48,8 +48,8 @@ static int	linear_rand(PlannerInfo *root, int pool_size, double bias);
 
 /*
  * geqo_selection
- *	 according to bias described by input parameters,
- *	 first and second genes are selected from the pool
+ * 	 根据输入参数所描述的偏置，
+ * 	 从种群池中选择第一个和第二个基因
  */
 void
 geqo_selection(PlannerInfo *root, Chromosome *momma, Chromosome *daddy,
@@ -62,8 +62,8 @@ geqo_selection(PlannerInfo *root, Chromosome *momma, Chromosome *daddy,
 	second = linear_rand(root, pool->size, bias);
 
 	/*
-	 * Ensure we have selected different genes, except if pool size is only
-	 * one, when we can't.
+	 * 确保选出的是不同基因；但若种群池大小仅为 1，
+	 * 则无法做到这一点。
 	 */
 	if (pool->size > 1)
 	{
@@ -77,26 +77,25 @@ geqo_selection(PlannerInfo *root, Chromosome *momma, Chromosome *daddy,
 
 /*
  * linear_rand
- *	  generates random integer between 0 and input max number
- *	  using input linear bias
+ * 	  使用输入的线性偏置在 0 与输入最大值之间
+ * 	  生成随机整数
  *
- *	  bias is y-intercept of linear distribution
+ * 	  bias 是线性分布的 y 轴截距
  *
- *	  probability distribution function is: f(x) = bias - 2(bias - 1)x
- *			 bias = (prob of first rule) / (prob of middle rule)
+ * 	  概率分布函数为：f(x) = bias - 2(bias - 1)x
+ * 			 bias = (第一条规则的概率) / (中间规则的概率)
  */
 static int
 linear_rand(PlannerInfo *root, int pool_size, double bias)
 {
-	double		index;			/* index between 0 and pool_size */
+	double		index;			/* 位于 0 到 pool_size 之间的索引 */
 	double		max = (double) pool_size;
 
 	/*
-	 * geqo_rand() is not supposed to return 1.0, but if it does then we will
-	 * get exactly max from this equation, whereas we need 0 <= index < max.
-	 * Also it seems possible that roundoff error might deliver values
-	 * slightly outside the range; in particular avoid passing a value
-	 * slightly less than 0 to sqrt().  If we get a bad value just try again.
+	 * geqo_rand() 本不应返回 1.0，但如果确实返回了 1.0，该公式
+	 * 将精确得出 max，而我们需要的是 0 <= index < max。
+	 * 此外，舍入误差似乎也可能产生略微超出范围的值；特别是要
+	 * 避免向 sqrt() 传入略小于 0 的值。如果得到无效值，只需重试。
 	 */
 	do
 	{

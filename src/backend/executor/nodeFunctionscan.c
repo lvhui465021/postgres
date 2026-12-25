@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * nodeFunctionscan.c
- *	  Support routines for scanning RangeFunctions (functions in rangetable).
+ * 	  用于扫描 RangeFunction（范围表中的函数）的支撑例程。
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -13,12 +13,12 @@
  *-------------------------------------------------------------------------
  */
 /*
- * INTERFACE ROUTINES
- *		ExecFunctionScan		scans a function.
- *		ExecFunctionNext		retrieve next tuple in sequential order.
- *		ExecInitFunctionScan	creates and initializes a functionscan node.
- *		ExecEndFunctionScan		releases any storage allocated.
- *		ExecReScanFunctionScan	rescans the function
+ * 接口例程
+ * 		ExecFunctionScan		扫描函数。
+ * 		ExecFunctionNext		按顺序检索下一个元组。
+ * 		ExecInitFunctionScan	创建并初始化 FunctionScan 节点。
+ * 		ExecEndFunctionScan		释放已分配的任何存储。
+ * 		ExecReScanFunctionScan	重新扫描函数
  */
 #include "postgres.h"
 
@@ -31,29 +31,29 @@
 
 
 /*
- * Runtime data for each function being scanned.
+ * 每个被扫描函数的运行期数据。
  */
 typedef struct FunctionScanPerFuncState
 {
-	SetExprState *setexpr;		/* state of the expression being evaluated */
-	TupleDesc	tupdesc;		/* desc of the function result type */
-	int			colcount;		/* expected number of result columns */
-	Tuplestorestate *tstore;	/* holds the function result set */
-	int64		rowcount;		/* # of rows in result set, -1 if not known */
-	TupleTableSlot *func_slot;	/* function result slot (or NULL) */
+	SetExprState *setexpr;		/* 待求值表达式的状态 */
+	TupleDesc	tupdesc;		/* 函数结果类型的描述符 */
+	int			colcount;		/* 预期的结果列数 */
+	Tuplestorestate *tstore;	/* 保存函数结果集 */
+	int64		rowcount;		/* 结果集中的行数，若未知则为 -1 */
+	TupleTableSlot *func_slot;	/* 函数结果槽（或 NULL） */
 } FunctionScanPerFuncState;
 
 static TupleTableSlot *FunctionNext(FunctionScanState *node);
 
 
 /* ----------------------------------------------------------------
- *						Scan Support
+ * 						扫描支持
  * ----------------------------------------------------------------
  */
 /* ----------------------------------------------------------------
- *		FunctionNext
+ * 		FunctionNext
  *
- *		This is a workhorse for ExecFunctionScan
+ * 		这是 ExecFunctionScan 的主力函数
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -68,7 +68,7 @@ FunctionNext(FunctionScanState *node)
 	int			att;
 
 	/*
-	 * get information from the estate and scan state
+	 * 从 estate 和扫描状态获取信息
 	 */
 	estate = node->ss.ps.state;
 	direction = estate->es_direction;
@@ -77,17 +77,12 @@ FunctionNext(FunctionScanState *node)
 	if (node->simple)
 	{
 		/*
-		 * Fast path for the trivial case: the function return type and scan
-		 * result type are the same, so we fetch the function result straight
-		 * into the scan result slot. No need to update ordinality or
-		 * rowcounts either.
+		 * 针对平凡情况的快速路径：函数返回类型与扫描结果类型相同，因此我们直接将函数结果取入扫描结果槽中。也无需更新序数（ordinality）或行数计数。
 		 */
 		Tuplestorestate *tstore = node->funcstates[0].tstore;
 
 		/*
-		 * If first time through, read all tuples from function and put them
-		 * in a tuplestore. Subsequent calls just fetch tuples from
-		 * tuplestore.
+		 * 如果是首次执行，从函数读取所有元组并放入 tuplestore 中。后续调用只需从 tuplestore 中获取元组。
 		 */
 		if (tstore == NULL)
 		{
@@ -99,15 +94,13 @@ FunctionNext(FunctionScanState *node)
 											node->eflags & EXEC_FLAG_BACKWARD);
 
 			/*
-			 * paranoia - cope if the function, which may have constructed the
-			 * tuplestore itself, didn't leave it pointing at the start. This
-			 * call is fast, so the overhead shouldn't be an issue.
+			 * 防御性处理 —— 应对函数（它可能自行构建了 tuplestore）没有将其指针留在起始位置的情况。此调用很快，因此开销不应成为问题。
 			 */
 			tuplestore_rescan(tstore);
 		}
 
 		/*
-		 * Get the next tuple from tuplestore.
+		 * 从 tuplestore 获取下一个元组。
 		 */
 		(void) tuplestore_gettupleslot(tstore,
 									   ScanDirectionIsForward(direction),
@@ -117,10 +110,7 @@ FunctionNext(FunctionScanState *node)
 	}
 
 	/*
-	 * Increment or decrement ordinal counter before checking for end-of-data,
-	 * so that we can move off either end of the result by 1 (and no more than
-	 * 1) without losing correct count.  See PortalRunSelect for why we can
-	 * assume that we won't be called repeatedly in the end-of-data state.
+	 * 在检查数据末尾之前先递增或递减序数计数器，以便我们可以越过结果的任一端恰好 1 个位置（且不超过 1 个）而不丢失正确计数。关于为何可以假定不会在数据末尾状态被重复调用，参见 PortalRunSelect。
 	 */
 	oldpos = node->ordinal;
 	if (ScanDirectionIsForward(direction))
@@ -129,11 +119,9 @@ FunctionNext(FunctionScanState *node)
 		node->ordinal--;
 
 	/*
-	 * Main loop over functions.
+	 * 遍历各函数的主循环。
 	 *
-	 * We fetch the function results into func_slots (which match the function
-	 * return types), and then copy the values to scanslot (which matches the
-	 * scan result type), setting the ordinal column (if any) as well.
+	 * 我们将函数结果取入 func_slot（匹配函数返回类型），然后将值复制到 scanslot（匹配扫描结果类型），同时设置序数列（如有）。
 	 */
 	ExecClearTuple(scanslot);
 	att = 0;
@@ -144,9 +132,7 @@ FunctionNext(FunctionScanState *node)
 		int			i;
 
 		/*
-		 * If first time through, read all tuples from function and put them
-		 * in a tuplestore. Subsequent calls just fetch tuples from
-		 * tuplestore.
+		 * 如果是首次执行，从函数读取所有元组并放入 tuplestore 中。后续调用只需从 tuplestore 中获取元组。
 		 */
 		if (fs->tstore == NULL)
 		{
@@ -158,19 +144,15 @@ FunctionNext(FunctionScanState *node)
 											node->eflags & EXEC_FLAG_BACKWARD);
 
 			/*
-			 * paranoia - cope if the function, which may have constructed the
-			 * tuplestore itself, didn't leave it pointing at the start. This
-			 * call is fast, so the overhead shouldn't be an issue.
+			 * 防御性处理 —— 应对函数（它可能自行构建了 tuplestore）没有将其指针留在起始位置的情况。此调用很快，因此开销不应成为问题。
 			 */
 			tuplestore_rescan(fs->tstore);
 		}
 
 		/*
-		 * Get the next tuple from tuplestore.
+		 * 从 tuplestore 获取下一个元组。
 		 *
-		 * If we have a rowcount for the function, and we know the previous
-		 * read position was out of bounds, don't try the read. This allows
-		 * backward scan to work when there are mixed row counts present.
+		 * 如果我们知道该函数的行数，并且知道上次读取位置已越界，就不要尝试读取。这使得在各函数行数混合的情况下反向扫描仍能正常工作。
 		 */
 		if (fs->rowcount != -1 && fs->rowcount < oldpos)
 			ExecClearTuple(fs->func_slot);
@@ -183,17 +165,13 @@ FunctionNext(FunctionScanState *node)
 		if (TupIsNull(fs->func_slot))
 		{
 			/*
-			 * If we ran out of data for this function in the forward
-			 * direction then we now know how many rows it returned. We need
-			 * to know this in order to handle backwards scans. The row count
-			 * we store is actually 1+ the actual number, because we have to
-			 * position the tuplestore 1 off its end sometimes.
+			 * 如果在正向扫描时该函数的数据已耗尽，则现在知道了它返回多少行。为了处理反向扫描，我们需要知道这一信息。我们存储的行数实际上是实际行数加 1，因为有时必须将 tuplestore 定位到超出末尾 1 个位置处。
 			 */
 			if (ScanDirectionIsForward(direction) && fs->rowcount == -1)
 				fs->rowcount = node->ordinal;
 
 			/*
-			 * populate the result cols with nulls
+			 * 用 null 填充结果列
 			 */
 			for (i = 0; i < fs->colcount; i++)
 			{
@@ -205,7 +183,7 @@ FunctionNext(FunctionScanState *node)
 		else
 		{
 			/*
-			 * we have a result, so just copy it to the result cols.
+			 * 我们已获得结果，直接将其复制到结果列即可。
 			 */
 			slot_getallattrs(fs->func_slot);
 
@@ -217,15 +195,14 @@ FunctionNext(FunctionScanState *node)
 			}
 
 			/*
-			 * We're not done until every function result is exhausted; we pad
-			 * the shorter results with nulls until then.
+			 * 在所有函数结果都耗尽之前我们尚未完成；在此之前用 null 填充较短的结果。
 			 */
 			alldone = false;
 		}
 	}
 
 	/*
-	 * ordinal col is always last, per spec.
+	 * 按规范，序数列始终位于最后。
 	 */
 	if (node->ordinality)
 	{
@@ -234,8 +211,7 @@ FunctionNext(FunctionScanState *node)
 	}
 
 	/*
-	 * If alldone, we just return the previously-cleared scanslot.  Otherwise,
-	 * finish creating the virtual tuple.
+	 * 如果 alldone 为真，直接返回先前已清空的 scanslot。否则，完成虚拟元组的创建。
 	 */
 	if (!alldone)
 		ExecStoreVirtualTuple(scanslot);
@@ -244,22 +220,19 @@ FunctionNext(FunctionScanState *node)
 }
 
 /*
- * FunctionRecheck -- access method routine to recheck a tuple in EvalPlanQual
+ * FunctionRecheck -- 在 EvalPlanQual 中重新检查元组的访问方法例程
  */
 static bool
 FunctionRecheck(FunctionScanState *node, TupleTableSlot *slot)
 {
-	/* nothing to check */
+	/* 无需检查 */
 	return true;
 }
 
 /* ----------------------------------------------------------------
- *		ExecFunctionScan(node)
+ * 		ExecFunctionScan(node)
  *
- *		Scans the function sequentially and returns the next qualifying
- *		tuple.
- *		We call the ExecScan() routine and pass it the appropriate
- *		access method functions.
+ * 		顺序扫描函数并返回下一个满足条件的元组。我们调用 ExecScan() 例程，并向其传递合适的访问方法函数。
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -273,7 +246,7 @@ ExecFunctionScan(PlanState *pstate)
 }
 
 /* ----------------------------------------------------------------
- *		ExecInitFunctionScan
+ * 		ExecInitFunctionScan
  * ----------------------------------------------------------------
  */
 FunctionScanState *
@@ -286,17 +259,17 @@ ExecInitFunctionScan(FunctionScan *node, EState *estate, int eflags)
 				natts;
 	ListCell   *lc;
 
-	/* check for unsupported flags */
+	/* 检查不支持的标志 */
 	Assert(!(eflags & EXEC_FLAG_MARK));
 
 	/*
-	 * FunctionScan should not have any children.
+	 * FunctionScan 不应有任何子节点。
 	 */
 	Assert(outerPlan(node) == NULL);
 	Assert(innerPlan(node) == NULL);
 
 	/*
-	 * create new ScanState for node
+	 * 为节点创建新的 ScanState
 	 */
 	scanstate = makeNode(FunctionScanState);
 	scanstate->ss.ps.plan = (Plan *) node;
@@ -305,7 +278,7 @@ ExecInitFunctionScan(FunctionScan *node, EState *estate, int eflags)
 	scanstate->eflags = eflags;
 
 	/*
-	 * are we adding an ordinality column?
+	 * 是否正在添加序数列？
 	 */
 	scanstate->ordinality = node->funcordinality;
 
@@ -316,21 +289,16 @@ ExecInitFunctionScan(FunctionScan *node, EState *estate, int eflags)
 		scanstate->simple = false;
 
 	/*
-	 * Ordinal 0 represents the "before the first row" position.
+	 * 序数 0 表示 "第一行之前" 的位置。
 	 *
-	 * We need to track ordinal position even when not adding an ordinality
-	 * column to the result, in order to handle backwards scanning properly
-	 * with multiple functions with different result sizes. (We can't position
-	 * any individual function's tuplestore any more than 1 place beyond its
-	 * end, so when scanning backwards, we need to know when to start
-	 * including the function in the scan again.)
+	 * 即使不向结果添加序数列，我们也需要跟踪序数位置，以便在存在多个返回行数不同的函数时正确处理反向扫描。（不能将任何单个函数的 tuplestore 定位到超出其末尾 1 个以上的位置，因此在反向扫描时，需要知道何时再次开始将该函数纳入扫描。）
 	 */
 	scanstate->ordinal = 0;
 
 	/*
-	 * Miscellaneous initialization
+	 * 杂项初始化
 	 *
-	 * create expression context for node
+	 * 为节点创建表达式上下文
 	 */
 	ExecAssignExprContext(estate, &scanstate->ss.ps);
 
@@ -352,24 +320,15 @@ ExecInitFunctionScan(FunctionScan *node, EState *estate, int eflags)
 										&scanstate->ss.ps);
 
 		/*
-		 * Don't allocate the tuplestores; the actual calls to the functions
-		 * do that.  NULL means that we have not called the function yet (or
-		 * need to call it again after a rescan).
+		 * 不预先分配 tuplestore；实际调用函数时会分配。NULL 表示我们尚未调用该函数（或在重新扫描后需要再次调用它）。
 		 */
 		fs->tstore = NULL;
 		fs->rowcount = -1;
 
 		/*
-		 * Now build a tupdesc showing the result type we expect from the
-		 * function.  If we have a coldeflist then that takes priority (note
-		 * the parser enforces that there is one if the function's nominal
-		 * output type is RECORD).  Otherwise use get_expr_result_type.
+		 * 现在构建一个 tupdesc，展示我们期望该函数返回的结果类型。如果存在 coldeflist，则以它为准（注意：如果函数的名义输出类型为 RECORD，解析器会强制要求存在 coldeflist）。否则使用 get_expr_result_type。
 		 *
-		 * Note that if the function returns a named composite type, that may
-		 * now contain more or different columns than it did when the plan was
-		 * made.  For both that and the RECORD case, we need to check tuple
-		 * compatibility.  ExecMakeTableFunctionResult handles some of this,
-		 * and CheckVarSlotCompatibility provides a backstop.
+		 * 注意：如果函数返回命名复合类型，该类型现在可能包含比制定计划时更多或不同的列。对于这种情况和 RECORD 情况，我们都需要检查元组兼容性。ExecMakeTableFunctionResult 处理了其中一部分，而 CheckVarSlotCompatibility 提供了兜底保护。
 		 */
 		if (rtfunc->funccolnames != NIL)
 		{
@@ -379,9 +338,7 @@ ExecInitFunctionScan(FunctionScan *node, EState *estate, int eflags)
 										 rtfunc->funccolcollations);
 
 			/*
-			 * For RECORD results, make sure a typmod has been assigned.  (The
-			 * function should do this for itself, but let's cover things in
-			 * case it doesn't.)
+			 * 对于 RECORD 结果，确保已分配 typmod。（函数应当自行完成此事，但以防它没有做，我们这里加以兜底。）
 			 */
 			BlessTupleDesc(tupdesc);
 		}
@@ -397,18 +354,18 @@ ExecInitFunctionScan(FunctionScan *node, EState *estate, int eflags)
 			if (functypclass == TYPEFUNC_COMPOSITE ||
 				functypclass == TYPEFUNC_COMPOSITE_DOMAIN)
 			{
-				/* Composite data type, e.g. a table's row type */
+				/* 复合数据类型，例如表的行类型 */
 				Assert(tupdesc);
-				/* Must copy it out of typcache for safety */
+				/* 为安全起见，必须从 typcache 中复制出来 */
 				tupdesc = CreateTupleDescCopy(tupdesc);
 			}
 			else if (functypclass == TYPEFUNC_SCALAR)
 			{
-				/* Base data type, i.e. scalar */
+				/* 基础数据类型，即标量 */
 				tupdesc = CreateTemplateTupleDesc(1);
 				TupleDescInitEntry(tupdesc,
 								   (AttrNumber) 1,
-								   NULL,	/* don't care about the name here */
+								   NULL,	/* 这里不关心名称 */
 								   funcrettype,
 								   -1,
 								   0);
@@ -419,7 +376,7 @@ ExecInitFunctionScan(FunctionScan *node, EState *estate, int eflags)
 			}
 			else
 			{
-				/* crummy error message, but parser should have caught this */
+				/* 简陋的错误消息，但解析器应该已经捕获了这种情况 */
 				elog(ERROR, "function in FROM has unsupported return type");
 			}
 		}
@@ -428,9 +385,7 @@ ExecInitFunctionScan(FunctionScan *node, EState *estate, int eflags)
 		fs->colcount = colcount;
 
 		/*
-		 * We only need separate slots for the function results if we are
-		 * doing ordinality or multiple functions; otherwise, we'll fetch
-		 * function results directly into the scan slot.
+		 * 只有在使用序数或多函数时，才需要为函数结果准备单独的槽；否则，我们直接将函数结果取入扫描槽中。
 		 */
 		if (!scanstate->simple)
 		{
@@ -445,11 +400,9 @@ ExecInitFunctionScan(FunctionScan *node, EState *estate, int eflags)
 	}
 
 	/*
-	 * Create the combined TupleDesc
+	 * 创建合并后的 TupleDesc
 	 *
-	 * If there is just one function without ordinality, the scan result
-	 * tupdesc is the same as the function result tupdesc --- except that we
-	 * may stuff new names into it below, so drop any rowtype label.
+	 * 如果只有一个函数且没有序数，扫描结果的 tupdesc 与函数结果的 tupdesc 相同 —— 只是我们可能会在下方填入新名称，因此丢弃任何行类型标签。
 	 */
 	if (scanstate->simple)
 	{
@@ -476,12 +429,12 @@ ExecInitFunctionScan(FunctionScan *node, EState *estate, int eflags)
 				TupleDescCopyEntry(scan_tupdesc, ++attno, tupdesc, j);
 		}
 
-		/* If doing ordinality, add a column of type "bigint" at the end */
+		/* 如果使用序数，则在末尾添加一个类型为 "bigint" 的列 */
 		if (node->funcordinality)
 		{
 			TupleDescInitEntry(scan_tupdesc,
 							   ++attno,
-							   NULL,	/* don't care about the name here */
+							   NULL,	/* 这里不关心名称 */
 							   INT8OID,
 							   -1,
 							   0);
@@ -492,29 +445,25 @@ ExecInitFunctionScan(FunctionScan *node, EState *estate, int eflags)
 	}
 
 	/*
-	 * Initialize scan slot and type.
+	 * 初始化扫描槽和类型。
 	 */
 	ExecInitScanTupleSlot(estate, &scanstate->ss, scan_tupdesc,
 						  &TTSOpsMinimalTuple, 0);
 
 	/*
-	 * Initialize result slot, type and projection.
+	 * 初始化结果槽、类型和投影。
 	 */
 	ExecInitResultTypeTL(&scanstate->ss.ps);
 	ExecAssignScanProjectionInfo(&scanstate->ss);
 
 	/*
-	 * initialize child expressions
+	 * 初始化子表达式
 	 */
 	scanstate->ss.ps.qual =
 		ExecInitQual(node->scan.plan.qual, (PlanState *) scanstate);
 
 	/*
-	 * Create a memory context that ExecMakeTableFunctionResult can use to
-	 * evaluate function arguments in.  We can't use the per-tuple context for
-	 * this because it gets reset too often; but we don't want to leak
-	 * evaluation results into the query-lifespan context either.  We just
-	 * need one context, because we evaluate each function separately.
+	 * 创建一个供 ExecMakeTableFunctionResult 用于求值函数参数的内存上下文。我们不能使用每元组上下文，因为它重置得太频繁；但也不想将求值结果泄漏到查询生命周期上下文中。我们只需一个上下文，因为我们是逐个求值每个函数的。
 	 */
 	scanstate->argcontext = AllocSetContextCreate(CurrentMemoryContext,
 												  "Table function arguments",
@@ -524,9 +473,9 @@ ExecInitFunctionScan(FunctionScan *node, EState *estate, int eflags)
 }
 
 /* ----------------------------------------------------------------
- *		ExecEndFunctionScan
+ * 		ExecEndFunctionScan
  *
- *		frees any storage allocated through C routines.
+ * 		释放通过 C 例程分配的任何存储。
  * ----------------------------------------------------------------
  */
 void
@@ -535,7 +484,7 @@ ExecEndFunctionScan(FunctionScanState *node)
 	int			i;
 
 	/*
-	 * Release slots and tuplestore resources
+	 * 释放槽和 tuplestore 资源
 	 */
 	for (i = 0; i < node->nfuncs; i++)
 	{
@@ -550,9 +499,9 @@ ExecEndFunctionScan(FunctionScanState *node)
 }
 
 /* ----------------------------------------------------------------
- *		ExecReScanFunctionScan
+ * 		ExecReScanFunctionScan
  *
- *		Rescans the relation.
+ * 		重新扫描关系。
  * ----------------------------------------------------------------
  */
 void
@@ -575,12 +524,9 @@ ExecReScanFunctionScan(FunctionScanState *node)
 	ExecScanReScan(&node->ss);
 
 	/*
-	 * Here we have a choice whether to drop the tuplestores (and recompute
-	 * the function outputs) or just rescan them.  We must recompute if an
-	 * expression contains changed parameters, else we rescan.
+	 * 此处我们可以选择是丢弃 tuplestore（并重新计算函数输出），还是仅重新扫描它们。如果表达式包含已变更的参数，则必须重新计算；否则重新扫描即可。
 	 *
-	 * XXX maybe we should recompute if the function is volatile?  But in
-	 * general the executor doesn't conditionalize its actions on that.
+	 * XXX 也许如果函数是 volatile 的，我们应该重新计算？但一般来说执行器不会据此决定其行为。
 	 */
 	if (chgparam)
 	{
@@ -604,10 +550,10 @@ ExecReScanFunctionScan(FunctionScanState *node)
 		}
 	}
 
-	/* Reset ordinality counter */
+	/* 重置序数计数器 */
 	node->ordinal = 0;
 
-	/* Make sure we rewind any remaining tuplestores */
+	/* 确保将所有剩余的 tuplestore 倒回起始位置 */
 	for (i = 0; i < node->nfuncs; i++)
 	{
 		if (node->funcstates[i].tstore != NULL)

@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * nodeHash.c
- *	  Routines to hash relations for hashjoin
+ * 	  用于为哈希连接对关系执行哈希的例程
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -15,10 +15,10 @@
  *-------------------------------------------------------------------------
  */
 /*
- * INTERFACE ROUTINES
- *		MultiExecHash	- generate an in-memory hash table of the relation
- *		ExecInitHash	- initialize node and subnodes
- *		ExecEndHash		- shutdown node and subnodes
+ * 接口例程
+ * 		MultiExecHash	- 生成关系的内存哈希表
+ * 		ExecInitHash	- 初始化节点和子节点
+ * 		ExecEndHash		- 关闭节点和子节点
  */
 
 #include "postgres.h"
@@ -83,9 +83,9 @@ static void ExecParallelHashCloseBatchAccessors(HashJoinTable hashtable);
 
 
 /* ----------------------------------------------------------------
- *		ExecHash
+ * 		ExecHash
  *
- *		stub for pro forma compliance
+ * 		用于形式合规的桩函数
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -96,16 +96,15 @@ ExecHash(PlanState *pstate)
 }
 
 /* ----------------------------------------------------------------
- *		MultiExecHash
+ * 		MultiExecHash
  *
- *		build hash table for hashjoin, doing partitioning if more
- *		than one batch is required.
+ * 		为哈希连接构建哈希表，如果需要多个批次则执行分区。
  * ----------------------------------------------------------------
  */
 Node *
 MultiExecHash(HashState *node)
 {
-	/* must provide our own instrumentation support */
+	/* 必须提供我们自己的插桩支持 */
 	if (node->ps.instrument)
 		InstrStartNode(node->ps.instrument);
 
@@ -114,25 +113,24 @@ MultiExecHash(HashState *node)
 	else
 		MultiExecPrivateHash(node);
 
-	/* must provide our own instrumentation support */
+	/* 必须提供我们自己的插桩支持 */
 	if (node->ps.instrument)
 		InstrStopNode(node->ps.instrument, node->hashtable->reportTuples);
 
 	/*
-	 * We do not return the hash table directly because it's not a subtype of
-	 * Node, and so would violate the MultiExecProcNode API.  Instead, our
-	 * parent Hashjoin node is expected to know how to fish it out of our node
-	 * state.  Ugly but not really worth cleaning up, since Hashjoin knows
-	 * quite a bit more about Hash besides that.
+	 * 我们不直接返回哈希表，因为它不是 Node 的子类型，直接返回会违反
+	 * MultiExecProcNode API。相反，我们的父 Hashjoin 节点预期知道如何从我们
+	 * 的节点状态中取出它。这不太美观，但不太值得清理，因为除此之外 Hashjoin
+	 * 还了解 Hash 的许多内部细节。
 	 */
 	return NULL;
 }
 
 /* ----------------------------------------------------------------
- *		MultiExecPrivateHash
+ * 		MultiExecPrivateHash
  *
- *		parallel-oblivious version, building a backend-private
- *		hash table and (if necessary) batch files.
+ * 		并行无感知（parallel-oblivious）版本，构建后端私有的哈希表和
+ * 		（如有必要）批次文件。
  * ----------------------------------------------------------------
  */
 static void
@@ -145,22 +143,20 @@ MultiExecPrivateHash(HashState *node)
 	double		nullTuples = 0;
 
 	/*
-	 * get state info from node
+	 * 从节点获取状态信息
 	 */
 	outerNode = outerPlanState(node);
 	hashtable = node->hashtable;
 
 	/*
-	 * set expression context
+	 * 设置表达式上下文
 	 */
 	econtext = node->ps.ps_ExprContext;
 
 	/*
-	 * Get all tuples from the node below the Hash node and insert the
-	 * potentially-matchable ones into the hash table (or temp files).  Tuples
-	 * that can't possibly match because they have null join keys are dumped
-	 * into a separate tuplestore, or just summarily discarded if we don't
-	 * need to emit them with null-extension.
+	 * 从 Hash 节点下方的节点获取所有元组，并将可能匹配的元组插入哈希表
+	 * （或临时文件）。对于因为连接键为 NULL 而不可能匹配的元组，将其转储到
+	 * 单独的 tuplestore 中；如果不需要以空值扩展形式输出它们，则直接丢弃。
 	 */
 	for (;;)
 	{
@@ -170,7 +166,7 @@ MultiExecPrivateHash(HashState *node)
 		slot = ExecProcNode(outerNode);
 		if (TupIsNull(slot))
 			break;
-		/* We have to compute the hash value */
+		/* 我们必须计算哈希值 */
 		econtext->ecxt_outertuple = slot;
 
 		ResetExprContext(econtext);
@@ -180,54 +176,53 @@ MultiExecPrivateHash(HashState *node)
 
 		if (!isnull)
 		{
-			/* normal case with a non-null join key */
+			/* 连接键非 NULL 的正常情况 */
 			uint32		hashvalue = DatumGetUInt32(hashdatum);
 			int			bucketNumber;
 
 			bucketNumber = ExecHashGetSkewBucket(hashtable, hashvalue);
 			if (bucketNumber != INVALID_SKEW_BUCKET_NO)
 			{
-				/* It's a skew tuple, so put it into that hash table */
+				/* 它是倾斜元组，因此放入倾斜哈希表中 */
 				ExecHashSkewTableInsert(hashtable, slot, hashvalue,
 										bucketNumber);
 			}
 			else
 			{
-				/* Not subject to skew optimization, so insert normally */
+				/* 不适用倾斜优化，因此正常插入 */
 				ExecHashTableInsert(hashtable, slot, hashvalue);
 			}
 			hashtable->totalTuples += 1;
 		}
 		else if (node->keep_null_tuples)
 		{
-			/* null join key, but we must save tuple to be emitted later */
+			/* 连接键为 NULL，但必须保存该元组以便稍后输出 */
 			if (node->null_tuple_store == NULL)
 				node->null_tuple_store = ExecHashBuildNullTupleStore(hashtable);
 			tuplestore_puttupleslot(node->null_tuple_store, slot);
 			nullTuples += 1;
 		}
-		/* else we can discard the tuple immediately */
+		/* 否则我们可以立即丢弃该元组 */
 	}
 
-	/* resize the hash table if needed (NTUP_PER_BUCKET exceeded) */
+	/* 必要时调整哈希表大小（超过了 NTUP_PER_BUCKET） */
 	if (hashtable->nbuckets != hashtable->nbuckets_optimal)
 		ExecHashIncreaseNumBuckets(hashtable);
 
-	/* Account for the buckets in spaceUsed (reported in EXPLAIN ANALYZE) */
+	/* 将桶计入 spaceUsed（会在 EXPLAIN ANALYZE 中报告） */
 	hashtable->spaceUsed += hashtable->nbuckets * sizeof(HashJoinTuple);
 	if (hashtable->spaceUsed > hashtable->spacePeak)
 		hashtable->spacePeak = hashtable->spaceUsed;
 
-	/* Report total number of tuples output (but not those discarded) */
+	/* 报告输出的元组总数（不包括被丢弃的元组） */
 	hashtable->reportTuples = hashtable->totalTuples + nullTuples;
 }
 
 /* ----------------------------------------------------------------
- *		MultiExecParallelHash
+ * 		MultiExecParallelHash
  *
- *		parallel-aware version, building a shared hash table and
- *		(if necessary) batch files using the combined effort of
- *		a set of co-operating backends.
+ * 		并行感知（parallel-aware）版本，由一组协作后端共同构建共享哈希表
+ * 		和（如有必要）批次文件。
  * ----------------------------------------------------------------
  */
 static void
@@ -242,23 +237,21 @@ MultiExecParallelHash(HashState *node)
 	int			i;
 
 	/*
-	 * get state info from node
+	 * 从节点获取状态信息
 	 */
 	outerNode = outerPlanState(node);
 	hashtable = node->hashtable;
 
 	/*
-	 * set expression context
+	 * 设置表达式上下文
 	 */
 	econtext = node->ps.ps_ExprContext;
 
 	/*
-	 * Synchronize the parallel hash table build.  At this stage we know that
-	 * the shared hash table has been or is being set up by
-	 * ExecHashTableCreate(), but we don't know if our peers have returned
-	 * from there or are here in MultiExecParallelHash(), and if so how far
-	 * through they are.  To find out, we check the build_barrier phase then
-	 * and jump to the right step in the build algorithm.
+	 * 同步并行哈希表构建。在此阶段，我们知道共享哈希表已由或正在由
+	 * ExecHashTableCreate() 设置，但不知道对等进程是否已从那里返回，或是否
+	 * 已到达 MultiExecParallelHash()，若已到达又进行到了哪一步。为此，我们
+	 * 检查 build_barrier 阶段，然后跳转到构建算法中的正确步骤。
 	 */
 	pstate = hashtable->parallel_state;
 	build_barrier = &pstate->build_barrier;
@@ -268,9 +261,8 @@ MultiExecParallelHash(HashState *node)
 		case PHJ_BUILD_ALLOCATE:
 
 			/*
-			 * Either I just allocated the initial hash table in
-			 * ExecHashTableCreate(), or someone else is doing that.  Either
-			 * way, wait for everyone to arrive here so we can proceed.
+			 * 要么是我刚在 ExecHashTableCreate() 中分配了初始哈希表，要么是其他
+			 * 进程正在这样做。无论哪种情况，都等待所有人到达此处以便继续。
 			 */
 			BarrierArriveAndWait(build_barrier, WAIT_EVENT_HASH_BUILD_ALLOCATE);
 			pg_fallthrough;
@@ -278,13 +270,10 @@ MultiExecParallelHash(HashState *node)
 		case PHJ_BUILD_HASH_INNER:
 
 			/*
-			 * It's time to begin hashing, or if we just arrived here then
-			 * hashing is already underway, so join in that effort.  While
-			 * hashing we have to be prepared to help increase the number of
-			 * batches or buckets at any time, and if we arrived here when
-			 * that was already underway we'll have to help complete that work
-			 * immediately so that it's safe to access batches and buckets
-			 * below.
+			 * 现在可以开始哈希了，或者如果我们刚到达这里，哈希已在进行中，因此加入
+			 * 该工作。在哈希期间，我们必须随时准备帮助增加批次或桶的数量；如果在
+			 * 我们到达时增加操作已在进行中，则必须立即协助完成该工作，以便下面
+			 * 安全地访问批次和桶。
 			 */
 			if (PHJ_GROW_BATCHES_PHASE(BarrierAttach(&pstate->grow_batches_barrier)) !=
 				PHJ_GROW_BATCHES_ELECT)
@@ -312,31 +301,29 @@ MultiExecParallelHash(HashState *node)
 
 				if (!isnull)
 				{
-					/* normal case with a non-null join key */
+					/* 连接键非 NULL 的正常情况 */
 					ExecParallelHashTableInsert(hashtable, slot, hashvalue);
 					hashtable->reportTuples++;
 				}
 				else if (node->keep_null_tuples)
 				{
-					/* null join key, but save tuple to be emitted later */
+					/* 连接键为 NULL，但保存该元组以便稍后输出 */
 					if (node->null_tuple_store == NULL)
 						node->null_tuple_store = ExecHashBuildNullTupleStore(hashtable);
 					tuplestore_puttupleslot(node->null_tuple_store, slot);
 					hashtable->reportTuples++;
 				}
-				/* else we can discard the tuple immediately */
+				/* 否则我们可以立即丢弃该元组 */
 			}
 
 			/*
-			 * Make sure that any tuples we wrote to disk are visible to
-			 * others before anyone tries to load them.
+			 * 确保我们写入磁盘的所有元组在任何人尝试加载它们之前对其他进程可见。
 			 */
 			for (i = 0; i < hashtable->nbatch; ++i)
 				sts_end_write(hashtable->batches[i].inner_tuples);
 
 			/*
-			 * Update shared counters.  We need an accurate total tuple count
-			 * to control the empty table optimization.
+			 * 更新共享计数器。我们需要准确的元组总数来控制空表优化。
 			 */
 			ExecParallelHashMergeCounters(hashtable);
 
@@ -344,28 +331,24 @@ MultiExecParallelHash(HashState *node)
 			BarrierDetach(&pstate->grow_batches_barrier);
 
 			/*
-			 * Wait for everyone to finish building and flushing files and
-			 * counters.
+			 * 等待所有人完成构建以及刷盘文件和计数器。
 			 */
 			if (BarrierArriveAndWait(build_barrier,
 									 WAIT_EVENT_HASH_BUILD_HASH_INNER))
 			{
 				/*
-				 * Elect one backend to disable any further growth.  Batches
-				 * are now fixed.  While building them we made sure they'd fit
-				 * in our memory budget when we load them back in later (or we
-				 * tried to do that and gave up because we detected extreme
-				 * skew).
+				 * 选举一个后端来禁用任何进一步的增长。现在批次已固定。在构建它们时，
+				 * 我们已确保它们稍后重新加载时能装入内存预算（或者我们尝试这样做但因
+				 * 检测到极端倾斜而放弃）。
 				 */
 				pstate->growth = PHJ_GROWTH_DISABLED;
 			}
 	}
 
 	/*
-	 * We're not yet attached to a batch.  We all agree on the dimensions and
-	 * number of inner tuples.  (In parallel mode, totalTuples isn't used in
-	 * this module, but we must report it for nodeHashjoin.c's empty-table
-	 * optimization.)
+	 * 我们尚未附着到任何批次。我们对维度和内表元组数量已达成一致。
+	 * （在并行模式下，本模块中不使用 totalTuples，但我们必须报告它以供
+	 * nodeHashjoin.c 的空表优化使用。）
 	 */
 	hashtable->curbatch = -1;
 	hashtable->nbuckets = pstate->nbuckets;
@@ -373,16 +356,14 @@ MultiExecParallelHash(HashState *node)
 	hashtable->totalTuples = pstate->total_tuples;
 
 	/*
-	 * Unless we're completely done and the batch state has been freed, make
-	 * sure we have accessors.
+	 * 除非我们已完全完成且批次状态已释放，否则确保我们拥有访问器（accessor）。
 	 */
 	if (BarrierPhase(build_barrier) < PHJ_BUILD_FREE)
 		ExecParallelHashEnsureBatchAccessors(hashtable);
 
 	/*
-	 * The next synchronization point is in ExecHashJoin's HJ_BUILD_HASHTABLE
-	 * case, which will bring the build phase to PHJ_BUILD_RUN (if it isn't
-	 * there already).
+	 * 下一个同步点在 ExecHashJoin 的 HJ_BUILD_HASHTABLE 情况中，它将把构建
+	 * 阶段推进到 PHJ_BUILD_RUN（如果尚未处于该阶段）。
 	 */
 	Assert(BarrierPhase(build_barrier) == PHJ_BUILD_HASH_OUTER ||
 		   BarrierPhase(build_barrier) == PHJ_BUILD_RUN ||
@@ -390,9 +371,9 @@ MultiExecParallelHash(HashState *node)
 }
 
 /* ----------------------------------------------------------------
- *		ExecInitHash
+ * 		ExecInitHash
  *
- *		Init routine for Hash node
+ * 		Hash 节点的初始化例程
  * ----------------------------------------------------------------
  */
 HashState *
@@ -400,41 +381,40 @@ ExecInitHash(Hash *node, EState *estate, int eflags)
 {
 	HashState  *hashstate;
 
-	/* check for unsupported flags */
+	/* 检查不支持的标志 */
 	Assert(!(eflags & (EXEC_FLAG_BACKWARD | EXEC_FLAG_MARK)));
 
 	/*
-	 * create state structure
+	 * 创建状态结构
 	 */
 	hashstate = makeNode(HashState);
 	hashstate->ps.plan = (Plan *) node;
 	hashstate->ps.state = estate;
 	hashstate->ps.ExecProcNode = ExecHash;
-	/* delay building hashtable until ExecHashTableCreate() in executor run */
+	/* 将哈希表构建推迟到执行器运行时的 ExecHashTableCreate() */
 	hashstate->hashtable = NULL;
 
 	/*
-	 * Miscellaneous initialization
+	 * 其他初始化
 	 *
-	 * create expression context for node
+	 * 为节点创建表达式上下文
 	 */
 	ExecAssignExprContext(estate, &hashstate->ps);
 
 	/*
-	 * initialize child nodes
+	 * 初始化子节点
 	 */
 	outerPlanState(hashstate) = ExecInitNode(outerPlan(node), estate, eflags);
 
 	/*
-	 * initialize our result slot and type. No need to build projection
-	 * because this node doesn't do projections.
+	 * 初始化我们的结果槽和类型。无需构建投影，因为此节点不执行投影。
 	 */
 	ExecInitResultTupleSlotTL(&hashstate->ps, &TTSOpsMinimalTuple);
 	hashstate->ps.ps_ProjInfo = NULL;
 
 	Assert(node->plan.qual == NIL);
 
-	/* these fields will be filled by ExecInitHashJoin() */
+	/* 这些字段将由 ExecInitHashJoin() 填充 */
 	hashstate->hash_expr = NULL;
 	hashstate->null_tuple_store = NULL;
 	hashstate->keep_null_tuples = false;
@@ -443,9 +423,9 @@ ExecInitHash(Hash *node, EState *estate, int eflags)
 }
 
 /* ---------------------------------------------------------------
- *		ExecEndHash
+ * 		ExecEndHash
  *
- *		clean up routine for Hash node
+ * 		Hash 节点的清理例程
  * ----------------------------------------------------------------
  */
 void
@@ -454,7 +434,7 @@ ExecEndHash(HashState *node)
 	PlanState  *outerPlan;
 
 	/*
-	 * shut down the subplan
+	 * 关闭子计划
 	 */
 	outerPlan = outerPlanState(node);
 	ExecEndNode(outerPlan);
@@ -462,9 +442,9 @@ ExecEndHash(HashState *node)
 
 
 /* ----------------------------------------------------------------
- *		ExecHashTableCreate
+ * 		ExecHashTableCreate
  *
- *		create an empty hashtable data structure for hashjoin.
+ * 		为哈希连接创建一个空的哈希表数据结构。
  * ----------------------------------------------------------------
  */
 HashJoinTable
@@ -482,17 +462,15 @@ ExecHashTableCreate(HashState *state)
 	MemoryContext oldcxt;
 
 	/*
-	 * Get information about the size of the relation to be hashed (it's the
-	 * "outer" subtree of this node, but the inner relation of the hashjoin).
-	 * Compute the appropriate size of the hash table.
+	 * 获取待哈希关系的大小信息（它是此节点的 "外层" 子树，但却是哈希连接的
+	 * 内关系）。计算哈希表的合适大小。
 	 */
 	node = (Hash *) state->ps.plan;
 	outerNode = outerPlan(node);
 
 	/*
-	 * If this is shared hash table with a partial plan, then we can't use
-	 * outerNode->plan_rows to estimate its size.  We need an estimate of the
-	 * total number of rows across all copies of the partial plan.
+	 * 如果这是一个带部分计划的共享哈希表，我们不能使用 outerNode->plan_rows
+	 * 来估算其大小。我们需要对所有部分计划副本的总行数进行估算。
 	 */
 	rows = node->plan.parallel_aware ? node->rows_total : outerNode->plan_rows;
 
@@ -504,16 +482,15 @@ ExecHashTableCreate(HashState *state)
 							&space_allowed,
 							&nbuckets, &nbatch, &num_skew_mcvs);
 
-	/* nbuckets must be a power of 2 */
+	/* nbuckets 必须是 2 的幂 */
 	log2_nbuckets = pg_ceil_log2_32(nbuckets);
 	Assert(nbuckets == (1 << log2_nbuckets));
 
 	/*
-	 * Initialize the hash table control block.
+	 * 初始化哈希表控制块。
 	 *
-	 * The hashtable control block is just palloc'd from the executor's
-	 * per-query memory context.  Everything else should be kept inside the
-	 * subsidiary hashCxt, batchCxt or spillCxt.
+	 * hashtable 控制块直接从执行器的每查询内存上下文中 palloc 分配。
+	 * 其余所有内容都应保留在附属的 hashCxt、batchCxt 或 spillCxt 内。
 	 */
 	hashtable = palloc_object(HashJoinTableData);
 	hashtable->nbuckets = nbuckets;
@@ -555,8 +532,8 @@ ExecHashTableCreate(HashState *state)
 #endif
 
 	/*
-	 * Create temporary memory contexts in which to keep the hashtable working
-	 * storage.  See notes in executor/hashjoin.h.
+	 * 创建用于保存哈希表工作存储的临时内存上下文。参见 executor/hashjoin.h
+	 * 中的说明。
 	 */
 	hashtable->hashCxt = AllocSetContextCreate(CurrentMemoryContext,
 											   "HashTableContext",
@@ -570,7 +547,7 @@ ExecHashTableCreate(HashState *state)
 												"HashSpillContext",
 												ALLOCSET_DEFAULT_SIZES);
 
-	/* Allocate data that will live for the life of the hashjoin */
+	/* 分配在哈希连接生命周期内始终存活的数据 */
 
 	oldcxt = MemoryContextSwitchTo(hashtable->hashCxt);
 
@@ -579,8 +556,8 @@ ExecHashTableCreate(HashState *state)
 		MemoryContext oldctx;
 
 		/*
-		 * allocate and initialize the file arrays in hashCxt (not needed for
-		 * parallel case which uses shared tuplestores instead of raw files)
+		 * 在 hashCxt 中分配并初始化文件数组（并行情况不需要，它使用共享
+		 * tuplestore 而非原始文件）
 		 */
 		oldctx = MemoryContextSwitchTo(hashtable->spillCxt);
 
@@ -589,8 +566,8 @@ ExecHashTableCreate(HashState *state)
 
 		MemoryContextSwitchTo(oldctx);
 
-		/* The files will not be opened until needed... */
-		/* ... but make sure we have temp tablespaces established for them */
+		/* 这些文件在需要时才会被打开... */
+		/* ... 但要确保我们已经为它们建立好了临时表空间 */
 		PrepareTempTablespaces();
 	}
 
@@ -602,22 +579,19 @@ ExecHashTableCreate(HashState *state)
 		Barrier    *build_barrier;
 
 		/*
-		 * Attach to the build barrier.  The corresponding detach operation is
-		 * in ExecHashTableDetach.  Note that we won't attach to the
-		 * batch_barrier for batch 0 yet.  We'll attach later and start it out
-		 * in PHJ_BATCH_PROBE phase, because batch 0 is allocated up front and
-		 * then loaded while hashing (the standard hybrid hash join
-		 * algorithm), and we'll coordinate that using build_barrier.
+		 * 附着到构建屏障（build_barrier）。对应的分离操作在 ExecHashTableDetach
+		 * 中。注意，我们此时暂不附着到批次 0 的 batch_barrier。我们会稍后附着，
+		 * 并让它从 PHJ_BATCH_PROBE 阶段开始，因为批次 0 会预先分配，然后在哈希
+		 * 期间加载（标准混合哈希连接算法），且我们将使用 build_barrier 来协调
+		 * 这一过程。
 		 */
 		build_barrier = &pstate->build_barrier;
 		BarrierAttach(build_barrier);
 
 		/*
-		 * So far we have no idea whether there are any other participants,
-		 * and if so, what phase they are working on.  The only thing we care
-		 * about at this point is whether someone has already created the
-		 * SharedHashJoinBatch objects and the hash table for batch 0.  One
-		 * backend will be elected to do that now if necessary.
+		 * 目前我们还不知道是否存在其他参与者；如果存在，也不知道它们正处于哪个
+		 * 阶段。此时我们唯一关心的是，是否已有人创建了 SharedHashJoinBatch 对象
+		 * 以及批次 0 的哈希表。如有必要，现在将选举一个后端来执行这项工作。
 		 */
 		if (BarrierPhase(build_barrier) == PHJ_BUILD_ELECT &&
 			BarrierArriveAndWait(build_barrier, WAIT_EVENT_HASH_BUILD_ELECT))
@@ -626,38 +600,34 @@ ExecHashTableCreate(HashState *state)
 			pstate->space_allowed = space_allowed;
 			pstate->growth = PHJ_GROWTH_OK;
 
-			/* Set up the shared state for coordinating batches. */
+			/* 设置用于协调批次的共享状态。 */
 			ExecParallelHashJoinSetUpBatches(hashtable, nbatch);
 
 			/*
-			 * Allocate batch 0's hash table up front so we can load it
-			 * directly while hashing.
+			 * 预先分配批次 0 的哈希表，以便我们在哈希期间直接加载它。
 			 */
 			pstate->nbuckets = nbuckets;
 			ExecParallelHashTableAlloc(hashtable, 0);
 		}
 
 		/*
-		 * The next Parallel Hash synchronization point is in
-		 * MultiExecParallelHash(), which will progress it all the way to
-		 * PHJ_BUILD_RUN.  The caller must not return control from this
-		 * executor node between now and then.
+		 * 下一个并行哈希同步点在 MultiExecParallelHash() 中，它会将阶段一直推进
+		 * 到 PHJ_BUILD_RUN。从现在到那时为止，调用者不得从此执行器节点交出控制权。
 		 */
 	}
 	else
 	{
 		/*
-		 * Prepare context for the first-scan space allocations; allocate the
-		 * hashbucket array therein, and set each bucket "empty".
+		 * 为首次扫描的空间分配准备上下文；在其中分配哈希桶数组，并将每个桶设为
+		 * "空"。
 		 */
 		MemoryContextSwitchTo(hashtable->batchCxt);
 
 		hashtable->buckets.unshared = palloc0_array(HashJoinTuple, nbuckets);
 
 		/*
-		 * Set up for skew optimization, if possible and there's a need for
-		 * more than one batch.  (In a one-batch join, there's no point in
-		 * it.)
+		 * 如果可能且需要多个批次，则设置倾斜优化。（在单批次连接中，倾斜优化
+		 * 没有意义。）
 		 */
 		if (nbatch > 1)
 			ExecHashBuildSkewHash(state, hashtable, node, num_skew_mcvs);
@@ -670,13 +640,13 @@ ExecHashTableCreate(HashState *state)
 
 
 /*
- * Compute appropriate size for hashtable given the estimated size of the
- * relation to be hashed (number of rows and average row width).
+ * 在给定待哈希关系估算大小（行数和平均行宽）的情况下，计算哈希表的合适
+ * 大小。
  *
- * This is exported so that the planner's costsize.c can use it.
+ * 此函数被导出，以便规划器的 costsize.c 可以使用它。
  */
 
-/* Target bucket loading (tuples per bucket) */
+/* 目标桶负载（每桶元组数） */
 #define NTUP_PER_BUCKET			1
 
 void
@@ -697,14 +667,13 @@ ExecChooseHashTableSize(double ntuples, int tupwidth, bool useskew,
 	int			nbuckets;
 	double		dbuckets;
 
-	/* Force a plausible relation size if no info */
+	/* 如果没有信息，强制设定一个合理的关系大小 */
 	if (ntuples <= 0.0)
 		ntuples = 1000.0;
 
 	/*
-	 * Estimate tupsize based on footprint of tuple in hashtable... note this
-	 * does not allow for any palloc overhead.  The manipulations of spaceUsed
-	 * don't count palloc overhead either.
+	 * 根据元组在哈希表中的占用空间估算 tupsize... 注意这不计入任何 palloc
+	 * 开销。对 spaceUsed 的操作同样不计入 palloc 开销。
 	 */
 	tupsize = HJTUPLE_OVERHEAD +
 		MAXALIGN(SizeofMinimalTupleHeader) +
@@ -712,18 +681,17 @@ ExecChooseHashTableSize(double ntuples, int tupwidth, bool useskew,
 	inner_rel_bytes = ntuples * tupsize;
 
 	/*
-	 * Compute in-memory hashtable size limit from GUCs.
+	 * 根据 GUC 计算内存哈希表大小上限。
 	 */
 	hash_table_bytes = get_hash_memory_limit();
 
 	/*
-	 * Parallel Hash tries to use the combined hash_mem of all workers to
-	 * avoid the need to batch.  If that won't work, it falls back to hash_mem
-	 * per worker and tries to process batches in parallel.
+	 * 并行哈希尝试使用所有工作进程的合并 hash_mem 来避免分批。如果这样
+	 * 行不通，它就回退到每个工作进程各自的 hash_mem，并尝试并行处理批次。
 	 */
 	if (try_combined_hash_mem)
 	{
-		/* Careful, this could overflow size_t */
+		/* 小心，这里可能会溢出 size_t */
 		double		newlimit;
 
 		newlimit = (double) hash_table_bytes * (double) (parallel_workers + 1);
@@ -734,18 +702,15 @@ ExecChooseHashTableSize(double ntuples, int tupwidth, bool useskew,
 	*space_allowed = hash_table_bytes;
 
 	/*
-	 * If skew optimization is possible, estimate the number of skew buckets
-	 * that will fit in the memory allowed, and decrement the assumed space
-	 * available for the main hash table accordingly.
+	 * 如果可以执行倾斜优化，估算允许的内存中能容纳的倾斜桶数量，并相应扣减
+	 * 假定可用于主哈希表的空间。
 	 *
-	 * We make the optimistic assumption that each skew bucket will contain
-	 * one inner-relation tuple.  If that turns out to be low, we will recover
-	 * at runtime by reducing the number of skew buckets.
+	 * 我们做一个乐观假设：每个倾斜桶只包含一个内关系元组。如果结果偏低，
+	 * 我们将在运行时通过减少倾斜桶数量来恢复。
 	 *
-	 * hashtable->skewBucket will have up to 8 times as many HashSkewBucket
-	 * pointers as the number of MCVs we allow, since ExecHashBuildSkewHash
-	 * will round up to the next power of 2 and then multiply by 4 to reduce
-	 * collisions.
+	 * hashtable->skewBucket 中 HashSkewBucket 指针的数量最多是我们允许的
+	 * MCV 数量的 8 倍，因为 ExecHashBuildSkewHash 会向上取整到下一个 2 的幂，
+	 * 再乘以 4 以减少冲突。
 	 */
 	if (useskew)
 	{
@@ -753,14 +718,14 @@ ExecChooseHashTableSize(double ntuples, int tupwidth, bool useskew,
 		size_t		skew_mcvs;
 
 		/*----------
-		 * Compute number of MCVs we could hold in hash_table_bytes
+		 * 计算 hash_table_bytes 中能容纳的 MCV 数量
 		 *
-		 * Divisor is:
-		 * size of a hash tuple +
-		 * worst-case size of skewBucket[] per MCV +
-		 * size of skewBucketNums[] entry +
-		 * size of skew bucket struct itself
-		 *----------
+		 * 除数为：
+		 * 一个哈希元组的大小 +
+		 * 每个 MCV 的 skewBucket[] 最坏情况大小 +
+		 * skewBucketNums[] 条目的大小 +
+		 * 倾斜桶结构体本身的大小
+		 * ----------
 		 */
 		bytes_per_mcv = tupsize +
 			(8 * sizeof(HashSkewBucket *)) +
@@ -769,17 +734,17 @@ ExecChooseHashTableSize(double ntuples, int tupwidth, bool useskew,
 		skew_mcvs = hash_table_bytes / bytes_per_mcv;
 
 		/*
-		 * Now scale by SKEW_HASH_MEM_PERCENT (we do it in this order so as
-		 * not to worry about size_t overflow in the multiplication)
+		 * 现在按 SKEW_HASH_MEM_PERCENT 缩放（我们按此顺序计算，以免担心乘法中的
+		 * size_t 溢出）
 		 */
 		skew_mcvs = (skew_mcvs * SKEW_HASH_MEM_PERCENT) / 100;
 
-		/* Now clamp to integer range */
+		/* 现在裁剪到整数范围 */
 		skew_mcvs = Min(skew_mcvs, INT_MAX);
 
 		*num_skew_mcvs = (int) skew_mcvs;
 
-		/* Reduce hash_table_bytes by the amount needed for the skew table */
+		/* 从 hash_table_bytes 中扣减倾斜表所需的空间 */
 		if (skew_mcvs > 0)
 			hash_table_bytes -= skew_mcvs * bytes_per_mcv;
 	}
@@ -787,47 +752,45 @@ ExecChooseHashTableSize(double ntuples, int tupwidth, bool useskew,
 		*num_skew_mcvs = 0;
 
 	/*
-	 * Set nbuckets to achieve an average bucket load of NTUP_PER_BUCKET when
-	 * memory is filled, assuming a single batch; but limit the value so that
-	 * the pointer arrays we'll try to allocate do not exceed hash_table_bytes
-	 * nor MaxAllocSize.
+	 * 设置 nbuckets，以便在假设单批次且内存填满时达到 NTUP_PER_BUCKET 的平均
+	 * 桶负载；但限制该值，使我们将尝试分配的指针数组不超过 hash_table_bytes
+	 * 或 MaxAllocSize。
 	 *
-	 * Note that both nbuckets and nbatch must be powers of 2 to make
-	 * ExecHashGetBucketAndBatch fast.
+	 * 注意，nbuckets 和 nbatch 都必须是 2 的幂，以使
+	 * ExecHashGetBucketAndBatch 保持快速。
 	 */
 	max_pointers = hash_table_bytes / sizeof(HashJoinTuple);
 	max_pointers = Min(max_pointers, MaxAllocSize / sizeof(HashJoinTuple));
-	/* If max_pointers isn't a power of 2, must round it down to one */
+	/* 如果 max_pointers 不是 2 的幂，必须向下取整为 2 的幂 */
 	max_pointers = pg_prevpower2_size_t(max_pointers);
 
-	/* Also ensure we avoid integer overflow in nbatch and nbuckets */
-	/* (this step is redundant given the current value of MaxAllocSize) */
+	/* 同时确保避免 nbatch 和 nbuckets 中的整数溢出 */
+	/* （鉴于当前 MaxAllocSize 的值，此步骤是多余的） */
 	max_pointers = Min(max_pointers, INT_MAX / 2 + 1);
 
 	dbuckets = ceil(ntuples / NTUP_PER_BUCKET);
 	dbuckets = Min(dbuckets, max_pointers);
 	nbuckets = (int) dbuckets;
-	/* don't let nbuckets be really small, though ... */
+	/* 不过别让 nbuckets 变得太小 ... */
 	nbuckets = Max(nbuckets, 1024);
-	/* ... and force it to be a power of 2. */
+	/* ... 并强制其为 2 的幂。 */
 	nbuckets = pg_nextpower2_32(nbuckets);
 
 	/*
-	 * If there's not enough space to store the projected number of tuples and
-	 * the required bucket headers, we will need multiple batches.
+	 * 如果没有足够空间存储预期数量的元组和所需的桶头，我们将需要多个批次。
 	 */
 	bucket_bytes = sizeof(HashJoinTuple) * nbuckets;
 	if (inner_rel_bytes + bucket_bytes > hash_table_bytes)
 	{
-		/* We'll need multiple batches */
+		/* 我们将需要多个批次 */
 		size_t		sbuckets;
 		double		dbatch;
 		int			minbatch;
 		size_t		bucket_size;
 
 		/*
-		 * If Parallel Hash with combined hash_mem would still need multiple
-		 * batches, we'll have to fall back to regular hash_mem budget.
+		 * 如果使用合并 hash_mem 的并行哈希仍需要多个批次，我们将不得不回退到常规
+		 * hash_mem 预算。
 		 */
 		if (try_combined_hash_mem)
 		{
@@ -841,14 +804,13 @@ ExecChooseHashTableSize(double ntuples, int tupwidth, bool useskew,
 		}
 
 		/*
-		 * Estimate the number of buckets we'll want to have when hash_mem is
-		 * entirely full.  Each bucket will contain a bucket pointer plus
-		 * NTUP_PER_BUCKET tuples, whose projected size already includes
-		 * overhead for the hash code, pointer to the next tuple, etc.
+		 * 估算当 hash_mem 完全填满时我们希望拥有的桶数。每个桶将包含一个桶指针
+		 * 加上 NTUP_PER_BUCKET 个元组，其预期大小已经包括哈希码、指向下一个元组
+		 * 的指针等开销。
 		 */
 		bucket_size = (tupsize * NTUP_PER_BUCKET + sizeof(HashJoinTuple));
 		if (hash_table_bytes <= bucket_size)
-			sbuckets = 1;		/* avoid pg_nextpower2_size_t(0) */
+			sbuckets = 1;		/* 避免调用 pg_nextpower2_size_t(0) */
 		else
 			sbuckets = pg_nextpower2_size_t(hash_table_bytes / bucket_size);
 		sbuckets = Min(sbuckets, max_pointers);
@@ -857,16 +819,14 @@ ExecChooseHashTableSize(double ntuples, int tupwidth, bool useskew,
 		bucket_bytes = nbuckets * sizeof(HashJoinTuple);
 
 		/*
-		 * Buckets are simple pointers to hashjoin tuples, while tupsize
-		 * includes the pointer, hash code, and MinimalTupleData.  So buckets
-		 * should never really exceed 25% of hash_mem (even for
-		 * NTUP_PER_BUCKET=1); except maybe for hash_mem values that are not
-		 * 2^N bytes, where we might get more because of doubling. So let's
-		 * look for 50% here.
+		 * 桶只是指向 hashjoin 元组的简单指针，而 tupsize 包含指针、哈希码和
+		 * MinimalTupleData。因此桶绝不应超过 hash_mem 的 25%（即使对于
+		 * NTUP_PER_BUCKET=1 也是如此）；除非 hash_mem 的值不是 2^N 字节，这时由于
+		 * 翻倍可能会略高。因此我们在这里检查 50%。
 		 */
 		Assert(bucket_bytes <= hash_table_bytes / 2);
 
-		/* Calculate required number of batches. */
+		/* 计算所需的批次数。 */
 		dbatch = ceil(inner_rel_bytes / (hash_table_bytes - bucket_bytes));
 		dbatch = Min(dbatch, max_pointers);
 		minbatch = (int) dbatch;
@@ -874,86 +834,75 @@ ExecChooseHashTableSize(double ntuples, int tupwidth, bool useskew,
 	}
 
 	/*
-	 * Optimize the total amount of memory consumed by the hash node.
+	 * 优化哈希节点消耗的总内存量。
 	 *
-	 * The nbatch calculation above focuses on the in-memory hash table,
-	 * assuming no per-batch overhead. But each batch may have two files, each
-	 * with a BLCKSZ buffer. For large nbatch values these buffers may use
-	 * significantly more memory than the hash table.
+	 * 上述 nbatch 计算聚焦于内存哈希表，假定没有每批次开销。但每个批次可能
+	 * 有两个文件，每个文件都有一个 BLCKSZ 缓冲区。对于较大的 nbatch 值，
+	 * 这些缓冲区使用的内存可能显著超过哈希表本身。
 	 *
-	 * The total memory usage may be expressed by this formula:
+	 * 总内存使用量可以用以下公式表示：
 	 *
 	 * (inner_rel_bytes / nbatch) + (2 * nbatch * BLCKSZ)
 	 *
-	 * where (inner_rel_bytes / nbatch) is the size of the in-memory hash
-	 * table and (2 * nbatch * BLCKSZ) is the amount of memory used by file
-	 * buffers.
+	 * 其中 (inner_rel_bytes / nbatch) 是内存哈希表的大小，
+	 * (2 * nbatch * BLCKSZ) 是文件缓冲区使用的内存量。
 	 *
-	 * The nbatch calculation however ignores the second part. And for very
-	 * large inner_rel_bytes, there may be no nbatch that keeps total memory
-	 * usage under the budget (work_mem * hash_mem_multiplier). To deal with
-	 * that, we will adjust nbatch to minimize total memory consumption across
-	 * both the hashtable and file buffers.
+	 * 然而上述 nbatch 计算忽略了第二部分。而且对于非常大的 inner_rel_bytes，
+	 * 可能不存在能将总内存使用量控制在预算（work_mem * hash_mem_multiplier）
+	 * 以内的 nbatch。为解决这一问题，我们将调整 nbatch 以最小化哈希表和文件
+	 * 缓冲区两者的总内存消耗。
 	 *
-	 * As we increase the size of the hashtable, the number of batches
-	 * decreases, and the total memory usage follows a U-shaped curve. We find
-	 * the minimum nbatch by "walking back" -- checking if halving nbatch
-	 * would lower the total memory usage. We stop when it no longer helps.
+	 * 随着我们增大哈希表大小，批次数会减少，总内存使用量呈 U 形曲线。我们通过
+	 * "回退" 来寻找最小 nbatch -- 检查将 nbatch 减半是否能降低总内存使用量。
+	 * 当不再有帮助时停止。
 	 *
-	 * We only reduce the number of batches. Adding batches reduces memory
-	 * usage only when most of the memory is used by the hash table, with
-	 * total memory usage within the limit or not far from it. We don't want
-	 * to start batching when not needed, even if that would reduce memory
-	 * usage.
+	 * 我们只减少批次数。增加批次数仅在大部分内存被哈希表占用、且总内存使用量
+	 * 在上限内或相距不远时才会降低内存使用。我们不想在不需要时启动分批，即使
+	 * 那样能降低内存使用。
 	 *
-	 * While growing the hashtable, we also adjust the number of buckets to
-	 * maintain a load factor of NTUP_PER_BUCKET while squeezing tuples back
-	 * from batches into the hashtable.
+	 * 在扩大哈希表的同时，我们还会调整桶数，以便在将元组从批次挤回哈希表时
+	 * 保持 NTUP_PER_BUCKET 的负载因子。
 	 *
-	 * Note that we can only change nbuckets during initial hashtable sizing.
-	 * Once we start building the hash, nbuckets is fixed (we may still grow
-	 * the hash table).
+	 * 注意，我们只能在初始确定哈希表大小期间更改 nbuckets。一旦开始构建哈希表，
+	 * nbuckets 就固定了（但我们仍可能扩大哈希表）。
 	 *
-	 * We double several parameters (space_allowed, nbuckets, num_skew_mcvs),
-	 * which introduces a risk of overflow. We avoid this by exiting the loop.
-	 * We could do something smarter (e.g. capping nbuckets and continue), but
-	 * the complexity is not worth it. Such cases are extremely rare, and this
-	 * is a best-effort attempt to reduce memory usage.
+	 * 我们将多个参数翻倍（space_allowed, nbuckets, num_skew_mcvs），这引入了
+	 * 溢出风险。我们通过退出循环来避免这种情况。我们本可以做得更聪明一些
+	 * （例如封顶 nbuckets 并继续），但这种复杂度不值得。此类情况极其罕见，
+	 * 而且这只是为降低内存使用量所做的尽力尝试。
 	 */
 	while (nbatch > 1)
 	{
-		/* Check that buckets won't overflow MaxAllocSize */
+		/* 检查桶不会溢出 MaxAllocSize */
 		if (nbuckets > (MaxAllocSize / sizeof(HashJoinTuple) / 2))
 			break;
 
-		/* num_skew_mcvs should be less than nbuckets */
+		/* num_skew_mcvs 应小于 nbuckets */
 		Assert((*num_skew_mcvs) < (INT_MAX / 2));
 
 		/*
-		 * Check that space_allowed won't overflow SIZE_MAX.
+		 * 检查 space_allowed 不会溢出 SIZE_MAX。
 		 *
-		 * We don't use hash_table_bytes here, because it does not include the
-		 * skew buckets. And we want to limit the overall memory limit.
+		 * 这里我们不使用 hash_table_bytes，因为它不包含倾斜桶，而我们希望限制
+		 * 整体内存上限。
 		 */
 		if ((*space_allowed) > (SIZE_MAX / 2))
 			break;
 
 		/*
-		 * Will halving the number of batches and doubling the size of the
-		 * hashtable reduce overall memory usage?
+		 * 将批次数减半并将哈希表大小翻倍，是否能降低总体内存使用量？
 		 *
-		 * This is the same as (S = space_allowed):
+		 * 这等价于（S = space_allowed）：
 		 *
 		 * (S + 2 * nbatch * BLCKSZ) < (S * 2 + nbatch * BLCKSZ)
 		 *
-		 * but avoiding intermediate overflow.
+		 * 但避免了中间计算溢出。
 		 */
 		if (nbatch < (*space_allowed) / BLCKSZ)
 			break;
 
 		/*
-		 * MaxAllocSize is sufficiently small that we are not worried about
-		 * overflowing nbuckets.
+		 * MaxAllocSize 足够小，因此我们不必担心 nbuckets 溢出。
 		 */
 		nbuckets *= 2;
 
@@ -972,9 +921,9 @@ ExecChooseHashTableSize(double ntuples, int tupwidth, bool useskew,
 
 
 /* ----------------------------------------------------------------
- *		ExecHashTableDestroy
+ * 		ExecHashTableDestroy
  *
- *		destroy a hash table
+ * 		销毁哈希表
  * ----------------------------------------------------------------
  */
 void
@@ -983,9 +932,9 @@ ExecHashTableDestroy(HashJoinTable hashtable)
 	int			i;
 
 	/*
-	 * Make sure all the temp files are closed.  We skip batch 0, since it
-	 * can't have any temp files (and the arrays might not even exist if
-	 * nbatch is only 1).  Parallel hash joins don't use these files.
+	 * 确保所有临时文件都已关闭。我们跳过批次 0，因为它不可能有任何临时文件
+	 * （而且如果 nbatch 仅为 1，数组甚至可能不存在）。并行哈希连接不使用
+	 * 这些文件。
 	 */
 	if (hashtable->innerBatchFile != NULL)
 	{
@@ -998,44 +947,40 @@ ExecHashTableDestroy(HashJoinTable hashtable)
 		}
 	}
 
-	/* Release working memory (batchCxt is a child, so it goes away too) */
+	/* 释放工作内存（batchCxt 是子上下文，因此也会一并销毁） */
 	MemoryContextDelete(hashtable->hashCxt);
 
-	/* And drop the control block */
+	/* 并丢弃控制块 */
 	pfree(hashtable);
 }
 
 /*
- * Consider adjusting the allowed hash table size, depending on the number
- * of batches, to minimize the overall memory usage (for both the hashtable
- * and batch files).
+ * 考虑根据批次数调整允许的哈希表大小，以最小化总体内存使用量（包括
+ * 哈希表和批次文件）。
  *
- * We're adjusting the size of the hash table, not the (optimal) number of
- * buckets. We can't change that once we start building the hash, due to how
- * ExecHashGetBucketAndBatch calculates batchno/bucketno from the hash. This
- * means the load factor may not be optimal, but we're in damage control so
- * we accept slower lookups. It's still much better than batch explosion.
+ * 我们调整的是哈希表的大小，而不是（最优）桶数。由于 ExecHashGetBucketAndBatch
+ * 根据哈希值计算 batchno/bucketno 的方式，一旦开始构建哈希表就无法再更改
+ * 桶数。这意味着负载因子可能不是最优的，但我们正处于止损状态，因此接受
+ * 较慢的查找。这仍然比批次爆炸好得多。
  *
- * Returns true if we chose to increase the batch size (and thus we don't
- * need to add batches), and false if we should increase nbatch.
+ * 如果我们选择增大批次大小（因此不需要增加批次），则返回 true；如果应该
+ * 增加 nbatch，则返回 false。
  */
 static bool
 ExecHashIncreaseBatchSize(HashJoinTable hashtable)
 {
 	/*
-	 * How much additional memory would doubling nbatch use? Each batch may
-	 * require two buffered files (inner/outer), with a BLCKSZ buffer.
+	 * 将 nbatch 翻倍会额外使用多少内存？每个批次可能需要两个带缓冲的文件
+	 * （内表/外表），各带一个 BLCKSZ 缓冲区。
 	 */
 	size_t		batchSpace = (hashtable->nbatch * 2 * (size_t) BLCKSZ);
 
 	/*
-	 * Compare the new space needed for doubling nbatch and for enlarging the
-	 * in-memory hash table. If doubling the hash table needs less memory,
-	 * just do that. Otherwise, continue with doubling the nbatch.
+	 * 比较将 nbatch 翻倍和扩大内存哈希表所需的新增空间。如果将哈希表翻倍
+	 * 所需内存更少，就直接那样做；否则继续将 nbatch 翻倍。
 	 *
-	 * We're either doubling spaceAllowed or batchSpace, so which of those
-	 * increases the memory usage the least is the same as comparing the
-	 * values directly.
+	 * 我们要么将 spaceAllowed 翻倍，要么将 batchSpace 翻倍，因此判断哪个使
+	 * 内存使用量增加最少等价于直接比较两者的值。
 	 */
 	if (hashtable->spaceAllowed <= batchSpace)
 	{
@@ -1048,8 +993,7 @@ ExecHashIncreaseBatchSize(HashJoinTable hashtable)
 
 /*
  * ExecHashIncreaseNumBatches
- *		increase the original number of batches in order to reduce
- *		current memory consumption
+ * 		增加原始批次数以减少当前内存消耗
  */
 static void
 ExecHashIncreaseNumBatches(HashJoinTable hashtable)
@@ -1061,15 +1005,15 @@ ExecHashIncreaseNumBatches(HashJoinTable hashtable)
 	long		nfreed;
 	HashMemoryChunk oldchunks;
 
-	/* do nothing if we've decided to shut off growth */
+	/* 如果我们已决定停止增长，则不做任何操作 */
 	if (!hashtable->growEnabled)
 		return;
 
-	/* safety check to avoid overflow */
+	/* 避免溢出的安全检查 */
 	if (oldnbatch > Min(INT_MAX / 2, MaxAllocSize / (sizeof(void *) * 2)))
 		return;
 
-	/* consider increasing size of the in-memory hash table instead */
+	/* 考虑转而增大内存哈希表的大小 */
 	if (ExecHashIncreaseBatchSize(hashtable))
 		return;
 
@@ -1085,18 +1029,18 @@ ExecHashIncreaseNumBatches(HashJoinTable hashtable)
 	{
 		MemoryContext oldcxt = MemoryContextSwitchTo(hashtable->spillCxt);
 
-		/* we had no file arrays before */
+		/* 我们以前没有文件数组 */
 		hashtable->innerBatchFile = palloc0_array(BufFile *, nbatch);
 		hashtable->outerBatchFile = palloc0_array(BufFile *, nbatch);
 
 		MemoryContextSwitchTo(oldcxt);
 
-		/* time to establish the temp tablespaces, too */
+		/* 也是时候建立临时表空间了 */
 		PrepareTempTablespaces();
 	}
 	else
 	{
-		/* enlarge arrays and zero out added entries */
+		/* 扩大数组并将新增条目清零 */
 		hashtable->innerBatchFile = repalloc0_array(hashtable->innerBatchFile, BufFile *, oldnbatch, nbatch);
 		hashtable->outerBatchFile = repalloc0_array(hashtable->outerBatchFile, BufFile *, oldnbatch, nbatch);
 	}
@@ -1104,15 +1048,14 @@ ExecHashIncreaseNumBatches(HashJoinTable hashtable)
 	hashtable->nbatch = nbatch;
 
 	/*
-	 * Scan through the existing hash table entries and dump out any that are
-	 * no longer of the current batch.
+	 * 扫描现有的哈希表条目，并转储所有不再属于当前批次的条目。
 	 */
 	ninmemory = nfreed = 0;
 
-	/* If know we need to resize nbuckets, we can do it while rebatching. */
+	/* 如果知道需要调整 nbuckets 大小，可以在重新分批的同时完成。 */
 	if (hashtable->nbuckets_optimal != hashtable->nbuckets)
 	{
-		/* we never decrease the number of buckets */
+		/* 我们绝不减少桶数 */
 		Assert(hashtable->nbuckets_optimal > hashtable->nbuckets);
 
 		hashtable->nbuckets = hashtable->nbuckets_optimal;
@@ -1124,24 +1067,23 @@ ExecHashIncreaseNumBatches(HashJoinTable hashtable)
 	}
 
 	/*
-	 * We will scan through the chunks directly, so that we can reset the
-	 * buckets now and not have to keep track which tuples in the buckets have
-	 * already been processed. We will free the old chunks as we go.
+	 * 我们将直接扫描各个 chunk，以便现在就能重置桶，而无需跟踪桶中的哪些
+	 * 元组已被处理。我们会边扫描边释放旧 chunk。
 	 */
 	memset(hashtable->buckets.unshared, 0,
 		   sizeof(HashJoinTuple) * hashtable->nbuckets);
 	oldchunks = hashtable->chunks;
 	hashtable->chunks = NULL;
 
-	/* so, let's scan through the old chunks, and all tuples in each chunk */
+	/* 因此，让我们扫描所有旧 chunk 以及每个 chunk 中的所有元组 */
 	while (oldchunks != NULL)
 	{
 		HashMemoryChunk nextchunk = oldchunks->next.unshared;
 
-		/* position within the buffer (up to oldchunks->used) */
+		/* 缓冲区内的位置（直至 oldchunks->used） */
 		size_t		idx = 0;
 
-		/* process all tuples stored in this chunk (and then free it) */
+		/* 处理存储在此 chunk 中的所有元组（然后释放该 chunk） */
 		while (idx < oldchunks->used)
 		{
 			HashJoinTuple hashTuple = (HashJoinTuple) (HASH_CHUNK_DATA(oldchunks) + idx);
@@ -1156,19 +1098,19 @@ ExecHashIncreaseNumBatches(HashJoinTable hashtable)
 
 			if (batchno == curbatch)
 			{
-				/* keep tuple in memory - copy it into the new chunk */
+				/* 将元组保留在内存中 - 将其拷贝到新的 chunk */
 				HashJoinTuple copyTuple;
 
 				copyTuple = (HashJoinTuple) dense_alloc(hashtable, hashTupleSize);
 				memcpy(copyTuple, hashTuple, hashTupleSize);
 
-				/* and add it back to the appropriate bucket */
+				/* 并将其加回合适的桶 */
 				copyTuple->next.unshared = hashtable->buckets.unshared[bucketno];
 				hashtable->buckets.unshared[bucketno] = copyTuple;
 			}
 			else
 			{
-				/* dump it out */
+				/* 将其转储出去 */
 				Assert(batchno > curbatch);
 				ExecHashJoinSaveTuple(HJTUPLE_MINTUPLE(hashTuple),
 									  hashTuple->hashvalue,
@@ -1179,14 +1121,14 @@ ExecHashIncreaseNumBatches(HashJoinTable hashtable)
 				nfreed++;
 			}
 
-			/* next tuple in this chunk */
+			/* 此 chunk 中的下一个元组 */
 			idx += MAXALIGN(hashTupleSize);
 
-			/* allow this loop to be cancellable */
+			/* 允许此循环可被取消 */
 			CHECK_FOR_INTERRUPTS();
 		}
 
-		/* we're done with this chunk - free it and proceed to the next one */
+		/* 此 chunk 已处理完毕 - 释放它并继续下一个 */
 		pfree(oldchunks);
 		oldchunks = nextchunk;
 	}
@@ -1197,12 +1139,10 @@ ExecHashIncreaseNumBatches(HashJoinTable hashtable)
 #endif
 
 	/*
-	 * If we dumped out either all or none of the tuples in the table, disable
-	 * further expansion of nbatch.  This situation implies that we have
-	 * enough tuples of identical hashvalues to overflow spaceAllowed.
-	 * Increasing nbatch will not fix it since there's no way to subdivide the
-	 * group any more finely. We have to just gut it out and hope the server
-	 * has enough RAM.
+	 * 如果我们转储了表中的全部元组或一个都没转储，就禁用 nbatch 的进一步
+	 * 扩展。这种情况意味着我们有足够多具有相同哈希值的元组，从而溢出了
+	 * spaceAllowed。增加 nbatch 无法解决此问题，因为无法更精细地细分该组。
+	 * 我们只能硬撑下去，并希望服务器拥有足够的内存。
 	 */
 	if (nfreed == 0 || nfreed == ninmemory)
 	{
@@ -1216,8 +1156,8 @@ ExecHashIncreaseNumBatches(HashJoinTable hashtable)
 
 /*
  * ExecParallelHashIncreaseNumBatches
- *		Every participant attached to grow_batches_barrier must run this
- *		function when it observes growth == PHJ_GROWTH_NEED_MORE_BATCHES.
+ * 		附着到 grow_batches_barrier 的每个参与者在观察到
+ * 		growth == PHJ_GROWTH_NEED_MORE_BATCHES 时都必须运行此函数。
  */
 static void
 ExecParallelHashIncreaseNumBatches(HashJoinTable hashtable)
@@ -1227,19 +1167,16 @@ ExecParallelHashIncreaseNumBatches(HashJoinTable hashtable)
 	Assert(BarrierPhase(&pstate->build_barrier) == PHJ_BUILD_HASH_INNER);
 
 	/*
-	 * It's unlikely, but we need to be prepared for new participants to show
-	 * up while we're in the middle of this operation so we need to switch on
-	 * barrier phase here.
+	 * 虽然不太可能，但我们需要做好在操作进行中途出现新参与者的准备，
+	 * 因此需要在这里根据屏障阶段进行 switch 分支。
 	 */
 	switch (PHJ_GROW_BATCHES_PHASE(BarrierPhase(&pstate->grow_batches_barrier)))
 	{
 		case PHJ_GROW_BATCHES_ELECT:
 
 			/*
-			 * Elect one participant to prepare to grow the number of batches.
-			 * This involves reallocating or resetting the buckets of batch 0
-			 * in preparation for all participants to begin repartitioning the
-			 * tuples.
+			 * 选举一个参与者来准备增加批次数。这涉及重新分配或重置批次 0 的桶，
+			 * 以准备让所有参与者开始对元组重新分区。
 			 */
 			if (BarrierArriveAndWait(&pstate->grow_batches_barrier,
 									 WAIT_EVENT_HASH_GROW_BATCHES_ELECT))
@@ -1249,49 +1186,44 @@ ExecParallelHashIncreaseNumBatches(HashJoinTable hashtable)
 				int			new_nbatch;
 				int			i;
 
-				/* Move the old batch out of the way. */
+				/* 将旧批次挪开。 */
 				old_batch0 = hashtable->batches[0].shared;
 				pstate->old_batches = pstate->batches;
 				pstate->old_nbatch = hashtable->nbatch;
 				pstate->batches = InvalidDsaPointer;
 
-				/* Free this backend's old accessors. */
+				/* 释放此后端的旧访问器。 */
 				ExecParallelHashCloseBatchAccessors(hashtable);
 
-				/* Figure out how many batches to use. */
+				/* 计算出要使用的批次数。 */
 				if (hashtable->nbatch == 1)
 				{
 					/*
-					 * We are going from single-batch to multi-batch.  We need
-					 * to switch from one large combined memory budget to the
-					 * regular hash_mem budget.
+					 * 我们正从单批次转为多批次。我们需要从一个大的合并内存预算切换到
+					 * 常规的 hash_mem 预算。
 					 */
 					pstate->space_allowed = get_hash_memory_limit();
 
 					/*
-					 * The combined hash_mem of all participants wasn't
-					 * enough. Therefore one batch per participant would be
-					 * approximately equivalent and would probably also be
-					 * insufficient.  So try two batches per participant,
-					 * rounded up to a power of two.
+					 * 所有参与者的合并 hash_mem 仍不足够。因此每个参与者一个批次大概等价，
+					 * 很可能同样不够。所以尝试每个参与者两个批次，向上取整到 2 的幂。
 					 */
 					new_nbatch = pg_nextpower2_32(pstate->nparticipants * 2);
 				}
 				else
 				{
 					/*
-					 * We were already multi-batched.  Try doubling the number
-					 * of batches.
+					 * 我们已经是多批次了。尝试将批次数翻倍。
 					 */
 					new_nbatch = hashtable->nbatch * 2;
 				}
 
-				/* Allocate new larger generation of batches. */
+				/* 分配更大的一代新批次。 */
 				Assert(hashtable->nbatch == pstate->nbatch);
 				ExecParallelHashJoinSetUpBatches(hashtable, new_nbatch);
 				Assert(hashtable->nbatch == pstate->nbatch);
 
-				/* Replace or recycle batch 0's bucket array. */
+				/* 替换或回收批次 0 的桶数组。 */
 				if (pstate->old_nbatch == 1)
 				{
 					double		dtuples;
@@ -1300,22 +1232,16 @@ ExecParallelHashIncreaseNumBatches(HashJoinTable hashtable)
 					uint32		max_buckets;
 
 					/*
-					 * We probably also need a smaller bucket array.  How many
-					 * tuples do we expect per batch, assuming we have only
-					 * half of them so far?  Normally we don't need to change
-					 * the bucket array's size, because the size of each batch
-					 * stays the same as we add more batches, but in this
-					 * special case we move from a large batch to many smaller
-					 * batches and it would be wasteful to keep the large
-					 * array.
+					 * 我们可能还需要一个更小的桶数组。假设目前只看到了其中一半元组，
+					 * 每个批次预期会有多少个元组？通常我们无需更改桶数组的大小，因为
+					 * 随着我们增加更多批次，每个批次的大小保持不变；但在这个特殊情况中，
+					 * 我们从单个大批次转为许多小批次，保留大数组会很浪费。
 					 */
 					dtuples = (old_batch0->ntuples * 2.0) / new_nbatch;
 
 					/*
-					 * We need to calculate the maximum number of buckets to
-					 * stay within the MaxAllocSize boundary.  Round the
-					 * maximum number to the previous power of 2 given that
-					 * later we round the number to the next power of 2.
+					 * 我们需要计算最大桶数以保持在 MaxAllocSize 边界内。鉴于稍后会将该数
+					 * 向上取整到下一个 2 的幂，这里将最大值向下取整到前一个 2 的幂。
 					 */
 					max_buckets = pg_prevpower2_32((uint32)
 												   (MaxAllocSize / sizeof(dsa_pointer_atomic)));
@@ -1337,7 +1263,7 @@ ExecParallelHashIncreaseNumBatches(HashJoinTable hashtable)
 				}
 				else
 				{
-					/* Recycle the existing bucket array. */
+					/* 回收现有的桶数组。 */
 					hashtable->batches[0].shared->buckets = old_batch0->buckets;
 					buckets = (dsa_pointer_atomic *)
 						dsa_get_address(hashtable->area, old_batch0->buckets);
@@ -1345,34 +1271,34 @@ ExecParallelHashIncreaseNumBatches(HashJoinTable hashtable)
 						dsa_pointer_atomic_write(&buckets[i], InvalidDsaPointer);
 				}
 
-				/* Move all chunks to the work queue for parallel processing. */
+				/* 将所有 chunk 移入工作队列以便并行处理。 */
 				pstate->chunk_work_queue = old_batch0->chunks;
 
-				/* Disable further growth temporarily while we're growing. */
+				/* 在增长期间暂时禁用进一步增长。 */
 				pstate->growth = PHJ_GROWTH_DISABLED;
 			}
 			else
 			{
-				/* All other participants just flush their tuples to disk. */
+				/* 所有其他参与者只需将其元组刷盘到磁盘。 */
 				ExecParallelHashCloseBatchAccessors(hashtable);
 			}
 			pg_fallthrough;
 
 		case PHJ_GROW_BATCHES_REALLOCATE:
-			/* Wait for the above to be finished. */
+			/* 等待上述操作完成。 */
 			BarrierArriveAndWait(&pstate->grow_batches_barrier,
 								 WAIT_EVENT_HASH_GROW_BATCHES_REALLOCATE);
 			pg_fallthrough;
 
 		case PHJ_GROW_BATCHES_REPARTITION:
-			/* Make sure that we have the current dimensions and buckets. */
+			/* 确保我们拥有当前的维度和桶。 */
 			ExecParallelHashEnsureBatchAccessors(hashtable);
 			ExecParallelHashTableSetCurrentBatch(hashtable, 0);
-			/* Then partition, flush counters. */
+			/* 然后分区并刷新计数器。 */
 			ExecParallelHashRepartitionFirst(hashtable);
 			ExecParallelHashRepartitionRest(hashtable);
 			ExecParallelHashMergeCounters(hashtable);
-			/* Wait for the above to be finished. */
+			/* 等待上述操作完成。 */
 			BarrierArriveAndWait(&pstate->grow_batches_barrier,
 								 WAIT_EVENT_HASH_GROW_BATCHES_REPARTITION);
 			pg_fallthrough;
@@ -1380,9 +1306,8 @@ ExecParallelHashIncreaseNumBatches(HashJoinTable hashtable)
 		case PHJ_GROW_BATCHES_DECIDE:
 
 			/*
-			 * Elect one participant to clean up and decide whether further
-			 * repartitioning is needed, or should be disabled because it's
-			 * not helping.
+			 * 选举一个参与者来清理，并决定是否需要进一步重新分区，还是因为没有
+			 * 效果而应将其禁用。
 			 */
 			if (BarrierArriveAndWait(&pstate->grow_batches_barrier,
 									 WAIT_EVENT_HASH_GROW_BATCHES_DECIDE))
@@ -1391,13 +1316,13 @@ ExecParallelHashIncreaseNumBatches(HashJoinTable hashtable)
 				bool		space_exhausted = false;
 				bool		extreme_skew_detected = false;
 
-				/* Make sure that we have the current dimensions and buckets. */
+				/* 确保我们拥有当前的维度和桶。 */
 				ExecParallelHashEnsureBatchAccessors(hashtable);
 				ExecParallelHashTableSetCurrentBatch(hashtable, 0);
 
 				old_batches = dsa_get_address(hashtable->area, pstate->old_batches);
 
-				/* Are any of the new generation of batches exhausted? */
+				/* 新一代批次中有没有已经耗尽（exhausted）的？ */
 				for (int i = 0; i < hashtable->nbatch; ++i)
 				{
 					ParallelHashJoinBatch *batch;
@@ -1415,17 +1340,15 @@ ExecParallelHashIncreaseNumBatches(HashJoinTable hashtable)
 						batch->estimated_size > pstate->space_allowed)
 					{
 						/*
-						 * Did this batch receive ALL of the tuples from its
-						 * parent batch?  That would indicate that further
-						 * repartitioning isn't going to help (the hash values
-						 * are probably all the same).
+						 * 此批次是否接收了来自其父批次的 *全部* 元组？这将表明进一步的重新分区
+						 * 不会有任何帮助（哈希值可能全都相同）。
 						 */
 						if (batch->ntuples == hashtable->batches[parent].shared->old_ntuples)
 							extreme_skew_detected = true;
 					}
 				}
 
-				/* Don't keep growing if it's not helping or we'd overflow. */
+				/* 如果无济于事或将发生溢出，则不要继续增长。 */
 				if (extreme_skew_detected || hashtable->nbatch >= INT_MAX / 2)
 					pstate->growth = PHJ_GROWTH_DISABLED;
 				else if (space_exhausted)
@@ -1433,23 +1356,22 @@ ExecParallelHashIncreaseNumBatches(HashJoinTable hashtable)
 				else
 					pstate->growth = PHJ_GROWTH_OK;
 
-				/* Free the old batches in shared memory. */
+				/* 释放共享内存中的旧批次。 */
 				dsa_free(hashtable->area, pstate->old_batches);
 				pstate->old_batches = InvalidDsaPointer;
 			}
 			pg_fallthrough;
 
 		case PHJ_GROW_BATCHES_FINISH:
-			/* Wait for the above to complete. */
+			/* 等待上述操作完成。 */
 			BarrierArriveAndWait(&pstate->grow_batches_barrier,
 								 WAIT_EVENT_HASH_GROW_BATCHES_FINISH);
 	}
 }
 
 /*
- * Repartition the tuples currently loaded into memory for inner batch 0
- * because the number of batches has been increased.  Some tuples are retained
- * in memory and some are written out to a later batch.
+ * 由于批次数增加，对当前已加载到内存中的内表批次 0 的元组重新分区。
+ * 一部分元组保留在内存中，另一部分写入后续批次。
  */
 static void
 ExecParallelHashRepartitionFirst(HashJoinTable hashtable)
@@ -1463,7 +1385,7 @@ ExecParallelHashRepartitionFirst(HashJoinTable hashtable)
 	{
 		size_t		idx = 0;
 
-		/* Repartition all tuples in this chunk. */
+		/* 对该 chunk 中的所有元组重新分区。 */
 		while (idx < chunk->used)
 		{
 			HashJoinTuple hashTuple = (HashJoinTuple) (HASH_CHUNK_DATA(chunk) + idx);
@@ -1479,7 +1401,7 @@ ExecParallelHashRepartitionFirst(HashJoinTable hashtable)
 			Assert(batchno < hashtable->nbatch);
 			if (batchno == 0)
 			{
-				/* It still belongs in batch 0.  Copy to a new chunk. */
+				/* 它仍属于批次 0。拷贝到新的 chunk 中。 */
 				copyTuple =
 					ExecParallelHashTupleAlloc(hashtable,
 											   HJTUPLE_OVERHEAD + tuple->t_len,
@@ -1494,13 +1416,13 @@ ExecParallelHashRepartitionFirst(HashJoinTable hashtable)
 				size_t		tuple_size =
 					MAXALIGN(HJTUPLE_OVERHEAD + tuple->t_len);
 
-				/* It belongs in a later batch. */
+				/* 它属于后续批次。 */
 				hashtable->batches[batchno].estimated_size += tuple_size;
 				sts_puttuple(hashtable->batches[batchno].inner_tuples,
 							 &hashTuple->hashvalue, tuple);
 			}
 
-			/* Count this tuple. */
+			/* 计入此元组。 */
 			++hashtable->batches[0].old_ntuples;
 			++hashtable->batches[batchno].ntuples;
 
@@ -1508,7 +1430,7 @@ ExecParallelHashRepartitionFirst(HashJoinTable hashtable)
 							HJTUPLE_MINTUPLE(hashTuple)->t_len);
 		}
 
-		/* Free this chunk. */
+		/* 释放此 chunk。 */
 		dsa_free(hashtable->area, chunk_shared);
 
 		CHECK_FOR_INTERRUPTS();
@@ -1516,7 +1438,7 @@ ExecParallelHashRepartitionFirst(HashJoinTable hashtable)
 }
 
 /*
- * Help repartition inner batches 1..n.
+ * 协助对内表批次 1..n 重新分区。
  */
 static void
 ExecParallelHashRepartitionRest(HashJoinTable hashtable)
@@ -1527,7 +1449,7 @@ ExecParallelHashRepartitionRest(HashJoinTable hashtable)
 	ParallelHashJoinBatch *old_batches;
 	int			i;
 
-	/* Get our hands on the previous generation of batches. */
+	/* 获取上一代批次的引用。 */
 	old_batches = (ParallelHashJoinBatch *)
 		dsa_get_address(hashtable->area, pstate->old_batches);
 	old_inner_tuples = palloc0_array(SharedTuplestoreAccessor *, old_nbatch);
@@ -1541,13 +1463,13 @@ ExecParallelHashRepartitionRest(HashJoinTable hashtable)
 										 &pstate->fileset);
 	}
 
-	/* Join in the effort to repartition them. */
+	/* 加入对其重新分区的工作。 */
 	for (i = 1; i < old_nbatch; ++i)
 	{
 		MinimalTuple tuple;
 		uint32		hashvalue;
 
-		/* Scan one partition from the previous generation. */
+		/* 扫描上一代中的一个分区。 */
 		sts_begin_parallel_scan(old_inner_tuples[i]);
 		while ((tuple = sts_parallel_scan_next(old_inner_tuples[i], &hashvalue)))
 		{
@@ -1555,7 +1477,7 @@ ExecParallelHashRepartitionRest(HashJoinTable hashtable)
 			int			bucketno;
 			int			batchno;
 
-			/* Decide which partition it goes to in the new generation. */
+			/* 决定它进入新一代中的哪个分区。 */
 			ExecHashGetBucketAndBatch(hashtable, hashvalue, &bucketno,
 									  &batchno);
 
@@ -1563,7 +1485,7 @@ ExecParallelHashRepartitionRest(HashJoinTable hashtable)
 			++hashtable->batches[batchno].ntuples;
 			++hashtable->batches[i].old_ntuples;
 
-			/* Store the tuple its new batch. */
+			/* 将该元组存入其新批次。 */
 			sts_puttuple(hashtable->batches[batchno].inner_tuples,
 						 &hashvalue, tuple);
 
@@ -1576,7 +1498,7 @@ ExecParallelHashRepartitionRest(HashJoinTable hashtable)
 }
 
 /*
- * Transfer the backend-local per-batch counters to the shared totals.
+ * 将后端本地的每批次计数器传输到共享总计中。
  */
 static void
 ExecParallelHashMergeCounters(HashJoinTable hashtable)
@@ -1605,15 +1527,14 @@ ExecParallelHashMergeCounters(HashJoinTable hashtable)
 
 /*
  * ExecHashIncreaseNumBuckets
- *		increase the original number of buckets in order to reduce
- *		number of tuples per bucket
+ * 		增加原始桶数以减少每个桶中的元组数量
  */
 static void
 ExecHashIncreaseNumBuckets(HashJoinTable hashtable)
 {
 	HashMemoryChunk chunk;
 
-	/* do nothing if not an increase (it's called increase for a reason) */
+	/* 如果不是增加则不做任何操作（它叫 increase 是有原因的） */
 	if (hashtable->nbuckets >= hashtable->nbuckets_optimal)
 		return;
 
@@ -1630,10 +1551,9 @@ ExecHashIncreaseNumBuckets(HashJoinTable hashtable)
 	Assert(hashtable->nbuckets == (1 << hashtable->log2_nbuckets));
 
 	/*
-	 * Just reallocate the proper number of buckets - we don't need to walk
-	 * through them - we can walk the dense-allocated chunks (just like in
-	 * ExecHashIncreaseNumBatches, but without all the copying into new
-	 * chunks)
+	 * 只需重新分配适当数量的桶 - 无需遍历这些桶 - 我们可以遍历密集分配的
+	 * chunk（就像在 ExecHashIncreaseNumBatches 中一样，但不必执行拷贝到新
+	 * chunk 的操作）
 	 */
 	hashtable->buckets.unshared =
 		repalloc_array(hashtable->buckets.unshared,
@@ -1642,10 +1562,10 @@ ExecHashIncreaseNumBuckets(HashJoinTable hashtable)
 	memset(hashtable->buckets.unshared, 0,
 		   hashtable->nbuckets * sizeof(HashJoinTuple));
 
-	/* scan through all tuples in all chunks to rebuild the hash table */
+	/* 扫描所有 chunk 中的所有元组以重建哈希表 */
 	for (chunk = hashtable->chunks; chunk != NULL; chunk = chunk->next.unshared)
 	{
-		/* process all tuples stored in this chunk */
+		/* 处理存储在此 chunk 中的所有元组 */
 		size_t		idx = 0;
 
 		while (idx < chunk->used)
@@ -1657,16 +1577,16 @@ ExecHashIncreaseNumBuckets(HashJoinTable hashtable)
 			ExecHashGetBucketAndBatch(hashtable, hashTuple->hashvalue,
 									  &bucketno, &batchno);
 
-			/* add the tuple to the proper bucket */
+			/* 将元组添加到合适的桶 */
 			hashTuple->next.unshared = hashtable->buckets.unshared[bucketno];
 			hashtable->buckets.unshared[bucketno] = hashTuple;
 
-			/* advance index past the tuple */
+			/* 将下标推进到该元组之后 */
 			idx += MAXALIGN(HJTUPLE_OVERHEAD +
 							HJTUPLE_MINTUPLE(hashTuple)->t_len);
 		}
 
-		/* allow this loop to be cancellable */
+		/* 允许此循环可被取消 */
 		CHECK_FOR_INTERRUPTS();
 	}
 }
@@ -1682,21 +1602,20 @@ ExecParallelHashIncreaseNumBuckets(HashJoinTable hashtable)
 	Assert(BarrierPhase(&pstate->build_barrier) == PHJ_BUILD_HASH_INNER);
 
 	/*
-	 * It's unlikely, but we need to be prepared for new participants to show
-	 * up while we're in the middle of this operation so we need to switch on
-	 * barrier phase here.
+	 * 虽然不太可能，但我们需要做好在操作进行中途出现新参与者的准备，
+	 * 因此需要在这里根据屏障阶段进行 switch 分支。
 	 */
 	switch (PHJ_GROW_BUCKETS_PHASE(BarrierPhase(&pstate->grow_buckets_barrier)))
 	{
 		case PHJ_GROW_BUCKETS_ELECT:
-			/* Elect one participant to prepare to increase nbuckets. */
+			/* 选举一个参与者来准备增加 nbuckets。 */
 			if (BarrierArriveAndWait(&pstate->grow_buckets_barrier,
 									 WAIT_EVENT_HASH_GROW_BUCKETS_ELECT))
 			{
 				size_t		size;
 				dsa_pointer_atomic *buckets;
 
-				/* Double the size of the bucket array. */
+				/* 将桶数组大小翻倍。 */
 				pstate->nbuckets *= 2;
 				size = pstate->nbuckets * sizeof(dsa_pointer_atomic);
 				hashtable->batches[0].shared->size += size / 2;
@@ -1709,22 +1628,22 @@ ExecParallelHashIncreaseNumBuckets(HashJoinTable hashtable)
 				for (i = 0; i < pstate->nbuckets; ++i)
 					dsa_pointer_atomic_init(&buckets[i], InvalidDsaPointer);
 
-				/* Put the chunk list onto the work queue. */
+				/* 将 chunk 列表放入工作队列。 */
 				pstate->chunk_work_queue = hashtable->batches[0].shared->chunks;
 
-				/* Clear the flag. */
+				/* 清除标志。 */
 				pstate->growth = PHJ_GROWTH_OK;
 			}
 			pg_fallthrough;
 
 		case PHJ_GROW_BUCKETS_REALLOCATE:
-			/* Wait for the above to complete. */
+			/* 等待上述操作完成。 */
 			BarrierArriveAndWait(&pstate->grow_buckets_barrier,
 								 WAIT_EVENT_HASH_GROW_BUCKETS_REALLOCATE);
 			pg_fallthrough;
 
 		case PHJ_GROW_BUCKETS_REINSERT:
-			/* Reinsert all tuples into the hash table. */
+			/* 将所有元组重新插入哈希表。 */
 			ExecParallelHashEnsureBatchAccessors(hashtable);
 			ExecParallelHashTableSetCurrentBatch(hashtable, 0);
 			while ((chunk = ExecParallelHashPopChunkQueue(hashtable, &chunk_s)))
@@ -1742,16 +1661,16 @@ ExecParallelHashIncreaseNumBuckets(HashJoinTable hashtable)
 											  &bucketno, &batchno);
 					Assert(batchno == 0);
 
-					/* add the tuple to the proper bucket */
+					/* 将元组添加到合适的桶 */
 					ExecParallelHashPushTuple(&hashtable->buckets.shared[bucketno],
 											  hashTuple, shared);
 
-					/* advance index past the tuple */
+					/* 将下标推进到该元组之后 */
 					idx += MAXALIGN(HJTUPLE_OVERHEAD +
 									HJTUPLE_MINTUPLE(hashTuple)->t_len);
 				}
 
-				/* allow this loop to be cancellable */
+				/* 允许此循环可被取消 */
 				CHECK_FOR_INTERRUPTS();
 			}
 			BarrierArriveAndWait(&pstate->grow_buckets_barrier,
@@ -1761,14 +1680,12 @@ ExecParallelHashIncreaseNumBuckets(HashJoinTable hashtable)
 
 /*
  * ExecHashTableInsert
- *		insert a tuple into the hash table depending on the hash value
- *		it may just go to a temp file for later batches
+ * 		根据哈希值将元组插入哈希表，或者将其写入后续批次的临时文件
  *
- * Note: the passed TupleTableSlot may contain a regular, minimal, or virtual
- * tuple; the minimal case in particular is certain to happen while reloading
- * tuples from batch files.  We could save some cycles in the regular-tuple
- * case by not forcing the slot contents into minimal form; not clear if it's
- * worth the messiness required.
+ * 注意：传入的 TupleTableSlot 可能包含常规元组、最小元组（minimal）或
+ * 虚拟元组；特别是从批次文件重新加载元组时一定会遇到最小元组的情况。
+ * 对于常规元组的情况，如果不强制将槽内容转换为最小形式可以节省一些周期；
+ * 目前尚不清楚是否值得为此引入混乱代码。
  */
 void
 ExecHashTableInsert(HashJoinTable hashtable,
@@ -1784,17 +1701,17 @@ ExecHashTableInsert(HashJoinTable hashtable,
 							  &bucketno, &batchno);
 
 	/*
-	 * decide whether to put the tuple in the hash table or a temp file
+	 * 决定是将元组放入哈希表还是临时文件
 	 */
 	if (batchno == hashtable->curbatch)
 	{
 		/*
-		 * put the tuple in hash table
+		 * 将元组放入哈希表
 		 */
 		HashJoinTuple hashTuple;
 		int			hashTupleSize;
 
-		/* Create the HashJoinTuple */
+		/* 创建 HashJoinTuple */
 		hashTupleSize = HJTUPLE_OVERHEAD + tuple->t_len;
 		hashTuple = (HashJoinTuple) dense_alloc(hashtable, hashTupleSize);
 
@@ -1802,28 +1719,25 @@ ExecHashTableInsert(HashJoinTable hashtable,
 		memcpy(HJTUPLE_MINTUPLE(hashTuple), tuple, tuple->t_len);
 
 		/*
-		 * We always reset the tuple-matched flag on insertion.  This is okay
-		 * even when reloading a tuple from a batch file, since the tuple
-		 * could not possibly have been matched to an outer tuple before it
-		 * went into the batch file.
+		 * 我们总是在插入时重置元组已匹配标志。即使是从批次文件重新加载元组时
+		 * 这样做也是可以的，因为元组在进入批次文件之前不可能已经与外层元组匹配过。
 		 */
 		HeapTupleHeaderClearMatch(HJTUPLE_MINTUPLE(hashTuple));
 
-		/* Push it onto the front of the bucket's list */
+		/* 将其压入桶链表头部 */
 		hashTuple->next.unshared = hashtable->buckets.unshared[bucketno];
 		hashtable->buckets.unshared[bucketno] = hashTuple;
 
 		/*
-		 * Increase the (optimal) number of buckets if we just exceeded the
-		 * NTUP_PER_BUCKET threshold, but only when there's still a single
-		 * batch.  Note that totalTuples - skewTuples is a reliable indicator
-		 * of the hash table's size only as long as there's just one batch.
+		 * 如果我们刚刚超过 NTUP_PER_BUCKET 阈值，就增加（最优）桶数，但这仅在
+		 * 仍然只有单个批次时进行。注意，只要仍为单批次，totalTuples -
+		 * skewTuples 才是哈希表大小的可靠指标。
 		 */
 		if (hashtable->nbatch == 1 &&
 			(hashtable->totalTuples - hashtable->skewTuples) >
 			(hashtable->nbuckets_optimal * NTUP_PER_BUCKET))
 		{
-			/* Guard against integer overflow and alloc size overflow */
+			/* 防止整数溢出和分配大小溢出 */
 			if (hashtable->nbuckets_optimal <= INT_MAX / 2 &&
 				hashtable->nbuckets_optimal * 2 <= MaxAllocSize / sizeof(HashJoinTuple))
 			{
@@ -1832,7 +1746,7 @@ ExecHashTableInsert(HashJoinTable hashtable,
 			}
 		}
 
-		/* Account for space used, and back off if we've used too much */
+		/* 计入已用空间；如果用得过多则退避 */
 		hashtable->spaceUsed += hashTupleSize;
 		if (hashtable->spaceUsed > hashtable->spacePeak)
 			hashtable->spacePeak = hashtable->spaceUsed;
@@ -1844,7 +1758,7 @@ ExecHashTableInsert(HashJoinTable hashtable,
 	else
 	{
 		/*
-		 * put the tuple into a temp file for later batches
+		 * 将该元组放入后续批次的临时文件中
 		 */
 		Assert(batchno > hashtable->curbatch);
 		ExecHashJoinSaveTuple(tuple,
@@ -1859,7 +1773,7 @@ ExecHashTableInsert(HashJoinTable hashtable,
 
 /*
  * ExecParallelHashTableInsert
- *		insert a tuple into a shared hash table or shared batch tuplestore
+ * 		将元组插入共享哈希表或共享批次 tuplestore
  */
 void
 ExecParallelHashTableInsert(HashJoinTable hashtable,
@@ -1879,7 +1793,7 @@ retry:
 	{
 		HashJoinTuple hashTuple;
 
-		/* Try to load it into memory. */
+		/* 尝试将其加载到内存中。 */
 		Assert(BarrierPhase(&hashtable->parallel_state->build_barrier) ==
 			   PHJ_BUILD_HASH_INNER);
 		hashTuple = ExecParallelHashTupleAlloc(hashtable,
@@ -1888,12 +1802,12 @@ retry:
 		if (hashTuple == NULL)
 			goto retry;
 
-		/* Store the hash value in the HashJoinTuple header. */
+		/* 将哈希值存储在 HashJoinTuple 头部。 */
 		hashTuple->hashvalue = hashvalue;
 		memcpy(HJTUPLE_MINTUPLE(hashTuple), tuple, tuple->t_len);
 		HeapTupleHeaderClearMatch(HJTUPLE_MINTUPLE(hashTuple));
 
-		/* Push it onto the front of the bucket's list */
+		/* 将其压入桶链表头部 */
 		ExecParallelHashPushTuple(&hashtable->buckets.shared[bucketno],
 								  hashTuple, shared);
 	}
@@ -1903,7 +1817,7 @@ retry:
 
 		Assert(batchno > 0);
 
-		/* Try to preallocate space in the batch if necessary. */
+		/* 如有必要，尝试在批次中预分配空间。 */
 		if (hashtable->batches[batchno].preallocated < tuple_size)
 		{
 			if (!ExecParallelHashTuplePrealloc(hashtable, batchno, tuple_size))
@@ -1922,10 +1836,9 @@ retry:
 }
 
 /*
- * Insert a tuple into the current hash table.  Unlike
- * ExecParallelHashTableInsert, this version is not prepared to send the tuple
- * to other batches or to run out of memory, and should only be called with
- * tuples that belong in the current batch once growth has been disabled.
+ * 将元组插入当前哈希表。与 ExecParallelHashTableInsert 不同，此版本
+ * 不准备将元组发送到其他批次或处理内存不足情况，且仅应在禁用增长后用于
+ * 属于当前批次的元组。
  */
 void
 ExecParallelHashTableInsertCurrentBatch(HashJoinTable hashtable,
@@ -1957,30 +1870,25 @@ ExecParallelHashTableInsertCurrentBatch(HashJoinTable hashtable,
 
 /*
  * ExecHashGetBucketAndBatch
- *		Determine the bucket number and batch number for a hash value
+ * 		确定给定哈希值的桶号和批次号
  *
- * Note: on-the-fly increases of nbatch must not change the bucket number
- * for a given hash code (since we don't move tuples to different hash
- * chains), and must only cause the batch number to remain the same or
- * increase.  Our algorithm is
- *		bucketno = hashvalue MOD nbuckets
- *		batchno = ROR(hashvalue, log2_nbuckets) MOD nbatch
- * where nbuckets and nbatch are both expected to be powers of 2, so we can
- * do the computations by shifting and masking.  (This assumes that all hash
- * functions are good about randomizing all their output bits, else we are
- * likely to have very skewed bucket or batch occupancy.)
+ * 注意：运行期间动态增加 nbatch 不得改变给定哈希码的桶号（因为我们不会
+ * 将元组移动到不同的哈希链），并且只能使批次号保持不变或增大。我们的
+ * 算法是：
+ * 		bucketno = hashvalue MOD nbuckets
+ * 		batchno = ROR(hashvalue, log2_nbuckets) MOD nbatch
+ * 其中 nbuckets 和 nbatch 预期都是 2 的幂，因此我们可以通过移位和掩码
+ * 完成计算。（这假定所有哈希函数都能很好地随机化其所有输出位，否则桶或
+ * 批次的占用率可能会严重倾斜。）
  *
- * nbuckets and log2_nbuckets may change while nbatch == 1 because of dynamic
- * bucket count growth.  Once we start batching, the value is fixed and does
- * not change over the course of the join (making it possible to compute batch
- * number the way we do here).
+ * 当 nbatch == 1 时，由于动态增加桶数，nbuckets 和 log2_nbuckets 可能
+ * 会变化。一旦开始分批，该值便固定下来，在整个连接过程中不再改变
+ * （这使得按这里的方式计算批次号成为可能）。
  *
- * nbatch is always a power of 2; we increase it only by doubling it.  This
- * effectively adds one more bit to the top of the batchno.  In very large
- * joins, we might run out of bits to add, so we do this by rotating the hash
- * value.  This causes batchno to steal bits from bucketno when the number of
- * virtual buckets exceeds 2^32.  It's better to have longer bucket chains
- * than to lose the ability to divide batches.
+ * nbatch 始终是 2 的幂；我们只通过翻倍来增加它。这实际上是在 batchno
+ * 的高位再增加一位。在非常大的连接中，我们可能会耗尽可增加的位，因此
+ * 我们通过循环右移哈希值来实现。当虚拟桶的数量超过 2^32 时，这会导致
+ * batchno 从 bucketno 借位。拥有更长的桶链总比失去划分批次的能力要好。
  */
 void
 ExecHashGetBucketAndBatch(HashJoinTable hashtable,
@@ -2006,13 +1914,12 @@ ExecHashGetBucketAndBatch(HashJoinTable hashtable,
 
 /*
  * ExecScanHashBucket
- *		scan a hash bucket for matches to the current outer tuple
+ * 		扫描哈希桶以查找与当前外层元组匹配的元组
  *
- * The current outer tuple must be stored in econtext->ecxt_outertuple.
+ * 当前外层元组必须存储在 econtext->ecxt_outertuple 中。
  *
- * On success, the inner tuple is stored into hjstate->hj_CurTuple and
- * econtext->ecxt_innertuple, using hjstate->hj_HashTupleSlot as the slot
- * for the latter.
+ * 成功时，内层元组会被存入 hjstate->hj_CurTuple 和
+ * econtext->ecxt_innertuple（后者使用 hjstate->hj_HashTupleSlot 作为槽）。
  */
 bool
 ExecScanHashBucket(HashJoinState *hjstate,
@@ -2024,11 +1931,10 @@ ExecScanHashBucket(HashJoinState *hjstate,
 	uint32		hashvalue = hjstate->hj_CurHashValue;
 
 	/*
-	 * hj_CurTuple is the address of the tuple last returned from the current
-	 * bucket, or NULL if it's time to start scanning a new bucket.
+	 * hj_CurTuple 是从当前桶上次返回的元组的地址；如果该开始扫描新桶，则为
+	 * NULL。
 	 *
-	 * If the tuple hashed to a skew bucket then scan the skew bucket
-	 * otherwise scan the standard hashtable bucket.
+	 * 如果元组哈希到倾斜桶，则扫描倾斜桶；否则扫描标准哈希表桶。
 	 */
 	if (hashTuple != NULL)
 		hashTuple = hashTuple->next.unshared;
@@ -2043,10 +1949,10 @@ ExecScanHashBucket(HashJoinState *hjstate,
 		{
 			TupleTableSlot *inntuple;
 
-			/* insert hashtable's tuple into exec slot so ExecQual sees it */
+			/* 将哈希表的元组插入执行槽以便 ExecQual 看到它 */
 			inntuple = ExecStoreMinimalTuple(HJTUPLE_MINTUPLE(hashTuple),
 											 hjstate->hj_HashTupleSlot,
-											 false);	/* do not pfree */
+											 false);	/* 不要 pfree */
 			econtext->ecxt_innertuple = inntuple;
 
 			if (ExecQualAndReset(hjclauses, econtext))
@@ -2060,20 +1966,19 @@ ExecScanHashBucket(HashJoinState *hjstate,
 	}
 
 	/*
-	 * no match
+	 * 无匹配
 	 */
 	return false;
 }
 
 /*
  * ExecParallelScanHashBucket
- *		scan a hash bucket for matches to the current outer tuple
+ * 		扫描哈希桶以查找与当前外层元组匹配的元组
  *
- * The current outer tuple must be stored in econtext->ecxt_outertuple.
+ * 当前外层元组必须存储在 econtext->ecxt_outertuple 中。
  *
- * On success, the inner tuple is stored into hjstate->hj_CurTuple and
- * econtext->ecxt_innertuple, using hjstate->hj_HashTupleSlot as the slot
- * for the latter.
+ * 成功时，内层元组会被存入 hjstate->hj_CurTuple 和
+ * econtext->ecxt_innertuple（后者使用 hjstate->hj_HashTupleSlot 作为槽）。
  */
 bool
 ExecParallelScanHashBucket(HashJoinState *hjstate,
@@ -2085,8 +1990,8 @@ ExecParallelScanHashBucket(HashJoinState *hjstate,
 	uint32		hashvalue = hjstate->hj_CurHashValue;
 
 	/*
-	 * hj_CurTuple is the address of the tuple last returned from the current
-	 * bucket, or NULL if it's time to start scanning a new bucket.
+	 * hj_CurTuple 是从当前桶上次返回的元组的地址；如果该开始扫描新桶，则为
+	 * NULL。
 	 */
 	if (hashTuple != NULL)
 		hashTuple = ExecParallelHashNextTuple(hashtable, hashTuple);
@@ -2100,10 +2005,10 @@ ExecParallelScanHashBucket(HashJoinState *hjstate,
 		{
 			TupleTableSlot *inntuple;
 
-			/* insert hashtable's tuple into exec slot so ExecQual sees it */
+			/* 将哈希表的元组插入执行槽以便 ExecQual 看到它 */
 			inntuple = ExecStoreMinimalTuple(HJTUPLE_MINTUPLE(hashTuple),
 											 hjstate->hj_HashTupleSlot,
-											 false);	/* do not pfree */
+											 false);	/* 不要 pfree */
 			econtext->ecxt_innertuple = inntuple;
 
 			if (ExecQualAndReset(hjclauses, econtext))
@@ -2117,25 +2022,25 @@ ExecParallelScanHashBucket(HashJoinState *hjstate,
 	}
 
 	/*
-	 * no match
+	 * 无匹配
 	 */
 	return false;
 }
 
 /*
  * ExecPrepHashTableForUnmatched
- *		set up for a series of ExecScanHashTableForUnmatched calls
+ * 		为一系列 ExecScanHashTableForUnmatched 调用做准备
  */
 void
 ExecPrepHashTableForUnmatched(HashJoinState *hjstate)
 {
 	/*----------
-	 * During this scan we use the HashJoinState fields as follows:
+	 * 在此扫描期间，我们按如下方式使用 HashJoinState 字段：
 	 *
-	 * hj_CurBucketNo: next regular bucket to scan
-	 * hj_CurSkewBucketNo: next skew bucket (an index into skewBucketNums)
-	 * hj_CurTuple: last tuple returned, or NULL to start next bucket
-	 *----------
+	 * hj_CurBucketNo：下一个要扫描的常规桶
+	 * hj_CurSkewBucketNo：下一个倾斜桶（skewBucketNums 中的下标）
+	 * hj_CurTuple：上次返回的元组，或 NULL 以开始下一个桶
+	 * ----------
 	 */
 	hjstate->hj_CurBucketNo = 0;
 	hjstate->hj_CurSkewBucketNo = 0;
@@ -2143,9 +2048,8 @@ ExecPrepHashTableForUnmatched(HashJoinState *hjstate)
 }
 
 /*
- * Decide if this process is allowed to run the unmatched scan.  If so, the
- * batch barrier is advanced to PHJ_BATCH_SCAN and true is returned.
- * Otherwise the batch is detached and false is returned.
+ * 判断此进程是否允许运行未匹配扫描。如果允许，将批次屏障推进到
+ * PHJ_BATCH_SCAN 并返回 true。否则分离该批次并返回 false。
  */
 bool
 ExecParallelPrepHashTableForUnmatched(HashJoinState *hjstate)
@@ -2157,25 +2061,22 @@ ExecParallelPrepHashTableForUnmatched(HashJoinState *hjstate)
 	Assert(BarrierPhase(&batch->batch_barrier) == PHJ_BATCH_PROBE);
 
 	/*
-	 * It would not be deadlock-free to wait on the batch barrier, because it
-	 * is in PHJ_BATCH_PROBE phase, and thus processes attached to it have
-	 * already emitted tuples.  Therefore, we'll hold a wait-free election:
-	 * only one process can continue to the next phase, and all others detach
-	 * from this batch.  They can still go any work on other batches, if there
-	 * are any.
+	 * 在批次屏障上等待并非无死锁的，因为它处于 PHJ_BATCH_PROBE 阶段，因此
+	 * 附着到它的进程已经输出了元组。因此，我们将举行一次无等待选举
+	 * （wait-free election）：只有一个进程可以继续进入下一阶段，其余所有
+	 * 进程都从该批次分离。如果还有其他批次，它们仍可以继续处理其他批次。
 	 */
 	if (!BarrierArriveAndDetachExceptLast(&batch->batch_barrier))
 	{
-		/* This process considers the batch to be done. */
+		/* 此进程认为该批次已完成。 */
 		hashtable->batches[hashtable->curbatch].done = true;
 
-		/* Make sure any temporary files are closed. */
+		/* 确保所有临时文件已关闭。 */
 		sts_end_parallel_scan(hashtable->batches[curbatch].inner_tuples);
 		sts_end_parallel_scan(hashtable->batches[curbatch].outer_tuples);
 
 		/*
-		 * Track largest batch we've seen, which would normally happen in
-		 * ExecHashTableDetachBatch().
+		 * 跟踪我们见过的最大批次，这通常在 ExecHashTableDetachBatch() 中完成。
 		 */
 		hashtable->spacePeak =
 			Max(hashtable->spacePeak,
@@ -2184,12 +2085,11 @@ ExecParallelPrepHashTableForUnmatched(HashJoinState *hjstate)
 		return false;
 	}
 
-	/* Now we are alone with this batch. */
+	/* 现在只有我们自己独占此批次。 */
 	Assert(BarrierPhase(&batch->batch_barrier) == PHJ_BATCH_SCAN);
 
 	/*
-	 * Has another process decided to give up early and command all processes
-	 * to skip the unmatched scan?
+	 * 是否有另一个进程决定提前放弃，并命令所有进程跳过未匹配扫描？
 	 */
 	if (batch->skip_unmatched)
 	{
@@ -2198,7 +2098,7 @@ ExecParallelPrepHashTableForUnmatched(HashJoinState *hjstate)
 		return false;
 	}
 
-	/* Now prepare the process local state, just as for non-parallel join. */
+	/* 现在准备进程本地状态，与非并行连接一样。 */
 	ExecPrepHashTableForUnmatched(hjstate);
 
 	return true;
@@ -2206,11 +2106,10 @@ ExecParallelPrepHashTableForUnmatched(HashJoinState *hjstate)
 
 /*
  * ExecScanHashTableForUnmatched
- *		scan the hash table for unmatched inner tuples
+ * 		扫描哈希表以查找未匹配的内层元组
  *
- * On success, the inner tuple is stored into hjstate->hj_CurTuple and
- * econtext->ecxt_innertuple, using hjstate->hj_HashTupleSlot as the slot
- * for the latter.
+ * 成功时，内层元组会被存入 hjstate->hj_CurTuple 和
+ * econtext->ecxt_innertuple（后者使用 hjstate->hj_HashTupleSlot 作为槽）。
  */
 bool
 ExecScanHashTableForUnmatched(HashJoinState *hjstate, ExprContext *econtext)
@@ -2221,9 +2120,8 @@ ExecScanHashTableForUnmatched(HashJoinState *hjstate, ExprContext *econtext)
 	for (;;)
 	{
 		/*
-		 * hj_CurTuple is the address of the tuple last returned from the
-		 * current bucket, or NULL if it's time to start scanning a new
-		 * bucket.
+		 * hj_CurTuple 是从当前桶上次返回的元组的地址；如果该开始扫描新桶，则为
+		 * NULL。
 		 */
 		if (hashTuple != NULL)
 			hashTuple = hashTuple->next.unshared;
@@ -2240,7 +2138,7 @@ ExecScanHashTableForUnmatched(HashJoinState *hjstate, ExprContext *econtext)
 			hjstate->hj_CurSkewBucketNo++;
 		}
 		else
-			break;				/* finished all buckets */
+			break;				/* 已完成所有桶 */
 
 		while (hashTuple != NULL)
 		{
@@ -2248,16 +2146,15 @@ ExecScanHashTableForUnmatched(HashJoinState *hjstate, ExprContext *econtext)
 			{
 				TupleTableSlot *inntuple;
 
-				/* insert hashtable's tuple into exec slot */
+				/* 将哈希表的元组插入执行槽 */
 				inntuple = ExecStoreMinimalTuple(HJTUPLE_MINTUPLE(hashTuple),
 												 hjstate->hj_HashTupleSlot,
-												 false);	/* do not pfree */
+												 false);	/* 不要 pfree */
 				econtext->ecxt_innertuple = inntuple;
 
 				/*
-				 * Reset temp memory each time; although this function doesn't
-				 * do any qual eval, the caller will, so let's keep it
-				 * parallel to ExecScanHashBucket.
+				 * 每次重置临时内存；虽然此函数不执行任何过滤条件求值，但调用者会执行，
+				 * 因此让它与 ExecScanHashBucket 保持一致。
 				 */
 				ResetExprContext(econtext);
 
@@ -2268,23 +2165,22 @@ ExecScanHashTableForUnmatched(HashJoinState *hjstate, ExprContext *econtext)
 			hashTuple = hashTuple->next.unshared;
 		}
 
-		/* allow this loop to be cancellable */
+		/* 允许此循环可被取消 */
 		CHECK_FOR_INTERRUPTS();
 	}
 
 	/*
-	 * no more unmatched tuples
+	 * 没有更多未匹配的元组
 	 */
 	return false;
 }
 
 /*
  * ExecParallelScanHashTableForUnmatched
- *		scan the hash table for unmatched inner tuples, in parallel join
+ * 		在并行连接中扫描哈希表以查找未匹配的内层元组
  *
- * On success, the inner tuple is stored into hjstate->hj_CurTuple and
- * econtext->ecxt_innertuple, using hjstate->hj_HashTupleSlot as the slot
- * for the latter.
+ * 成功时，内层元组会被存入 hjstate->hj_CurTuple 和
+ * econtext->ecxt_innertuple（后者使用 hjstate->hj_HashTupleSlot 作为槽）。
  */
 bool
 ExecParallelScanHashTableForUnmatched(HashJoinState *hjstate,
@@ -2296,9 +2192,8 @@ ExecParallelScanHashTableForUnmatched(HashJoinState *hjstate,
 	for (;;)
 	{
 		/*
-		 * hj_CurTuple is the address of the tuple last returned from the
-		 * current bucket, or NULL if it's time to start scanning a new
-		 * bucket.
+		 * hj_CurTuple 是从当前桶上次返回的元组的地址；如果该开始扫描新桶，则为
+		 * NULL。
 		 */
 		if (hashTuple != NULL)
 			hashTuple = ExecParallelHashNextTuple(hashtable, hashTuple);
@@ -2306,7 +2201,7 @@ ExecParallelScanHashTableForUnmatched(HashJoinState *hjstate,
 			hashTuple = ExecParallelHashFirstTuple(hashtable,
 												   hjstate->hj_CurBucketNo++);
 		else
-			break;				/* finished all buckets */
+			break;				/* 已完成所有桶 */
 
 		while (hashTuple != NULL)
 		{
@@ -2314,16 +2209,15 @@ ExecParallelScanHashTableForUnmatched(HashJoinState *hjstate,
 			{
 				TupleTableSlot *inntuple;
 
-				/* insert hashtable's tuple into exec slot */
+				/* 将哈希表的元组插入执行槽 */
 				inntuple = ExecStoreMinimalTuple(HJTUPLE_MINTUPLE(hashTuple),
 												 hjstate->hj_HashTupleSlot,
-												 false);	/* do not pfree */
+												 false);	/* 不要 pfree */
 				econtext->ecxt_innertuple = inntuple;
 
 				/*
-				 * Reset temp memory each time; although this function doesn't
-				 * do any qual eval, the caller will, so let's keep it
-				 * parallel to ExecScanHashBucket.
+				 * 每次重置临时内存；虽然此函数不执行任何过滤条件求值，但调用者会执行，
+				 * 因此让它与 ExecScanHashBucket 保持一致。
 				 */
 				ResetExprContext(econtext);
 
@@ -2334,12 +2228,12 @@ ExecParallelScanHashTableForUnmatched(HashJoinState *hjstate,
 			hashTuple = ExecParallelHashNextTuple(hashtable, hashTuple);
 		}
 
-		/* allow this loop to be cancellable */
+		/* 允许此循环可被取消 */
 		CHECK_FOR_INTERRUPTS();
 	}
 
 	/*
-	 * no more unmatched tuples
+	 * 没有更多未匹配的元组
 	 */
 	return false;
 }
@@ -2347,7 +2241,7 @@ ExecParallelScanHashTableForUnmatched(HashJoinState *hjstate,
 /*
  * ExecHashTableReset
  *
- *		reset hash table header for new batch
+ * 		为新批次重置哈希表头
  */
 void
 ExecHashTableReset(HashJoinTable hashtable)
@@ -2356,26 +2250,25 @@ ExecHashTableReset(HashJoinTable hashtable)
 	int			nbuckets = hashtable->nbuckets;
 
 	/*
-	 * Release all the hash buckets and tuples acquired in the prior pass, and
-	 * reinitialize the context for a new pass.
+	 * 释放上一轮中获取的所有哈希桶和元组，并为新一轮重新初始化上下文。
 	 */
 	MemoryContextReset(hashtable->batchCxt);
 	oldcxt = MemoryContextSwitchTo(hashtable->batchCxt);
 
-	/* Reallocate and reinitialize the hash bucket headers. */
+	/* 重新分配并重新初始化哈希桶头。 */
 	hashtable->buckets.unshared = palloc0_array(HashJoinTuple, nbuckets);
 
 	hashtable->spaceUsed = 0;
 
 	MemoryContextSwitchTo(oldcxt);
 
-	/* Forget the chunks (the memory was freed by the context reset above). */
+	/* 忘记 chunk（其内存已在上面的上下文重置中释放）。 */
 	hashtable->chunks = NULL;
 }
 
 /*
  * ExecHashTableResetMatchFlags
- *		Clear all the HeapTupleHeaderHasMatch flags in the table
+ * 		清除表中所有的 HeapTupleHeaderHasMatch 标志
  */
 void
 ExecHashTableResetMatchFlags(HashJoinTable hashtable)
@@ -2383,7 +2276,7 @@ ExecHashTableResetMatchFlags(HashJoinTable hashtable)
 	HashJoinTuple tuple;
 	int			i;
 
-	/* Reset all flags in the main table ... */
+	/* 重置主表中的所有标志 ... */
 	for (i = 0; i < hashtable->nbuckets; i++)
 	{
 		for (tuple = hashtable->buckets.unshared[i]; tuple != NULL;
@@ -2391,7 +2284,7 @@ ExecHashTableResetMatchFlags(HashJoinTable hashtable)
 			HeapTupleHeaderClearMatch(HJTUPLE_MINTUPLE(tuple));
 	}
 
-	/* ... and the same for the skew buckets, if any */
+	/* ... 倾斜桶（如果有）也执行相同操作 */
 	for (i = 0; i < hashtable->nSkewBuckets; i++)
 	{
 		int			j = hashtable->skewBucketNums[i];
@@ -2409,8 +2302,8 @@ ExecReScanHash(HashState *node)
 	PlanState  *outerPlan = outerPlanState(node);
 
 	/*
-	 * if chgParam of subnode is not null then plan will be re-scanned by
-	 * first ExecProcNode.
+	 * 如果子节点的 chgParam 非 NULL，那么该计划将在首次 ExecProcNode 时被
+	 * 重新扫描。
 	 */
 	if (outerPlan->chgParam == NULL)
 		ExecReScan(outerPlan);
@@ -2420,10 +2313,9 @@ ExecReScanHash(HashState *node)
 /*
  * ExecHashBuildSkewHash
  *
- *		Set up for skew optimization if we can identify the most common values
- *		(MCVs) of the outer relation's join key.  We make a skew hash bucket
- *		for the hash value of each MCV, up to the number of slots allowed
- *		based on available memory.
+ * 		如果我们能识别出外关系连接键的高频值（MCV），则设置倾斜优化。
+ * 		我们根据可用内存所允许的槽数，为每个 MCV 的哈希值创建一个倾斜
+ * 		哈希桶。
  */
 static void
 ExecHashBuildSkewHash(HashState *hashstate, HashJoinTable hashtable,
@@ -2432,15 +2324,15 @@ ExecHashBuildSkewHash(HashState *hashstate, HashJoinTable hashtable,
 	HeapTupleData *statsTuple;
 	AttStatsSlot sslot;
 
-	/* Do nothing if planner didn't identify the outer relation's join key */
+	/* 如果规划器未识别出外关系的连接键，则不做任何操作 */
 	if (!OidIsValid(node->skewTable))
 		return;
-	/* Also, do nothing if we don't have room for at least one skew bucket */
+	/* 此外，如果没有足够空间容纳至少一个倾斜桶，也不做任何操作 */
 	if (mcvsToUse <= 0)
 		return;
 
 	/*
-	 * Try to find the MCV statistics for the outer relation's join key.
+	 * 尝试查找外关系连接键的 MCV 统计信息。
 	 */
 	statsTuple = SearchSysCache3(STATRELATTINH,
 								 ObjectIdGetDatum(node->skewTable),
@@ -2461,9 +2353,8 @@ ExecHashBuildSkewHash(HashState *hashstate, HashJoinTable hashtable,
 			mcvsToUse = sslot.nvalues;
 
 		/*
-		 * Calculate the expected fraction of outer relation that will
-		 * participate in the skew optimization.  If this isn't at least
-		 * SKEW_MIN_OUTER_FRACTION, don't use skew optimization.
+		 * 计算外关系中将参与倾斜优化的预期比例。如果低于
+		 * SKEW_MIN_OUTER_FRACTION，则不使用倾斜优化。
 		 */
 		frac = 0;
 		for (i = 0; i < mcvsToUse; i++)
@@ -2476,28 +2367,25 @@ ExecHashBuildSkewHash(HashState *hashstate, HashJoinTable hashtable,
 		}
 
 		/*
-		 * Okay, set up the skew hashtable.
+		 * 好了，设置倾斜哈希表。
 		 *
-		 * skewBucket[] is an open addressing hashtable with a power of 2 size
-		 * that is greater than the number of MCV values.  (This ensures there
-		 * will be at least one null entry, so searches will always
-		 * terminate.)
+		 * skewBucket[] 是一个开放寻址哈希表，其大小为大于 MCV 数量的 2 的幂。
+		 * （这确保至少有一个空条目，因此搜索总是会终止。）
 		 *
-		 * Note: this code could fail if mcvsToUse exceeds INT_MAX/8 or
-		 * MaxAllocSize/sizeof(void *)/8, but that is not currently possible
-		 * since we limit pg_statistic entries to much less than that.
+		 * 注意：如果 mcvsToUse 超过 INT_MAX/8 或 MaxAllocSize/sizeof(void *)/8，
+		 * 此代码可能会失败；但目前不可能出现这种情况，因为我们将 pg_statistic
+		 * 条目限制在远小于该值的范围内。
 		 */
 		nbuckets = pg_nextpower2_32(mcvsToUse + 1);
-		/* use two more bits just to help avoid collisions */
+		/* 多用两位以帮助避免冲突 */
 		nbuckets <<= 2;
 
 		hashtable->skewEnabled = true;
 		hashtable->skewBucketLen = nbuckets;
 
 		/*
-		 * We allocate the bucket memory in the hashtable's batch context. It
-		 * is only needed during the first batch, and this ensures it will be
-		 * automatically removed once the first batch is done.
+		 * 我们在哈希表的批次上下文中分配桶内存。它仅在第一个批次期间需要，
+		 * 这确保在第一个批次结束后它会被自动移除。
 		 */
 		hashtable->skewBucket = (HashSkewBucket **)
 			MemoryContextAllocZero(hashtable->batchCxt,
@@ -2514,13 +2402,11 @@ ExecHashBuildSkewHash(HashState *hashstate, HashJoinTable hashtable,
 			hashtable->spacePeak = hashtable->spaceUsed;
 
 		/*
-		 * Create a skew bucket for each MCV hash value.
+		 * 为每个 MCV 哈希值创建一个倾斜桶。
 		 *
-		 * Note: it is very important that we create the buckets in order of
-		 * decreasing MCV frequency.  If we have to remove some buckets, they
-		 * must be removed in reverse order of creation (see notes in
-		 * ExecHashRemoveNextSkewBucket) and we want the least common MCVs to
-		 * be removed first.
+		 * 注意：按 MCV 频率递减的顺序创建桶非常重要。如果我们不得不移除部分
+		 * 桶，必须按创建的相反顺序移除（参见 ExecHashRemoveNextSkewBucket 中的
+		 * 说明），而我们希望最不常见的 MCV 最先被移除。
 		 */
 
 		for (i = 0; i < mcvsToUse; i++)
@@ -2533,10 +2419,9 @@ ExecHashBuildSkewHash(HashState *hashstate, HashJoinTable hashtable,
 														 sslot.values[i]));
 
 			/*
-			 * While we have not hit a hole in the hashtable and have not hit
-			 * the desired bucket, we have collided with some previous hash
-			 * value, so try the next bucket location.  NB: this code must
-			 * match ExecHashGetSkewBucket.
+			 * 只要我们还没有遇到哈希表中的空洞且还没有命中目标桶，就说明与某个
+			 * 先前的哈希值发生了冲突，因此尝试下一个桶位置。注：此代码必须与
+			 * ExecHashGetSkewBucket 保持一致。
 			 */
 			bucket = hashvalue & (nbuckets - 1);
 			while (hashtable->skewBucket[bucket] != NULL &&
@@ -2544,13 +2429,13 @@ ExecHashBuildSkewHash(HashState *hashstate, HashJoinTable hashtable,
 				bucket = (bucket + 1) & (nbuckets - 1);
 
 			/*
-			 * If we found an existing bucket with the same hashvalue, leave
-			 * it alone.  It's okay for two MCVs to share a hashvalue.
+			 * 如果我们发现一个具有相同哈希值的现有桶，则保留不动。允许两个 MCV
+			 * 共享同一个哈希值。
 			 */
 			if (hashtable->skewBucket[bucket] != NULL)
 				continue;
 
-			/* Okay, create a new skew bucket for this hashvalue. */
+			/* 好了，为此哈希值创建一个新的倾斜桶。 */
 			hashtable->skewBucket[bucket] = (HashSkewBucket *)
 				MemoryContextAlloc(hashtable->batchCxt,
 								   sizeof(HashSkewBucket));
@@ -2573,9 +2458,8 @@ ExecHashBuildSkewHash(HashState *hashstate, HashJoinTable hashtable,
 /*
  * ExecHashGetSkewBucket
  *
- *		Returns the index of the skew bucket for this hashvalue,
- *		or INVALID_SKEW_BUCKET_NO if the hashvalue is not
- *		associated with any active skew bucket.
+ * 		返回此哈希值对应的倾斜桶下标；如果该哈希值未与任何活动倾斜桶
+ * 		关联，则返回 INVALID_SKEW_BUCKET_NO。
  */
 int
 ExecHashGetSkewBucket(HashJoinTable hashtable, uint32 hashvalue)
@@ -2583,34 +2467,33 @@ ExecHashGetSkewBucket(HashJoinTable hashtable, uint32 hashvalue)
 	int			bucket;
 
 	/*
-	 * Always return INVALID_SKEW_BUCKET_NO if not doing skew optimization (in
-	 * particular, this happens after the initial batch is done).
+	 * 如果不执行倾斜优化（特别是初始批次完成后），总是返回
+	 * INVALID_SKEW_BUCKET_NO。
 	 */
 	if (!hashtable->skewEnabled)
 		return INVALID_SKEW_BUCKET_NO;
 
 	/*
-	 * Since skewBucketLen is a power of 2, we can do a modulo by ANDing.
+	 * 由于 skewBucketLen 是 2 的幂，我们可以通过按位与运算来取模。
 	 */
 	bucket = hashvalue & (hashtable->skewBucketLen - 1);
 
 	/*
-	 * While we have not hit a hole in the hashtable and have not hit the
-	 * desired bucket, we have collided with some other hash value, so try the
-	 * next bucket location.
+	 * 只要我们还没有遇到哈希表中的空洞且还没有命中目标桶，就说明与某个
+	 * 其他哈希值发生了冲突，因此尝试下一个桶位置。
 	 */
 	while (hashtable->skewBucket[bucket] != NULL &&
 		   hashtable->skewBucket[bucket]->hashvalue != hashvalue)
 		bucket = (bucket + 1) & (hashtable->skewBucketLen - 1);
 
 	/*
-	 * Found the desired bucket?
+	 * 找到了目标桶吗？
 	 */
 	if (hashtable->skewBucket[bucket] != NULL)
 		return bucket;
 
 	/*
-	 * There must not be any hashtable entry for this hash value.
+	 * 此哈希值肯定不存在哈希表条目。
 	 */
 	return INVALID_SKEW_BUCKET_NO;
 }
@@ -2618,10 +2501,9 @@ ExecHashGetSkewBucket(HashJoinTable hashtable, uint32 hashvalue)
 /*
  * ExecHashSkewTableInsert
  *
- *		Insert a tuple into the skew hashtable.
+ * 		将元组插入倾斜哈希表。
  *
- * This should generally match up with the current-batch case in
- * ExecHashTableInsert.
+ * 这通常应与 ExecHashTableInsert 中的当前批次情况相对应。
  */
 static void
 ExecHashSkewTableInsert(HashJoinTable hashtable,
@@ -2634,7 +2516,7 @@ ExecHashSkewTableInsert(HashJoinTable hashtable,
 	HashJoinTuple hashTuple;
 	int			hashTupleSize;
 
-	/* Create the HashJoinTuple */
+	/* 创建 HashJoinTuple */
 	hashTupleSize = HJTUPLE_OVERHEAD + tuple->t_len;
 	hashTuple = (HashJoinTuple) MemoryContextAlloc(hashtable->batchCxt,
 												   hashTupleSize);
@@ -2642,12 +2524,12 @@ ExecHashSkewTableInsert(HashJoinTable hashtable,
 	memcpy(HJTUPLE_MINTUPLE(hashTuple), tuple, tuple->t_len);
 	HeapTupleHeaderClearMatch(HJTUPLE_MINTUPLE(hashTuple));
 
-	/* Push it onto the front of the skew bucket's list */
+	/* 将其压入倾斜桶链表头部 */
 	hashTuple->next.unshared = hashtable->skewBucket[bucketNumber]->tuples;
 	hashtable->skewBucket[bucketNumber]->tuples = hashTuple;
 	Assert(hashTuple != hashTuple->next.unshared);
 
-	/* Account for space used, and back off if we've used too much */
+	/* 计入已用空间；如果用得过多则退避 */
 	hashtable->skewTuples += 1;
 	hashtable->spaceUsed += hashTupleSize;
 	hashtable->spaceUsedSkew += hashTupleSize;
@@ -2656,7 +2538,7 @@ ExecHashSkewTableInsert(HashJoinTable hashtable,
 	while (hashtable->spaceUsedSkew > hashtable->spaceAllowedSkew)
 		ExecHashRemoveNextSkewBucket(hashtable);
 
-	/* Check we are not over the total spaceAllowed, either */
+	/* 也检查我们没有超过总 spaceAllowed */
 	if (hashtable->spaceUsed > hashtable->spaceAllowed)
 		ExecHashIncreaseNumBatches(hashtable);
 
@@ -2665,10 +2547,9 @@ ExecHashSkewTableInsert(HashJoinTable hashtable,
 }
 
 /*
- *		ExecHashRemoveNextSkewBucket
+ * 		ExecHashRemoveNextSkewBucket
  *
- *		Remove the least valuable skew bucket by pushing its tuples into
- *		the main hash table.
+ * 		通过将其元组推入主哈希表来移除价值最低的倾斜桶。
  */
 static void
 ExecHashRemoveNextSkewBucket(HashJoinTable hashtable)
@@ -2680,20 +2561,19 @@ ExecHashRemoveNextSkewBucket(HashJoinTable hashtable)
 	int			batchno;
 	HashJoinTuple hashTuple;
 
-	/* Locate the bucket to remove */
+	/* 定位要移除的桶 */
 	bucketToRemove = hashtable->skewBucketNums[hashtable->nSkewBuckets - 1];
 	bucket = hashtable->skewBucket[bucketToRemove];
 
 	/*
-	 * Calculate which bucket and batch the tuples belong to in the main
-	 * hashtable.  They all have the same hash value, so it's the same for all
-	 * of them.  Also note that it's not possible for nbatch to increase while
-	 * we are processing the tuples.
+	 * 计算这些元组在主哈希表中属于哪个桶和批次。它们都具有相同的哈希值，
+	 * 因此对所有元组结果相同。另注意，我们在处理这些元组期间 nbatch 不可能
+	 * 增加。
 	 */
 	hashvalue = bucket->hashvalue;
 	ExecHashGetBucketAndBatch(hashtable, hashvalue, &bucketno, &batchno);
 
-	/* Process all tuples in the bucket */
+	/* 处理桶中的所有元组 */
 	hashTuple = bucket->tuples;
 	while (hashTuple != NULL)
 	{
@@ -2702,22 +2582,22 @@ ExecHashRemoveNextSkewBucket(HashJoinTable hashtable)
 		Size		tupleSize;
 
 		/*
-		 * This code must agree with ExecHashTableInsert.  We do not use
-		 * ExecHashTableInsert directly as ExecHashTableInsert expects a
-		 * TupleTableSlot while we already have HashJoinTuples.
+		 * 此代码必须与 ExecHashTableInsert 保持一致。我们不直接使用
+		 * ExecHashTableInsert，因为它预期 TupleTableSlot，而我们已经有
+		 * HashJoinTuple。
 		 */
 		tuple = HJTUPLE_MINTUPLE(hashTuple);
 		tupleSize = HJTUPLE_OVERHEAD + tuple->t_len;
 
-		/* Decide whether to put the tuple in the hash table or a temp file */
+		/* 决定是将元组放入哈希表还是临时文件 */
 		if (batchno == hashtable->curbatch)
 		{
-			/* Move the tuple to the main hash table */
+			/* 将元组移至主哈希表 */
 			HashJoinTuple copyTuple;
 
 			/*
-			 * We must copy the tuple into the dense storage, else it will not
-			 * be found by, eg, ExecHashIncreaseNumBatches.
+			 * 我们必须将元组拷贝到密集存储中，否则它不会被 ExecHashIncreaseNumBatches
+			 * 等函数找到。
 			 */
 			copyTuple = (HashJoinTuple) dense_alloc(hashtable, tupleSize);
 			memcpy(copyTuple, hashTuple, tupleSize);
@@ -2726,12 +2606,12 @@ ExecHashRemoveNextSkewBucket(HashJoinTable hashtable)
 			copyTuple->next.unshared = hashtable->buckets.unshared[bucketno];
 			hashtable->buckets.unshared[bucketno] = copyTuple;
 
-			/* We have reduced skew space, but overall space doesn't change */
+			/* 我们减少了倾斜空间，但总空间没有变化 */
 			hashtable->spaceUsedSkew -= tupleSize;
 		}
 		else
 		{
-			/* Put the tuple into a temp file for later batches */
+			/* 将该元组放入后续批次的临时文件中 */
 			Assert(batchno > hashtable->curbatch);
 			ExecHashJoinSaveTuple(tuple, hashvalue,
 								  &hashtable->innerBatchFile[batchno],
@@ -2742,28 +2622,25 @@ ExecHashRemoveNextSkewBucket(HashJoinTable hashtable)
 		}
 
 		/*
-		 * We must reduce skewTuples, but totalTuples doesn't change since it
-		 * counts both main and skew tuples.
+		 * 我们必须减少 skewTuples，但 totalTuples 不变，因为它同时统计主表和
+		 * 倾斜元组。
 		 */
 		hashtable->skewTuples -= 1;
 
 		hashTuple = nextHashTuple;
 
-		/* allow this loop to be cancellable */
+		/* 允许此循环可被取消 */
 		CHECK_FOR_INTERRUPTS();
 	}
 
 	/*
-	 * Free the bucket struct itself and reset the hashtable entry to NULL.
+	 * 释放桶结构体本身并将哈希表条目重置为 NULL。
 	 *
-	 * NOTE: this is not nearly as simple as it looks on the surface, because
-	 * of the possibility of collisions in the hashtable.  Suppose that hash
-	 * values A and B collide at a particular hashtable entry, and that A was
-	 * entered first so B gets shifted to a different table entry.  If we were
-	 * to remove A first then ExecHashGetSkewBucket would mistakenly start
-	 * reporting that B is not in the hashtable, because it would hit the NULL
-	 * before finding B.  However, we always remove entries in the reverse
-	 * order of creation, so this failure cannot happen.
+	 * 注意：这远没有表面看起来那么简单，因为哈希表中可能发生冲突。假设
+	 * 哈希值 A 和 B 在某个哈希表条目上冲突，且 A 先插入，因此 B 被移到了
+	 * 另一个表条目。如果我们先移除 A，那么 ExecHashGetSkewBucket 就会错误地
+	 * 开始报告 B 不在哈希表中，因为它在找到 B 之前会先遇到 NULL。不过，我们
+	 * 总是按创建的相反顺序移除条目，因此不会发生这种失败。
 	 */
 	hashtable->skewBucket[bucketToRemove] = NULL;
 	hashtable->nSkewBuckets--;
@@ -2772,8 +2649,8 @@ ExecHashRemoveNextSkewBucket(HashJoinTable hashtable)
 	hashtable->spaceUsedSkew -= SKEW_BUCKET_OVERHEAD;
 
 	/*
-	 * If we have removed all skew buckets then give up on skew optimization.
-	 * Release the arrays since they aren't useful any more.
+	 * 如果我们已经移除了所有倾斜桶，则放弃倾斜优化。释放数组，因为它们
+	 * 不再有用。
 	 */
 	if (hashtable->nSkewBuckets == 0)
 	{
@@ -2788,12 +2665,12 @@ ExecHashRemoveNextSkewBucket(HashJoinTable hashtable)
 }
 
 /*
- * Build a tuplestore suitable for holding null-keyed input tuples.
- * (This function doesn't care whether it's for outer or inner tuples.)
+ * 构建一个适合保存空键输入元组的 tuplestore。（此函数不关心它用于外层
+ * 元组还是内层元组。）
  *
- * Note that in a parallel hash join, each worker has its own tuplestore(s)
- * for these.  There's no need to interact with other workers to decide
- * what to do with them.  So they're always in private storage.
+ * 注意，在并行哈希连接中，每个工作进程都有自己的 tuplestore 用于存放
+ * 这些元组。无需与其他工作进程交互即可决定如何处理它们。因此它们始终
+ * 位于私有存储中。
  */
 Tuplestorestate *
 ExecHashBuildNullTupleStore(HashJoinTable hashtable)
@@ -2802,9 +2679,8 @@ ExecHashBuildNullTupleStore(HashJoinTable hashtable)
 	MemoryContext oldcxt;
 
 	/*
-	 * We keep the tuplestore in the hashCxt to ensure it won't go away too
-	 * soon.  Size it at work_mem/16 so that it doesn't bloat the node's space
-	 * consumption too much.
+	 * 我们将 tuplestore 保存在 hashCxt 中以确保它不会过早消失。将其大小
+	 * 设为 work_mem/16，以免过多增加节点的空间消耗。
 	 */
 	oldcxt = MemoryContextSwitchTo(hashtable->hashCxt);
 	tstore = tuplestore_begin_heap(false, false, work_mem / 16);
@@ -2813,14 +2689,14 @@ ExecHashBuildNullTupleStore(HashJoinTable hashtable)
 }
 
 /*
- * Reserve space in the DSM segment for instrumentation data.
+ * 在 DSM 段中为插桩数据预留空间。
  */
 void
 ExecHashEstimate(HashState *node, ParallelContext *pcxt)
 {
 	size_t		size;
 
-	/* don't need this if not instrumenting or no workers */
+	/* 如果没有插桩或没有工作进程，则不需要此项 */
 	if (!node->ps.instrument || pcxt->nworkers == 0)
 		return;
 
@@ -2831,15 +2707,14 @@ ExecHashEstimate(HashState *node, ParallelContext *pcxt)
 }
 
 /*
- * Set up a space in the DSM for all workers to record instrumentation data
- * about their hash table.
+ * 在 DSM 中设置空间，供所有工作进程记录有关其哈希表的插桩数据。
  */
 void
 ExecHashInitializeDSM(HashState *node, ParallelContext *pcxt)
 {
 	size_t		size;
 
-	/* don't need this if not instrumenting or no workers */
+	/* 如果没有插桩或没有工作进程，则不需要此项 */
 	if (!node->ps.instrument || pcxt->nworkers == 0)
 		return;
 
@@ -2847,7 +2722,7 @@ ExecHashInitializeDSM(HashState *node, ParallelContext *pcxt)
 		pcxt->nworkers * sizeof(HashInstrumentation);
 	node->shared_info = (SharedHashInfo *) shm_toc_allocate(pcxt->toc, size);
 
-	/* Each per-worker area must start out as zeroes. */
+	/* 每个每工作进程区域必须以零值初始化。 */
 	memset(node->shared_info, 0, size);
 
 	node->shared_info->num_workers = pcxt->nworkers;
@@ -2856,22 +2731,20 @@ ExecHashInitializeDSM(HashState *node, ParallelContext *pcxt)
 }
 
 /*
- * Locate the DSM space for hash table instrumentation data that we'll write
- * to at shutdown time.
+ * 定位 DSM 中用于哈希表插桩数据的空间，我们将在关闭时写入该空间。
  */
 void
 ExecHashInitializeWorker(HashState *node, ParallelWorkerContext *pwcxt)
 {
 	SharedHashInfo *shared_info;
 
-	/* don't need this if not instrumenting */
+	/* 如果没有插桩，则不需要此项 */
 	if (!node->ps.instrument)
 		return;
 
 	/*
-	 * Find our entry in the shared area, and set up a pointer to it so that
-	 * we'll accumulate stats there when shutting down or rebuilding the hash
-	 * table.
+	 * 在共享区域中找到我们的条目，并设置指向它的指针，以便我们在关闭或重建
+	 * 哈希表时在那里累积统计信息。
 	 */
 	shared_info = (SharedHashInfo *)
 		shm_toc_lookup(pwcxt->toc, node->ps.plan->plan_node_id, false);
@@ -2879,26 +2752,24 @@ ExecHashInitializeWorker(HashState *node, ParallelWorkerContext *pwcxt)
 }
 
 /*
- * Collect EXPLAIN stats if needed, saving them into DSM memory if
- * ExecHashInitializeWorker was called, or local storage if not.  In the
- * parallel case, this must be done in ExecShutdownHash() rather than
- * ExecEndHash() because the latter runs after we've detached from the DSM
- * segment.
+ * 如果需要则收集 EXPLAIN 统计信息；如果调用了 ExecHashInitializeWorker，
+ * 则将其保存到 DSM 内存中，否则保存到本地存储中。在并行情况下，这必须
+ * 在 ExecShutdownHash() 而非 ExecEndHash() 中完成，因为后者在我们已从
+ * DSM 段分离之后才会运行。
  */
 void
 ExecShutdownHash(HashState *node)
 {
-	/* Allocate save space if EXPLAIN'ing and we didn't do so already */
+	/* 如果正在执行 EXPLAIN 且我们尚未分配保存空间，则分配之 */
 	if (node->ps.instrument && !node->hinstrument)
 		node->hinstrument = palloc0_object(HashInstrumentation);
-	/* Now accumulate data for the current (final) hash table */
+	/* 现在累积当前（最终）哈希表的数据 */
 	if (node->hinstrument && node->hashtable)
 		ExecHashAccumInstrumentation(node->hinstrument, node->hashtable);
 }
 
 /*
- * Retrieve instrumentation data from workers before the DSM segment is
- * detached, so that EXPLAIN can access it.
+ * 在 DSM 段分离之前从工作进程检索插桩数据，以便 EXPLAIN 可以访问它。
  */
 void
 ExecHashRetrieveInstrumentation(HashState *node)
@@ -2909,7 +2780,7 @@ ExecHashRetrieveInstrumentation(HashState *node)
 	if (shared_info == NULL)
 		return;
 
-	/* Replace node->shared_info with a copy in backend-local memory. */
+	/* 用后端本地内存中的副本替换 node->shared_info。 */
 	size = offsetof(SharedHashInfo, hinstrument) +
 		shared_info->num_workers * sizeof(HashInstrumentation);
 	node->shared_info = palloc(size);
@@ -2917,19 +2788,16 @@ ExecHashRetrieveInstrumentation(HashState *node)
 }
 
 /*
- * Accumulate instrumentation data from 'hashtable' into an
- * initially-zeroed HashInstrumentation struct.
+ * 将 'hashtable' 中的插桩数据累积到一个初始清零的 HashInstrumentation
+ * 结构体中。
  *
- * This is used to merge information across successive hash table instances
- * within a single plan node.  We take the maximum values of each interesting
- * number.  The largest nbuckets and largest nbatch values might have occurred
- * in different instances, so there's some risk of confusion from reporting
- * unrelated numbers; but there's a bigger risk of misdiagnosing a performance
- * issue if we don't report the largest values.  Similarly, we want to report
- * the largest spacePeak regardless of whether it happened in the same
- * instance as the largest nbuckets or nbatch.  All the instances should have
- * the same nbuckets_original and nbatch_original; but there's little value
- * in depending on that here, so handle them the same way.
+ * 这用于在单个计划节点内的连续哈希表实例之间合并信息。我们取每个关注
+ * 数值的最大值。最大的 nbuckets 和最大的 nbatch 值可能出现在不同的实例
+ * 中，因此报告不相关的数值存在一定混淆风险；但如果我们不报告最大值，
+ * 误诊性能问题的风险更大。类似地，我们希望报告最大的 spacePeak，无论它
+ * 是否与最大的 nbuckets 或 nbatch 出现在同一实例中。所有实例都应具有
+ * 相同的 nbuckets_original 和 nbatch_original；但在这里依赖这一点意义
+ * 不大，因此采用同样方式处理它们。
  */
 void
 ExecHashAccumInstrumentation(HashInstrumentation *instrument,
@@ -2948,7 +2816,7 @@ ExecHashAccumInstrumentation(HashInstrumentation *instrument,
 }
 
 /*
- * Allocate 'size' bytes from the currently active HashMemoryChunk
+ * 从当前活动的 HashMemoryChunk 中分配 'size' 字节
  */
 static void *
 dense_alloc(HashJoinTable hashtable, Size size)
@@ -2956,15 +2824,15 @@ dense_alloc(HashJoinTable hashtable, Size size)
 	HashMemoryChunk newChunk;
 	char	   *ptr;
 
-	/* just in case the size is not already aligned properly */
+	/* 以防大小尚未正确对齐 */
 	size = MAXALIGN(size);
 
 	/*
-	 * If tuple size is larger than threshold, allocate a separate chunk.
+	 * 如果元组大小大于阈值，则分配一个单独的 chunk。
 	 */
 	if (size > HASH_CHUNK_THRESHOLD)
 	{
-		/* allocate new chunk and put it at the beginning of the list */
+		/* 分配新 chunk 并将其置于链表开头 */
 		newChunk = (HashMemoryChunk) MemoryContextAlloc(hashtable->batchCxt,
 														HASH_CHUNK_HEADER_SIZE + size);
 		newChunk->maxlen = size;
@@ -2972,8 +2840,8 @@ dense_alloc(HashJoinTable hashtable, Size size)
 		newChunk->ntuples = 1;
 
 		/*
-		 * Add this chunk to the list after the first existing chunk, so that
-		 * we don't lose the remaining space in the "current" chunk.
+		 * 将此 chunk 添加到链表中第一个现有 chunk 之后，以免损失 "当前" chunk
+		 * 中剩余的空间。
 		 */
 		if (hashtable->chunks != NULL)
 		{
@@ -2990,13 +2858,13 @@ dense_alloc(HashJoinTable hashtable, Size size)
 	}
 
 	/*
-	 * See if we have enough space for it in the current chunk (if any). If
-	 * not, allocate a fresh chunk.
+	 * 查看当前 chunk（如果有）中是否有足够空间容纳它。如果没有，则分配一个
+	 * 全新的 chunk。
 	 */
 	if ((hashtable->chunks == NULL) ||
 		(hashtable->chunks->maxlen - hashtable->chunks->used) < size)
 	{
-		/* allocate new chunk and put it at the beginning of the list */
+		/* 分配新 chunk 并将其置于链表开头 */
 		newChunk = (HashMemoryChunk) MemoryContextAlloc(hashtable->batchCxt,
 														HASH_CHUNK_HEADER_SIZE + HASH_CHUNK_SIZE);
 
@@ -3010,25 +2878,23 @@ dense_alloc(HashJoinTable hashtable, Size size)
 		return HASH_CHUNK_DATA(newChunk);
 	}
 
-	/* There is enough space in the current chunk, let's add the tuple */
+	/* 当前 chunk 中有足够空间，添加该元组 */
 	ptr = HASH_CHUNK_DATA(hashtable->chunks) + hashtable->chunks->used;
 	hashtable->chunks->used += size;
 	hashtable->chunks->ntuples += 1;
 
-	/* return pointer to the start of the tuple memory */
+	/* 返回指向元组内存起始处的指针 */
 	return ptr;
 }
 
 /*
- * Allocate space for a tuple in shared dense storage.  This is equivalent to
- * dense_alloc but for Parallel Hash using shared memory.
+ * 在共享密集存储中为元组分配空间。这等价于 dense_alloc，但用于使用共享
+ * 内存的并行哈希。
  *
- * While loading a tuple into shared memory, we might run out of memory and
- * decide to repartition, or determine that the load factor is too high and
- * decide to expand the bucket array, or discover that another participant has
- * commanded us to help do that.  Return NULL if number of buckets or batches
- * has changed, indicating that the caller must retry (considering the
- * possibility that the tuple no longer belongs in the same batch).
+ * 在将元组加载到共享内存时，我们可能会耗尽内存并决定重新分区，或者
+ * 确定负载因子过高并决定扩展桶数组，或者发现另一个参与者已命令我们
+ * 协助执行上述操作。如果桶数或批次数已更改，则返回 NULL，表示调用者
+ * 必须重试（并考虑该元组可能不再属于同一批次）。
  */
 static HashJoinTuple
 ExecParallelHashTupleAlloc(HashJoinTable hashtable, size_t size,
@@ -3044,8 +2910,8 @@ ExecParallelHashTupleAlloc(HashJoinTable hashtable, size_t size,
 	size = MAXALIGN(size);
 
 	/*
-	 * Fast path: if there is enough space in this backend's current chunk,
-	 * then we can allocate without any locking.
+	 * 快速路径：如果此后端的当前 chunk 中有足够空间，我们可以在不加任何锁
+	 * 的情况下分配。
 	 */
 	chunk = hashtable->current_chunk;
 	if (chunk != NULL &&
@@ -3065,11 +2931,11 @@ ExecParallelHashTupleAlloc(HashJoinTable hashtable, size_t size,
 		return result;
 	}
 
-	/* Slow path: try to allocate a new chunk. */
+	/* 慢速路径：尝试分配一个新的 chunk。 */
 	LWLockAcquire(&pstate->lock, LW_EXCLUSIVE);
 
 	/*
-	 * Check if we need to help increase the number of buckets or batches.
+	 * 检查我们是否需要协助增加桶数或批次数。
 	 */
 	if (pstate->growth == PHJ_GROWTH_NEED_MORE_BATCHES ||
 		pstate->growth == PHJ_GROWTH_NEED_MORE_BUCKETS)
@@ -3079,32 +2945,31 @@ ExecParallelHashTupleAlloc(HashJoinTable hashtable, size_t size,
 		hashtable->current_chunk = NULL;
 		LWLockRelease(&pstate->lock);
 
-		/* Another participant has commanded us to help grow. */
+		/* 另一个参与者已命令我们协助增长。 */
 		if (growth == PHJ_GROWTH_NEED_MORE_BATCHES)
 			ExecParallelHashIncreaseNumBatches(hashtable);
 		else if (growth == PHJ_GROWTH_NEED_MORE_BUCKETS)
 			ExecParallelHashIncreaseNumBuckets(hashtable);
 
-		/* The caller must retry. */
+		/* 调用者必须重试。 */
 		return NULL;
 	}
 
-	/* Oversized tuples get their own chunk. */
+	/* 超大元组拥有自己的 chunk。 */
 	if (size > HASH_CHUNK_THRESHOLD)
 		chunk_size = size + HASH_CHUNK_HEADER_SIZE;
 	else
 		chunk_size = HASH_CHUNK_SIZE;
 
-	/* Check if it's time to grow batches or buckets. */
+	/* 检查是否到了增加批次或桶的时候。 */
 	if (pstate->growth != PHJ_GROWTH_DISABLED)
 	{
 		Assert(curbatch == 0);
 		Assert(BarrierPhase(&pstate->build_barrier) == PHJ_BUILD_HASH_INNER);
 
 		/*
-		 * Check if our space limit would be exceeded.  To avoid choking on
-		 * very large tuples or very low hash_mem setting, we'll always allow
-		 * each backend to allocate at least one chunk.
+		 * 检查是否会超出我们的空间限制。为避免被非常大的元组或非常低的
+		 * hash_mem 设置卡死，我们总是允许每个后端至少分配一个 chunk。
 		 */
 		if (hashtable->batches[0].at_least_one_chunk &&
 			hashtable->batches[0].shared->size +
@@ -3117,12 +2982,12 @@ ExecParallelHashTupleAlloc(HashJoinTable hashtable, size_t size,
 			return NULL;
 		}
 
-		/* Check if our load factor limit would be exceeded. */
+		/* 检查是否会超出我们的负载因子限制。 */
 		if (hashtable->nbatch == 1)
 		{
 			hashtable->batches[0].shared->ntuples += hashtable->batches[0].ntuples;
 			hashtable->batches[0].ntuples = 0;
-			/* Guard against integer overflow and alloc size overflow */
+			/* 防止整数溢出和分配大小溢出 */
 			if (hashtable->batches[0].shared->ntuples + 1 >
 				hashtable->nbuckets * NTUP_PER_BUCKET &&
 				hashtable->nbuckets < (INT_MAX / 2) &&
@@ -3137,21 +3002,20 @@ ExecParallelHashTupleAlloc(HashJoinTable hashtable, size_t size,
 		}
 	}
 
-	/* We are cleared to allocate a new chunk. */
+	/* 已获准分配新 chunk。 */
 	chunk_shared = dsa_allocate(hashtable->area, chunk_size);
 	hashtable->batches[curbatch].shared->size += chunk_size;
 	hashtable->batches[curbatch].at_least_one_chunk = true;
 
-	/* Set up the chunk. */
+	/* 设置 chunk。 */
 	chunk = (HashMemoryChunk) dsa_get_address(hashtable->area, chunk_shared);
 	*shared = chunk_shared + HASH_CHUNK_HEADER_SIZE;
 	chunk->maxlen = chunk_size - HASH_CHUNK_HEADER_SIZE;
 	chunk->used = size;
 
 	/*
-	 * Push it onto the list of chunks, so that it can be found if we need to
-	 * increase the number of buckets or batches (batch 0 only) and later for
-	 * freeing the memory (all batches).
+	 * 将其压入 chunk 链表，以便在需要增加桶数或批次数时（仅批次 0）以及
+	 * 稍后释放内存时（所有批次）能够找到它。
 	 */
 	chunk->next.shared = hashtable->batches[curbatch].shared->chunks;
 	hashtable->batches[curbatch].shared->chunks = chunk_shared;
@@ -3159,8 +3023,7 @@ ExecParallelHashTupleAlloc(HashJoinTable hashtable, size_t size,
 	if (size <= HASH_CHUNK_THRESHOLD)
 	{
 		/*
-		 * Make this the current chunk so that we can use the fast path to
-		 * fill the rest of it up in future calls.
+		 * 将其设为当前 chunk，以便我们在未来的调用中使用快速路径填满其余部分。
 		 */
 		hashtable->current_chunk = chunk;
 		hashtable->current_chunk_shared = chunk_shared;
@@ -3174,9 +3037,9 @@ ExecParallelHashTupleAlloc(HashJoinTable hashtable, size_t size,
 }
 
 /*
- * One backend needs to set up the shared batch state including tuplestores.
- * Other backends will ensure they have correctly configured accessors by
- * called ExecParallelHashEnsureBatchAccessors().
+ * 需要由一个后端来设置包含 tuplestore 的共享批次状态。其他后端将通过
+ * 调用 ExecParallelHashEnsureBatchAccessors() 确保它们拥有正确配置的
+ * 访问器。
  */
 static void
 ExecParallelHashJoinSetUpBatches(HashJoinTable hashtable, int nbatch)
@@ -3188,7 +3051,7 @@ ExecParallelHashJoinSetUpBatches(HashJoinTable hashtable, int nbatch)
 
 	Assert(hashtable->batches == NULL);
 
-	/* Allocate space. */
+	/* 分配空间。 */
 	pstate->batches =
 		dsa_allocate0(hashtable->area,
 					  EstimateParallelHashJoinBatch(hashtable) * nbatch);
@@ -3196,17 +3059,17 @@ ExecParallelHashJoinSetUpBatches(HashJoinTable hashtable, int nbatch)
 	batches = dsa_get_address(hashtable->area, pstate->batches);
 
 	/*
-	 * Use hash join spill memory context to allocate accessors, including
-	 * buffers for the temporary files.
+	 * 使用哈希连接溢出内存上下文（spillCxt）来分配访问器，包括临时文件的
+	 * 缓冲区。
 	 */
 	oldcxt = MemoryContextSwitchTo(hashtable->spillCxt);
 
-	/* Allocate this backend's accessor array. */
+	/* 分配此后端的访问器数组。 */
 	hashtable->nbatch = nbatch;
 	hashtable->batches =
 		palloc0_array(ParallelHashJoinBatchAccessor, hashtable->nbatch);
 
-	/* Set up the shared state, tuplestores and backend-local accessors. */
+	/* 设置共享状态、tuplestore 和后端本地访问器。 */
 	for (i = 0; i < hashtable->nbatch; ++i)
 	{
 		ParallelHashJoinBatchAccessor *accessor = &hashtable->batches[i];
@@ -3214,23 +3077,22 @@ ExecParallelHashJoinSetUpBatches(HashJoinTable hashtable, int nbatch)
 		char		name[MAXPGPATH];
 
 		/*
-		 * All members of shared were zero-initialized.  We just need to set
-		 * up the Barrier.
+		 * shared 的所有成员都已零初始化。我们只需设置 Barrier。
 		 */
 		BarrierInit(&shared->batch_barrier, 0);
 		if (i == 0)
 		{
-			/* Batch 0 doesn't need to be loaded. */
+			/* 批次 0 无需加载。 */
 			BarrierAttach(&shared->batch_barrier);
 			while (BarrierPhase(&shared->batch_barrier) < PHJ_BATCH_PROBE)
 				BarrierArriveAndWait(&shared->batch_barrier, 0);
 			BarrierDetach(&shared->batch_barrier);
 		}
 
-		/* Initialize accessor state.  All members were zero-initialized. */
+		/* 初始化访问器状态。所有成员都已零初始化。 */
 		accessor->shared = shared;
 
-		/* Initialize the shared tuplestores. */
+		/* 初始化共享 tuplestore。 */
 		snprintf(name, sizeof(name), "i%dof%d", i, hashtable->nbatch);
 		accessor->inner_tuples =
 			sts_initialize(ParallelHashJoinBatchInner(shared),
@@ -3256,7 +3118,7 @@ ExecParallelHashJoinSetUpBatches(HashJoinTable hashtable, int nbatch)
 }
 
 /*
- * Free the current set of ParallelHashJoinBatchAccessor objects.
+ * 释放当前的 ParallelHashJoinBatchAccessor 对象集合。
  */
 static void
 ExecParallelHashCloseBatchAccessors(HashJoinTable hashtable)
@@ -3265,7 +3127,7 @@ ExecParallelHashCloseBatchAccessors(HashJoinTable hashtable)
 
 	for (i = 0; i < hashtable->nbatch; ++i)
 	{
-		/* Make sure no files are left open. */
+		/* 确保没有文件保持打开状态。 */
 		sts_end_write(hashtable->batches[i].inner_tuples);
 		sts_end_write(hashtable->batches[i].outer_tuples);
 		sts_end_parallel_scan(hashtable->batches[i].inner_tuples);
@@ -3276,8 +3138,7 @@ ExecParallelHashCloseBatchAccessors(HashJoinTable hashtable)
 }
 
 /*
- * Make sure this backend has up-to-date accessors for the current set of
- * batches.
+ * 确保此后端拥有针对当前批次集合的最新访问器。
  */
 static void
 ExecParallelHashEnsureBatchAccessors(HashJoinTable hashtable)
@@ -3295,28 +3156,27 @@ ExecParallelHashEnsureBatchAccessors(HashJoinTable hashtable)
 	}
 
 	/*
-	 * We should never see a state where the batch-tracking array is freed,
-	 * because we should have given up sooner if we join when the build
-	 * barrier has reached the PHJ_BUILD_FREE phase.
+	 * 我们绝不应看到批次跟踪数组被释放的状态，因为如果我们在构建屏障已达到
+	 * PHJ_BUILD_FREE 阶段时加入，我们本应更早放弃。
 	 */
 	Assert(DsaPointerIsValid(pstate->batches));
 
 	/*
-	 * Use hash join spill memory context to allocate accessors, including
-	 * buffers for the temporary files.
+	 * 使用哈希连接溢出内存上下文（spillCxt）来分配访问器，包括临时文件的
+	 * 缓冲区。
 	 */
 	oldcxt = MemoryContextSwitchTo(hashtable->spillCxt);
 
-	/* Allocate this backend's accessor array. */
+	/* 分配此后端的访问器数组。 */
 	hashtable->nbatch = pstate->nbatch;
 	hashtable->batches =
 		palloc0_array(ParallelHashJoinBatchAccessor, hashtable->nbatch);
 
-	/* Find the base of the pseudo-array of ParallelHashJoinBatch objects. */
+	/* 查找 ParallelHashJoinBatch 对象伪数组的基址。 */
 	batches = (ParallelHashJoinBatch *)
 		dsa_get_address(hashtable->area, pstate->batches);
 
-	/* Set up the accessor array and attach to the tuplestores. */
+	/* 设置访问器数组并附着到 tuplestore。 */
 	for (i = 0; i < hashtable->nbatch; ++i)
 	{
 		ParallelHashJoinBatchAccessor *accessor = &hashtable->batches[i];
@@ -3341,7 +3201,7 @@ ExecParallelHashEnsureBatchAccessors(HashJoinTable hashtable)
 }
 
 /*
- * Allocate an empty shared memory hash table for a given batch.
+ * 为给定批次分配一个空的共享内存哈希表。
  */
 void
 ExecParallelHashTableAlloc(HashJoinTable hashtable, int batchno)
@@ -3360,8 +3220,8 @@ ExecParallelHashTableAlloc(HashJoinTable hashtable, int batchno)
 }
 
 /*
- * If we are currently attached to a shared hash join batch, detach.  If we
- * are last to detach, clean up.
+ * 如果我们当前已附着到某个共享哈希连接批次，则分离之。如果我们是最后
+ * 一个分离的，则进行清理。
  */
 void
 ExecHashTableDetachBatch(HashJoinTable hashtable)
@@ -3373,55 +3233,48 @@ ExecHashTableDetachBatch(HashJoinTable hashtable)
 		ParallelHashJoinBatch *batch = hashtable->batches[curbatch].shared;
 		bool		attached = true;
 
-		/* Make sure any temporary files are closed. */
+		/* 确保所有临时文件已关闭。 */
 		sts_end_parallel_scan(hashtable->batches[curbatch].inner_tuples);
 		sts_end_parallel_scan(hashtable->batches[curbatch].outer_tuples);
 
-		/* After attaching we always get at least to PHJ_BATCH_PROBE. */
+		/* 附着后我们总是至少能到达 PHJ_BATCH_PROBE。 */
 		Assert(BarrierPhase(&batch->batch_barrier) == PHJ_BATCH_PROBE ||
 			   BarrierPhase(&batch->batch_barrier) == PHJ_BATCH_SCAN);
 
 		/*
-		 * If we're abandoning the PHJ_BATCH_PROBE phase early without having
-		 * reached the end of it, it means the plan doesn't want any more
-		 * tuples, and it is happy to abandon any tuples buffered in this
-		 * process's subplans.  For correctness, we can't allow any process to
-		 * execute the PHJ_BATCH_SCAN phase, because we will never have the
-		 * complete set of match bits.  Therefore we skip emitting unmatched
-		 * tuples in all backends (if this is a full/right join), as if those
-		 * tuples were all due to be emitted by this process and it has
-		 * abandoned them too.
+		 * 如果我们未到达末尾就提前放弃 PHJ_BATCH_PROBE 阶段，意味着计划不再
+		 * 需要任何元组，并且乐意放弃此进程子计划中缓冲的所有元组。为保证
+		 * 正确性，我们不能允许任何进程执行 PHJ_BATCH_SCAN 阶段，因为我们永远
+		 * 不会拥有完整的匹配位集合。因此，我们在所有后端中跳过输出未匹配元组
+		 * （如果这是全连接/右连接），就好像这些元组原本都应由此进程输出，而它
+		 * 也放弃了它们一样。
 		 */
 		if (BarrierPhase(&batch->batch_barrier) == PHJ_BATCH_PROBE &&
 			!hashtable->batches[curbatch].outer_eof)
 		{
 			/*
-			 * This flag may be written to by multiple backends during
-			 * PHJ_BATCH_PROBE phase, but will only be read in PHJ_BATCH_SCAN
-			 * phase so requires no extra locking.
+			 * 在 PHJ_BATCH_PROBE 阶段多个后端可能写入此标志，但它只会在
+			 * PHJ_BATCH_SCAN 阶段被读取，因此无需额外加锁。
 			 */
 			batch->skip_unmatched = true;
 		}
 
 		/*
-		 * Even if we aren't doing a full/right outer join, we'll step through
-		 * the PHJ_BATCH_SCAN phase just to maintain the invariant that
-		 * freeing happens in PHJ_BATCH_FREE, but that'll be wait-free.
+		 * 即使我们没有执行全外连接/右外连接，我们仍会步进通过 PHJ_BATCH_SCAN 阶段，
+		 * 只是为了维护释放在 PHJ_BATCH_FREE 中发生的不变式，但那将是无等待的。
 		 */
 		if (BarrierPhase(&batch->batch_barrier) == PHJ_BATCH_PROBE)
 			attached = BarrierArriveAndDetachExceptLast(&batch->batch_barrier);
 		if (attached && BarrierArriveAndDetach(&batch->batch_barrier))
 		{
 			/*
-			 * We are not longer attached to the batch barrier, but we're the
-			 * process that was chosen to free resources and it's safe to
-			 * assert the current phase.  The ParallelHashJoinBatch can't go
-			 * away underneath us while we are attached to the build barrier,
-			 * making this access safe.
+			 * 我们不再附着于批次屏障，但我们是被选中释放资源的进程，因此断言当前阶段
+			 * 是安全的。只要我们还附着于构建屏障，ParallelHashJoinBatch 就不会在我们
+			 * 脚下消失，这使得此访问是安全的。
 			 */
 			Assert(BarrierPhase(&batch->batch_barrier) == PHJ_BATCH_FREE);
 
-			/* Free shared chunks and buckets. */
+			/* 释放共享 chunk 和桶。 */
 			while (DsaPointerIsValid(batch->chunks))
 			{
 				HashMemoryChunk chunk =
@@ -3439,21 +3292,20 @@ ExecHashTableDetachBatch(HashJoinTable hashtable)
 		}
 
 		/*
-		 * Track the largest batch we've been attached to.  Though each
-		 * backend might see a different subset of batches, explain.c will
-		 * scan the results from all backends to find the largest value.
+		 * 跟踪我们附着过的最大批次。尽管每个后端可能看到不同的批次子集，
+		 * explain.c 会扫描所有后端的结果以找出最大值。
 		 */
 		hashtable->spacePeak =
 			Max(hashtable->spacePeak,
 				batch->size + sizeof(dsa_pointer_atomic) * hashtable->nbuckets);
 
-		/* Remember that we are not attached to a batch. */
+		/* 记住我们未附着于任何批次。 */
 		hashtable->curbatch = -1;
 	}
 }
 
 /*
- * Detach from all shared resources.  If we are last to detach, clean up.
+ * 从所有共享资源分离。如果我们是最后一个分离的，则进行清理。
  */
 void
 ExecHashTableDetach(HashJoinTable hashtable)
@@ -3461,8 +3313,8 @@ ExecHashTableDetach(HashJoinTable hashtable)
 	ParallelHashJoinState *pstate = hashtable->parallel_state;
 
 	/*
-	 * If we're involved in a parallel query, we must either have gotten all
-	 * the way to PHJ_BUILD_RUN, or joined too late and be in PHJ_BUILD_FREE.
+	 * 如果我们参与了并行查询，我们必须要么已经一直推进到 PHJ_BUILD_RUN，
+	 * 要么加入过晚而处于 PHJ_BUILD_FREE。
 	 */
 	Assert(!pstate ||
 		   BarrierPhase(&pstate->build_barrier) >= PHJ_BUILD_RUN);
@@ -3471,7 +3323,7 @@ ExecHashTableDetach(HashJoinTable hashtable)
 	{
 		int			i;
 
-		/* Make sure any temporary files are closed. */
+		/* 确保所有临时文件已关闭。 */
 		if (hashtable->batches)
 		{
 			for (i = 0; i < hashtable->nbatch; ++i)
@@ -3483,12 +3335,11 @@ ExecHashTableDetach(HashJoinTable hashtable)
 			}
 		}
 
-		/* If we're last to detach, clean up shared memory. */
+		/* 如果我们是最后一个分离的，则清理共享内存。 */
 		if (BarrierArriveAndDetach(&pstate->build_barrier))
 		{
 			/*
-			 * Late joining processes will see this state and give up
-			 * immediately.
+			 * 晚加入的进程会看到此状态并立即放弃。
 			 */
 			Assert(BarrierPhase(&pstate->build_barrier) == PHJ_BUILD_FREE);
 
@@ -3503,7 +3354,7 @@ ExecHashTableDetach(HashJoinTable hashtable)
 }
 
 /*
- * Get the first tuple in a given bucket identified by number.
+ * 获取由编号标识的给定桶中的第一个元组。
  */
 static inline HashJoinTuple
 ExecParallelHashFirstTuple(HashJoinTable hashtable, int bucketno)
@@ -3519,7 +3370,7 @@ ExecParallelHashFirstTuple(HashJoinTable hashtable, int bucketno)
 }
 
 /*
- * Get the next tuple in the same bucket as 'tuple'.
+ * 获取与 'tuple' 位于同一桶中的下一个元组。
  */
 static inline HashJoinTuple
 ExecParallelHashNextTuple(HashJoinTable hashtable, HashJoinTuple tuple)
@@ -3533,7 +3384,7 @@ ExecParallelHashNextTuple(HashJoinTable hashtable, HashJoinTuple tuple)
 }
 
 /*
- * Insert a tuple at the front of a chain of tuples in DSA memory atomically.
+ * 以原子方式将元组插入 DSA 内存中元组链的头部。
  */
 static inline void
 ExecParallelHashPushTuple(dsa_pointer_atomic *head,
@@ -3551,7 +3402,7 @@ ExecParallelHashPushTuple(dsa_pointer_atomic *head,
 }
 
 /*
- * Prepare to work on a given batch.
+ * 准备处理给定批次。
  */
 void
 ExecParallelHashTableSetCurrentBatch(HashJoinTable hashtable, int batchno)
@@ -3570,9 +3421,9 @@ ExecParallelHashTableSetCurrentBatch(HashJoinTable hashtable, int batchno)
 }
 
 /*
- * Take the next available chunk from the queue of chunks being worked on in
- * parallel.  Return NULL if there are none left.  Otherwise return a pointer
- * to the chunk, and set *shared to the DSA pointer to the chunk.
+ * 从正在并行处理的 chunk 队列中取出下一个可用 chunk。如果已无剩余，
+ * 则返回 NULL。否则返回指向该 chunk 的指针，并将 *shared 设置为该
+ * chunk 的 DSA 指针。
  */
 static HashMemoryChunk
 ExecParallelHashPopChunkQueue(HashJoinTable hashtable, dsa_pointer *shared)
@@ -3596,24 +3447,20 @@ ExecParallelHashPopChunkQueue(HashJoinTable hashtable, dsa_pointer *shared)
 }
 
 /*
- * Increase the space preallocated in this backend for a given inner batch by
- * at least a given amount.  This allows us to track whether a given batch
- * would fit in memory when loaded back in.  Also increase the number of
- * batches or buckets if required.
+ * 将此后端中为给定内表批次预分配的空间至少增加指定数量。这使我们能够
+ * 跟踪某个给定批次在重新加载回内存时是否能装入内存。必要时还会增加
+ * 批次数或桶数。
  *
- * This maintains a running estimation of how much space will be taken when we
- * load the batch back into memory by simulating the way chunks will be handed
- * out to workers.  It's not perfectly accurate because the tuples will be
- * packed into memory chunks differently by ExecParallelHashTupleAlloc(), but
- * it should be pretty close.  It tends to overestimate by a fraction of a
- * chunk per worker since all workers gang up to preallocate during hashing,
- * but workers tend to reload batches alone if there are enough to go around,
- * leaving fewer partially filled chunks.  This effect is bounded by
- * nparticipants.
+ * 此函数通过模拟向工作进程分发 chunk 的方式，持续维护对批次重新加载回
+ * 内存时将占用多少空间的估算。这并不完全精确，因为元组会被
+ * ExecParallelHashTupleAlloc() 以不同方式打包到内存 chunk 中，但应该
+ * 相当接近。由于所有工作进程在哈希期间会一起预分配，而如果批次足够多，
+ * 工作进程往往会独自重新加载批次从而留下更少未填满的 chunk，因此估算
+ * 往往会针对每个工作进程高估不到一个 chunk。这一影响以 nparticipants
+ * 为上界。
  *
- * Return false if the number of batches or buckets has changed, and the
- * caller should reconsider which batch a given tuple now belongs in and call
- * again.
+ * 如果批次数或桶数发生了变化，则返回 false，调用者应重新考虑给定元组
+ * 现在属于哪个批次并再次调用。
  */
 static bool
 ExecParallelHashTuplePrealloc(HashJoinTable hashtable, int batchno, size_t size)
@@ -3628,7 +3475,7 @@ ExecParallelHashTuplePrealloc(HashJoinTable hashtable, int batchno, size_t size)
 
 	LWLockAcquire(&pstate->lock, LW_EXCLUSIVE);
 
-	/* Has another participant commanded us to help grow? */
+	/* 是否有另一个参与者命令我们协助增长？ */
 	if (pstate->growth == PHJ_GROWTH_NEED_MORE_BATCHES ||
 		pstate->growth == PHJ_GROWTH_NEED_MORE_BUCKETS)
 	{
@@ -3649,8 +3496,8 @@ ExecParallelHashTuplePrealloc(HashJoinTable hashtable, int batchno, size_t size)
 		 > pstate->space_allowed))
 	{
 		/*
-		 * We have determined that this batch would exceed the space budget if
-		 * loaded into memory.  Command all participants to help repartition.
+		 * 我们已确定，如果将此批次加载到内存中，它将超出空间预算。命令所有
+		 * 参与者协助重新分区。
 		 */
 		batch->shared->space_exhausted = true;
 		pstate->growth = PHJ_GROWTH_NEED_MORE_BATCHES;
@@ -3668,23 +3515,21 @@ ExecParallelHashTuplePrealloc(HashJoinTable hashtable, int batchno, size_t size)
 }
 
 /*
- * Calculate the limit on how much memory can be used by Hash and similar
- * plan types.  This is work_mem times hash_mem_multiplier, and is
- * expressed in bytes.
+ * 计算 Hash 及类似计划类型可使用的内存上限。该值等于 work_mem 乘以
+ * hash_mem_multiplier，单位为字节。
  *
- * Exported for use by the planner, as well as other hash-like executor
- * nodes.  This is a rather random place for this, but there is no better
- * place.
+ * 导出以供规划器及其他类似哈希的执行器节点使用。放在这里相当随意，
+ * 但没有更好的位置。
  */
 size_t
 get_hash_memory_limit(void)
 {
 	double		mem_limit;
 
-	/* Do initial calculation in double arithmetic */
+	/* 使用 double 算术执行初始计算 */
 	mem_limit = (double) work_mem * hash_mem_multiplier * 1024.0;
 
-	/* Clamp in case it doesn't fit in size_t */
+	/* 裁剪以防无法装入 size_t */
 	mem_limit = Min(mem_limit, (double) SIZE_MAX);
 
 	return (size_t) mem_limit;

@@ -1,18 +1,18 @@
 /*------------------------------------------------------------------------
-*
-* geqo_ox2.c
-*
-*	 order crossover [OX] routines;
-*	 OX2 operator according to Syswerda
-*	 (The Genetic Algorithms Handbook, ed L Davis)
-*
-* src/backend/optimizer/geqo/geqo_ox2.c
-*
-*-------------------------------------------------------------------------
+ *
+ * geqo_ox2.c
+ *
+ * 	 顺序交叉 [OX] 例程；
+ * 	 根据 Syswerda 实现的 OX2 算子
+ * 	 （参见 L. Davis 主编的 The Genetic Algorithms Handbook）
+ *
+ * src/backend/optimizer/geqo/geqo_ox2.c
+ *
+ * -------------------------------------------------------------------------
 */
 
 /*
- * contributed by:
+ * 贡献者：
  * =*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=
  * *  Martin Utesch				 * Institute of Automatic Control	   *
  * =							 = University of Mining and Technology =
@@ -20,17 +20,17 @@
  * =*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=
  */
 
-/* the ox algorithm is adopted from Genitor : */
+/* ox 算法改编自 Genitor： */
 /*************************************************************/
 /*															 */
-/*	Copyright (c) 1990										 */
-/*	Darrell L. Whitley										 */
-/*	Computer Science Department								 */
-/*	Colorado State University								 */
+/* Copyright (c) 1990 */
+/* Darrell L. Whitley */
+/* Computer Science Department */
+/* Colorado State University */
 /*															 */
-/*	Permission is hereby granted to copy all or any part of  */
-/*	this program for free distribution.   The author's name  */
-/*	and this copyright notice must be included in any copy.  */
+/* 许可声明：Permission is hereby granted to copy all or any part of */
+/* 许可声明：this program for free distribution.   The author's name */
+/* 许可声明：and this copyright notice must be included in any copy. */
 /*															 */
 /*************************************************************/
 
@@ -45,7 +45,7 @@
 /*
  * ox2
  *
- *	 position crossover
+ * 	 位置交叉
  */
 void
 ox2(PlannerInfo *root, Gene *tour1, Gene *tour2, Gene *offspring, int num_gene, City * city_table)
@@ -57,29 +57,29 @@ ox2(PlannerInfo *root, Gene *tour1, Gene *tour2, Gene *offspring, int num_gene, 
 				select,
 				num_positions;
 
-	/* initialize city table */
+	/* 初始化城市表 */
 	for (k = 1; k <= num_gene; k++)
 	{
 		city_table[k].used = 0;
 		city_table[k - 1].select_list = -1;
 	}
 
-	/* determine the number of positions to be inherited from tour1  */
+	/* 确定要从 tour1 继承的位置数量 */
 	num_positions = geqo_randint(root, 2 * num_gene / 3, num_gene / 3);
 
-	/* make a list of selected cities */
+	/* 生成已选城市列表 */
 	for (k = 0; k < num_positions; k++)
 	{
 		pos = geqo_randint(root, num_gene - 1, 0);
 		city_table[pos].select_list = (int) tour1[pos];
-		city_table[(int) tour1[pos]].used = 1;	/* mark used */
+		city_table[(int) tour1[pos]].used = 1;	/* 标记为已使用 */
 	}
 
 
 	count = 0;
 	k = 0;
 
-	/* consolidate the select list to adjacent positions */
+	/* 将选择列表压缩至相邻位置 */
 	while (count < num_positions)
 	{
 		if (city_table[k].select_list == -1)
@@ -104,10 +104,10 @@ ox2(PlannerInfo *root, Gene *tour1, Gene *tour2, Gene *offspring, int num_gene, 
 		if (city_table[(int) tour2[k]].used)
 		{
 			offspring[k] = (Gene) city_table[select].select_list;
-			select++;			/* next city in  the select list   */
+			select++;			/* 选择列表中的下一座城市 */
 		}
 		else
-			/* city isn't used yet, so inherit from tour2 */
+			/* 该城市尚未使用，因此从 tour2 继承 */
 			offspring[k] = tour2[k];
 	}
 }

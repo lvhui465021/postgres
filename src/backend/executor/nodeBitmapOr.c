@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * nodeBitmapOr.c
- *	  routines to handle BitmapOr nodes.
+ * 	  用于处理 BitmapOr 节点的例程。
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -13,18 +13,16 @@
  *-------------------------------------------------------------------------
  */
 /*
- * INTERFACE ROUTINES
- *		ExecInitBitmapOr	- initialize the BitmapOr node
- *		MultiExecBitmapOr	- retrieve the result bitmap from the node
- *		ExecEndBitmapOr		- shut down the BitmapOr node
- *		ExecReScanBitmapOr	- rescan the BitmapOr node
+ * 接口例程
+ * 		ExecInitBitmapOr	- 初始化 BitmapOr 节点
+ * 		MultiExecBitmapOr	- 从节点检索结果位图
+ * 		ExecEndBitmapOr		- 关闭 BitmapOr 节点
+ * 		ExecReScanBitmapOr	- 重新扫描 BitmapOr 节点
  *
- *	 NOTES
- *		BitmapOr nodes don't make use of their left and right
- *		subtrees, rather they maintain a list of subplans,
- *		much like Append nodes.  The logic is much simpler than
- *		Append, however, since we needn't cope with forward/backward
- *		execution.
+ * 	 说明
+ * 		BitmapOr 节点不使用其左子树和右子树，而是维护一个子计划列表，
+ * 		非常类似 Append 节点。不过，由于无需处理正向/反向执行，其逻辑比
+ * 		Append 简单得多。
  */
 
 #include "postgres.h"
@@ -37,9 +35,9 @@
 
 
 /* ----------------------------------------------------------------
- *		ExecBitmapOr
+ * 		ExecBitmapOr
  *
- *		stub for pro forma compliance
+ * 		用于形式合规的桩函数
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -50,9 +48,9 @@ ExecBitmapOr(PlanState *pstate)
 }
 
 /* ----------------------------------------------------------------
- *		ExecInitBitmapOr
+ * 		ExecInitBitmapOr
  *
- *		Begin all of the subscans of the BitmapOr node.
+ * 		启动 BitmapOr 节点的所有子扫描。
  * ----------------------------------------------------------------
  */
 BitmapOrState *
@@ -65,18 +63,18 @@ ExecInitBitmapOr(BitmapOr *node, EState *estate, int eflags)
 	ListCell   *l;
 	Plan	   *initNode;
 
-	/* check for unsupported flags */
+	/* 检查不支持的标志 */
 	Assert(!(eflags & (EXEC_FLAG_BACKWARD | EXEC_FLAG_MARK)));
 
 	/*
-	 * Set up empty vector of subplan states
+	 * 设置空的子计划状态向量
 	 */
 	nplans = list_length(node->bitmapplans);
 
 	bitmapplanstates = (PlanState **) palloc0(nplans * sizeof(PlanState *));
 
 	/*
-	 * create new BitmapOrState for our BitmapOr node
+	 * 为我们的 BitmapOr 节点创建新的 BitmapOrState
 	 */
 	bitmaporstate->ps.plan = (Plan *) node;
 	bitmaporstate->ps.state = estate;
@@ -85,8 +83,8 @@ ExecInitBitmapOr(BitmapOr *node, EState *estate, int eflags)
 	bitmaporstate->nplans = nplans;
 
 	/*
-	 * call ExecInitNode on each of the plans to be executed and save the
-	 * results into the array "bitmapplanstates".
+	 * 对要执行的每个计划调用 ExecInitNode，并将结果保存到数组
+	 * "bitmapplanstates" 中。
 	 */
 	i = 0;
 	foreach(l, node->bitmapplans)
@@ -97,17 +95,17 @@ ExecInitBitmapOr(BitmapOr *node, EState *estate, int eflags)
 	}
 
 	/*
-	 * Miscellaneous initialization
+	 * 其他初始化
 	 *
-	 * BitmapOr plans don't have expression contexts because they never call
-	 * ExecQual or ExecProject.  They don't need any tuple slots either.
+	 * BitmapOr 计划没有表达式上下文，因为它们从不调用 ExecQual 或
+	 * ExecProject。它们也不需要任何元组槽。
 	 */
 
 	return bitmaporstate;
 }
 
 /* ----------------------------------------------------------------
- *	   MultiExecBitmapOr
+ * 	   MultiExecBitmapOr
  * ----------------------------------------------------------------
  */
 Node *
@@ -118,18 +116,18 @@ MultiExecBitmapOr(BitmapOrState *node)
 	int			i;
 	TIDBitmap  *result = NULL;
 
-	/* must provide our own instrumentation support */
+	/* 必须提供我们自己的插桩支持 */
 	if (node->ps.instrument)
 		InstrStartNode(node->ps.instrument);
 
 	/*
-	 * get information from the node
+	 * 从节点获取信息
 	 */
 	bitmapplans = node->bitmapplans;
 	nplans = node->nplans;
 
 	/*
-	 * Scan all the subplans and OR their result bitmaps
+	 * 扫描所有子计划并对它们的结果位图执行 OR 运算
 	 */
 	for (i = 0; i < nplans; i++)
 	{
@@ -137,15 +135,15 @@ MultiExecBitmapOr(BitmapOrState *node)
 		TIDBitmap  *subresult;
 
 		/*
-		 * We can special-case BitmapIndexScan children to avoid an explicit
-		 * tbm_union step for each child: just pass down the current result
-		 * bitmap and let the child OR directly into it.
+		 * 我们可以对 BitmapIndexScan 子节点进行特殊处理，以避免为每个子节点执行
+		 * 显式的 tbm_union 步骤：只需向下传递当前结果位图，让子节点直接将结果
+		 * OR 到其中。
 		 */
 		if (IsA(subnode, BitmapIndexScanState))
 		{
-			if (result == NULL) /* first subplan */
+			if (result == NULL) /* 第一个子计划 */
 			{
-				/* XXX should we use less than work_mem for this? */
+				/* XXX 我们是否应该为此使用少于 work_mem 的内存？ */
 				result = tbm_create(work_mem * (Size) 1024,
 									((BitmapOr *) node->ps.plan)->isshared ?
 									node->ps.state->es_query_dsa : NULL);
@@ -160,14 +158,14 @@ MultiExecBitmapOr(BitmapOrState *node)
 		}
 		else
 		{
-			/* standard implementation */
+			/* 标准实现 */
 			subresult = (TIDBitmap *) MultiExecProcNode(subnode);
 
 			if (!subresult || !IsA(subresult, TIDBitmap))
 				elog(ERROR, "unrecognized result from subplan");
 
 			if (result == NULL)
-				result = subresult; /* first subplan */
+				result = subresult; /* 第一个子计划 */
 			else
 			{
 				tbm_union(result, subresult);
@@ -176,11 +174,11 @@ MultiExecBitmapOr(BitmapOrState *node)
 		}
 	}
 
-	/* We could return an empty result set here? */
+	/* 我们可以在这里返回一个空的结果集？ */
 	if (result == NULL)
 		elog(ERROR, "BitmapOr doesn't support zero inputs");
 
-	/* must provide our own instrumentation support */
+	/* 必须提供我们自己的插桩支持 */
 	if (node->ps.instrument)
 		InstrStopNode(node->ps.instrument, 0 /* XXX */ );
 
@@ -188,11 +186,11 @@ MultiExecBitmapOr(BitmapOrState *node)
 }
 
 /* ----------------------------------------------------------------
- *		ExecEndBitmapOr
+ * 		ExecEndBitmapOr
  *
- *		Shuts down the subscans of the BitmapOr node.
+ * 		关闭 BitmapOr 节点的子扫描。
  *
- *		Returns nothing of interest.
+ * 		不返回有意义的值。
  * ----------------------------------------------------------------
  */
 void
@@ -203,13 +201,13 @@ ExecEndBitmapOr(BitmapOrState *node)
 	int			i;
 
 	/*
-	 * get information from the node
+	 * 从节点获取信息
 	 */
 	bitmapplans = node->bitmapplans;
 	nplans = node->nplans;
 
 	/*
-	 * shut down each of the subscans (that we've initialized)
+	 * 关闭每个（我们已初始化的）子扫描
 	 */
 	for (i = 0; i < nplans; i++)
 	{
@@ -228,15 +226,14 @@ ExecReScanBitmapOr(BitmapOrState *node)
 		PlanState  *subnode = node->bitmapplans[i];
 
 		/*
-		 * ExecReScan doesn't know about my subplans, so I have to do
-		 * changed-parameter signaling myself.
+		 * ExecReScan 不知道我的子计划，因此我必须自己执行参数变更通知。
 		 */
 		if (node->ps.chgParam != NULL)
 			UpdateChangedParamSet(subnode, node->ps.chgParam);
 
 		/*
-		 * If chgParam of subnode is not null then plan will be re-scanned by
-		 * first ExecProcNode.
+		 * 如果子节点的 chgParam 非 NULL，那么该计划将在首次 ExecProcNode 时被
+		 * 重新扫描。
 		 */
 		if (subnode->chgParam == NULL)
 			ExecReScan(subnode);

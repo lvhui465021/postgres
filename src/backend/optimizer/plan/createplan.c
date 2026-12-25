@@ -1,9 +1,8 @@
 /*-------------------------------------------------------------------------
  *
  * createplan.c
- *	  Routines to create the desired plan for processing a query.
- *	  Planning is complete, we just need to convert the selected
- *	  Path into a Plan.
+ * 	  用于为处理查询创建所需计划的例程。
+ * 	  规划已完成，只需将选定的 Path 转换为 Plan。
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -45,31 +44,28 @@
 
 
 /*
- * Flag bits that can appear in the flags argument of create_plan_recurse().
- * These can be OR-ed together.
+ * 可出现在 create_plan_recurse() 的 flags 参数中的标志位。
+ * 这些标志可以通过按位或组合使用。
  *
- * CP_EXACT_TLIST specifies that the generated plan node must return exactly
- * the tlist specified by the path's pathtarget (this overrides both
- * CP_SMALL_TLIST and CP_LABEL_TLIST, if those are set).  Otherwise, the
- * plan node is allowed to return just the Vars and PlaceHolderVars needed
- * to evaluate the pathtarget.
+ * CP_EXACT_TLIST 指定生成的计划节点必须严格返回由路径的 pathtarget 指定的
+ * tlist（如果同时设置了 CP_SMALL_TLIST 和 CP_LABEL_TLIST，此标志会覆盖
+ * 它们）。否则，允许计划节点仅返回计算 pathtarget 所需的 Vars 和
+ * PlaceHolderVars。
  *
- * CP_SMALL_TLIST specifies that a narrower tlist is preferred.  This is
- * passed down by parent nodes such as Sort and Hash, which will have to
- * store the returned tuples.
+ * CP_SMALL_TLIST 指定优先使用更窄的 tlist。此标志由 Sort 和 Hash 等父节点
+ * 向下传递，因为它们必须存储返回的元组。
  *
- * CP_LABEL_TLIST specifies that the plan node must return columns matching
- * any sortgrouprefs specified in its pathtarget, with appropriate
- * ressortgroupref labels.  This is passed down by parent nodes such as Sort
- * and Group, which need these values to be available in their inputs.
+ * CP_LABEL_TLIST 指定计划节点必须返回与其 pathtarget 中指定的任何
+ * sortgrouprefs 相匹配的列，并带有相应的 ressortgroupref 标签。此标志由
+ * Sort 和 Group 等父节点向下传递，因为它们需要在输入中获取这些值。
  *
- * CP_IGNORE_TLIST specifies that the caller plans to replace the targetlist,
- * and therefore it doesn't matter a bit what target list gets generated.
+ * CP_IGNORE_TLIST 指定调用方计划替换目标列表，因此无论生成什么样的目标列表
+ * 都无关紧要。
  */
-#define CP_EXACT_TLIST		0x0001	/* Plan must return specified tlist */
-#define CP_SMALL_TLIST		0x0002	/* Prefer narrower tlists */
-#define CP_LABEL_TLIST		0x0004	/* tlist must contain sortgrouprefs */
-#define CP_IGNORE_TLIST		0x0008	/* caller will replace tlist */
+#define CP_EXACT_TLIST		0x0001	/* Plan 必须返回指定的 tlist */
+#define CP_SMALL_TLIST		0x0002	/* 优先使用更窄的 tlist */
+#define CP_LABEL_TLIST		0x0004	/* tlist 必须包含 sortgrouprefs */
+#define CP_IGNORE_TLIST		0x0008	/* 调用方将替换 tlist */
 
 
 static Plan *create_plan_recurse(PlannerInfo *root, Path *best_path,
@@ -322,60 +318,54 @@ static GatherMerge *create_gather_merge_plan(PlannerInfo *root,
 
 /*
  * create_plan
- *	  Creates the access plan for a query by recursively processing the
- *	  desired tree of pathnodes, starting at the node 'best_path'.  For
- *	  every pathnode found, we create a corresponding plan node containing
- *	  appropriate id, target list, and qualification information.
+ * 	  从节点 'best_path' 开始递归处理所需的路径节点树，为查询创建
+ * 	  访问计划。对于找到的每个路径节点，创建包含适当 ID、目标列表和
+ * 	  限定条件信息的对应计划节点。
  *
- *	  The tlists and quals in the plan tree are still in planner format,
- *	  ie, Vars still correspond to the parser's numbering.  This will be
- *	  fixed later by setrefs.c.
+ * 	  计划树中的 tlist 和 qual 仍处于规划器格式，即 Var 仍对应解析器的
+ * 	  编号。稍后将由 setrefs.c 修正。
  *
- *	  best_path is the best access path
+ * 	  best_path 是最优访问路径
  *
- *	  Returns a Plan tree.
+ * 	  返回一棵 Plan 树。
  */
 Plan *
 create_plan(PlannerInfo *root, Path *best_path)
 {
 	Plan	   *plan;
 
-	/* plan_params should not be in use in current query level */
+	/* plan_params 不应在当前查询层级中使用 */
 	Assert(root->plan_params == NIL);
 
-	/* Initialize this module's workspace in PlannerInfo */
+	/* 在 PlannerInfo 中初始化本模块的工作区 */
 	root->curOuterRels = NULL;
 	root->curOuterParams = NIL;
 
-	/* Recursively process the path tree, demanding the correct tlist result */
+	/* 递归处理路径树，要求返回正确的 tlist 结果 */
 	plan = create_plan_recurse(root, best_path, CP_EXACT_TLIST);
 
 	/*
-	 * Make sure the topmost plan node's targetlist exposes the original
-	 * column names and other decorative info.  Targetlists generated within
-	 * the planner don't bother with that stuff, but we must have it on the
-	 * top-level tlist seen at execution time.  However, ModifyTable plan
-	 * nodes don't have a tlist matching the querytree targetlist.
+	 * 确保最顶层计划节点的目标列表暴露原始列名和其他装饰性信息。规划器内部
+	 * 生成的目标列表不关心这些内容，但在执行时看到的顶层 tlist 上必须保留
+	 * 它们。不过，ModifyTable 计划节点的目标列表不与查询树目标列表匹配。
 	 */
 	if (!IsA(plan, ModifyTable))
 		apply_tlist_labeling(plan->targetlist, root->processed_tlist);
 
 	/*
-	 * Attach any initPlans created in this query level to the topmost plan
-	 * node.  (In principle the initplans could go in any plan node at or
-	 * above where they're referenced, but there seems no reason to put them
-	 * any lower than the topmost node for the query level.  Also, see
-	 * comments for SS_finalize_plan before you try to change this.)
+	 * 将当前查询层级创建的任何 InitPlan 附加到最顶层计划节点。（原则上
+	 * InitPlan 可以放在引用它的位置或其之上的任何计划节点上，但似乎没有理由
+	 * 将它们放在低于当前查询层级最顶层节点的位置。此外，在尝试修改此处之前，
+	 * 请参阅 SS_finalize_plan 的注释。）
 	 */
 	SS_attach_initplans(root, plan);
 
-	/* Check we successfully assigned all NestLoopParams to plan nodes */
+	/* 检查是否已成功将所有 NestLoopParams 分配给计划节点 */
 	if (root->curOuterParams != NIL)
 		elog(ERROR, "failed to assign all NestLoopParams to plan nodes");
 
 	/*
-	 * Reset plan_params to ensure param IDs used for nestloop params are not
-	 * re-used later
+	 * 重置 plan_params，以确保用于 nestloop 参数的参数 ID 不会被后续重用
 	 */
 	root->plan_params = NIL;
 
@@ -384,14 +374,14 @@ create_plan(PlannerInfo *root, Path *best_path)
 
 /*
  * create_plan_recurse
- *	  Recursive guts of create_plan().
+ * 	  create_plan() 的递归核心实现。
  */
 static Plan *
 create_plan_recurse(PlannerInfo *root, Path *best_path, int flags)
 {
 	Plan	   *plan;
 
-	/* Guard against stack overflow due to overly complex plans */
+	/* 防止因计划过于复杂而导致栈溢出 */
 	check_stack_depth();
 
 	switch (best_path->pathtype)
@@ -449,7 +439,7 @@ create_plan_recurse(PlannerInfo *root, Path *best_path, int flags)
 			}
 			else
 			{
-				/* Simple RTE_RESULT base relation */
+				/* 简单的 RTE_RESULT 基关系 */
 				Assert(IsA(best_path, Path));
 				plan = create_scan_plan(root, best_path, flags);
 			}
@@ -536,7 +526,7 @@ create_plan_recurse(PlannerInfo *root, Path *best_path, int flags)
 		default:
 			elog(ERROR, "unrecognized node type: %d",
 				 (int) best_path->pathtype);
-			plan = NULL;		/* keep compiler quiet */
+			plan = NULL;		/* 避免编译器告警 */
 			break;
 	}
 
@@ -545,7 +535,7 @@ create_plan_recurse(PlannerInfo *root, Path *best_path, int flags)
 
 /*
  * create_scan_plan
- *	 Create a scan plan for the parent relation of 'best_path'.
+ * 	 为 'best_path' 的父关系创建扫描计划。
  */
 static Plan *
 create_scan_plan(PlannerInfo *root, Path *best_path, int flags)
@@ -557,16 +547,13 @@ create_scan_plan(PlannerInfo *root, Path *best_path, int flags)
 	Plan	   *plan;
 
 	/*
-	 * Extract the relevant restriction clauses from the parent relation. The
-	 * executor must apply all these restrictions during the scan, except for
-	 * pseudoconstants which we'll take care of below.
+	 * 从父关系中提取相关的约束子句。执行器必须在扫描期间应用所有这些约束，
+	 * 伪常量除外，伪常量将在下文处理。
 	 *
-	 * If this is a plain indexscan or index-only scan, we need not consider
-	 * restriction clauses that are implied by the index's predicate, so use
-	 * indrestrictinfo not baserestrictinfo.  Note that we can't do that for
-	 * bitmap indexscans, since there's not necessarily a single index
-	 * involved; but it doesn't matter since create_bitmap_scan_plan() will be
-	 * able to get rid of such clauses anyway via predicate proof.
+	 * 如果这是普通索引扫描或仅索引扫描，无需考虑由索引谓词蕴含的约束子句，
+	 * 因此使用 indrestrictinfo 而非 baserestrictinfo。注意，位图索引扫描无法
+	 * 这样做，因为所涉及的索引不一定只有一个；但这无关紧要，因为
+	 * create_bitmap_scan_plan() 无论如何都可以通过谓词证明消除此类子句。
 	 */
 	switch (best_path->pathtype)
 	{
@@ -580,24 +567,21 @@ create_scan_plan(PlannerInfo *root, Path *best_path, int flags)
 	}
 
 	/*
-	 * If this is a parameterized scan, we also need to enforce all the join
-	 * clauses available from the outer relation(s).
+	 * 如果这是参数化扫描，还需要强制执行来自外层关系的所有可用连接子句。
 	 *
-	 * For paranoia's sake, don't modify the stored baserestrictinfo list.
+	 * 为谨慎起见，不要修改已存储的 baserestrictinfo 列表。
 	 */
 	if (best_path->param_info)
 		scan_clauses = list_concat_copy(scan_clauses,
 										best_path->param_info->ppi_clauses);
 
 	/*
-	 * Detect whether we have any pseudoconstant quals to deal with.  Then, if
-	 * we'll need a gating Result node, it will be able to project, so there
-	 * are no requirements on the child's tlist.
+	 * 检测是否存在需要处理的伪常量 qual。然后，如果需要门控 Result 节点，
+	 * 它将能够执行投影，因此对子节点的 tlist 没有任何要求。
 	 *
-	 * If this replaces a join, it must be a foreign scan or a custom scan,
-	 * and the FDW or the custom scan provider would have stored in the best
-	 * path the list of RestrictInfo nodes to apply to the join; check against
-	 * that list in that case.
+	 * 如果此节点用于替换连接，则它必须是外部扫描或自定义扫描，并且 FDW 或
+	 * 自定义扫描提供程序会在最优路径中存储要应用于连接的 RestrictInfo 节点
+	 * 列表；在这种情况下请检查该列表。
 	 */
 	if (IS_JOIN_REL(rel))
 	{
@@ -618,14 +602,12 @@ create_scan_plan(PlannerInfo *root, Path *best_path, int flags)
 		flags = 0;
 
 	/*
-	 * For table scans, rather than using the relation targetlist (which is
-	 * only those Vars actually needed by the query), we prefer to generate a
-	 * tlist containing all Vars in order.  This will allow the executor to
-	 * optimize away projection of the table tuples, if possible.
+	 * 对于表扫描，我们倾向于生成按顺序包含所有 Var 的 tlist，而不是使用
+	 * 关系目标列表（它仅包含查询实际所需的 Var）。如果可能，这允许执行器
+	 * 优化掉对表元组的投影操作。
 	 *
-	 * But if the caller is going to ignore our tlist anyway, then don't
-	 * bother generating one at all.  We use an exact equality test here, so
-	 * that this only applies when CP_IGNORE_TLIST is the only flag set.
+	 * 但如果调用方无论如何都会忽略我们的 tlist，就没有必要生成 tlist 了。
+	 * 此处使用精确相等测试，以便仅在 CP_IGNORE_TLIST 是唯一设置的标志时才适用。
 	 */
 	if (flags == CP_IGNORE_TLIST)
 	{
@@ -635,12 +617,12 @@ create_scan_plan(PlannerInfo *root, Path *best_path, int flags)
 	{
 		if (best_path->pathtype == T_IndexOnlyScan)
 		{
-			/* For index-only scan, the preferred tlist is the index's */
+			/* 对于仅索引扫描，首选的 tlist 是索引的 tlist */
 			tlist = copyObject(((IndexPath *) best_path)->indexinfo->indextlist);
 
 			/*
-			 * Transfer sortgroupref data to the replacement tlist, if
-			 * requested (use_physical_tlist checked that this will work).
+			 * 如果请求，则将 sortgroupref 数据传递到替换后的 tlist（use_physical_tlist
+			 * 已检查此操作可行）。
 			 */
 			if (flags & CP_LABEL_TLIST)
 				apply_pathtarget_labeling_to_tlist(tlist, best_path->pathtarget);
@@ -650,12 +632,12 @@ create_scan_plan(PlannerInfo *root, Path *best_path, int flags)
 			tlist = build_physical_tlist(root, rel);
 			if (tlist == NIL)
 			{
-				/* Failed because of dropped cols, so use regular method */
+				/* 因存在已删除列而失败，改用常规方法 */
 				tlist = build_path_tlist(root, best_path);
 			}
 			else
 			{
-				/* As above, transfer sortgroupref data to replacement tlist */
+				/* 如上所述，将 sortgroupref 数据传递到替换后的 tlist */
 				if (flags & CP_LABEL_TLIST)
 					apply_pathtarget_labeling_to_tlist(tlist, best_path->pathtarget);
 			}
@@ -792,14 +774,13 @@ create_scan_plan(PlannerInfo *root, Path *best_path, int flags)
 		default:
 			elog(ERROR, "unrecognized node type: %d",
 				 (int) best_path->pathtype);
-			plan = NULL;		/* keep compiler quiet */
+			plan = NULL;		/* 避免编译器告警 */
 			break;
 	}
 
 	/*
-	 * If there are any pseudoconstant clauses attached to this node, insert a
-	 * gating Result node that evaluates the pseudoconstants as one-time
-	 * quals.
+	 * 如果此节点上附加了任何伪常量子句，则插入一个门控 Result 节点，将这些
+	 * 伪常量作为一次性 qual 进行求值。
 	 */
 	if (gating_clauses)
 		plan = create_gating_plan(root, best_path, plan, gating_clauses);
@@ -808,10 +789,10 @@ create_scan_plan(PlannerInfo *root, Path *best_path, int flags)
 }
 
 /*
- * Build a target list (ie, a list of TargetEntry) for the Path's output.
+ * 为 Path 的输出构建目标列表（即 TargetEntry 列表）。
  *
- * This is almost just make_tlist_from_pathtarget(), but we also have to
- * deal with replacing nestloop params.
+ * 这几乎就是 make_tlist_from_pathtarget()，但还需要处理 nestloop 参数的
+ * 替换。
  */
 static List *
 build_path_tlist(PlannerInfo *root, Path *path)
@@ -827,10 +808,8 @@ build_path_tlist(PlannerInfo *root, Path *path)
 		TargetEntry *tle;
 
 		/*
-		 * If it's a parameterized path, there might be lateral references in
-		 * the tlist, which need to be replaced with Params.  There's no need
-		 * to remake the TargetEntry nodes, so apply this to each list item
-		 * separately.
+		 * 如果这是参数化路径，tlist 中可能存在需要替换为 Param 的横向引用。
+		 * 无需重建 TargetEntry 节点，因此分别对每个列表项应用该替换。
 		 */
 		if (path->param_info)
 			node = replace_nestloop_params(root, node);
@@ -850,8 +829,8 @@ build_path_tlist(PlannerInfo *root, Path *path)
 
 /*
  * use_physical_tlist
- *		Decide whether to use a tlist matching relation structure,
- *		rather than only those Vars actually referenced.
+ * 		决定是否使用与关系结构匹配的 tlist，而不是仅包含实际
+ * 		引用的 Var。
  */
 static bool
 use_physical_tlist(PlannerInfo *root, Path *path, int flags)
@@ -861,14 +840,14 @@ use_physical_tlist(PlannerInfo *root, Path *path, int flags)
 	ListCell   *lc;
 
 	/*
-	 * Forget it if either exact tlist or small tlist is demanded.
+	 * 如果要求精确 tlist 或窄 tlist，则放弃此优化。
 	 */
 	if (flags & (CP_EXACT_TLIST | CP_SMALL_TLIST))
 		return false;
 
 	/*
-	 * We can do this for real relation scans, subquery scans, function scans,
-	 * tablefunc scans, values scans, and CTE scans (but not for, eg, joins).
+	 * 可以对真实关系扫描、子查询扫描、函数扫描、tablefunc 扫描、值扫描和
+	 * CTE 扫描执行此操作（但不能用于连接等）。
 	 */
 	if (rel->rtekind != RTE_RELATION &&
 		rel->rtekind != RTE_SUBQUERY &&
@@ -879,35 +858,31 @@ use_physical_tlist(PlannerInfo *root, Path *path, int flags)
 		return false;
 
 	/*
-	 * Can't do it with inheritance cases either (mainly because Append
-	 * doesn't project; this test may be unnecessary now that
-	 * create_append_plan instructs its children to return an exact tlist).
+	 * 继承情况下也不能这样做（主要因为 Append 不执行投影；现在
+	 * create_append_plan 会要求其子节点返回精确 tlist，因此此检查可能不再必要）。
 	 */
 	if (rel->reloptkind != RELOPT_BASEREL)
 		return false;
 
 	/*
-	 * Also, don't do it to a CustomPath; the premise that we're extracting
-	 * columns from a simple physical tuple is unlikely to hold for those.
-	 * (When it does make sense, the custom path creator can set up the path's
-	 * pathtarget that way.)
+	 * 此外，不要对 CustomPath 执行此操作；从简单物理元组提取列的前提对它们
+	 * 不太可能成立。（当确实合理时，自定义路径创建者可以按这种方式设置路径的
+	 * pathtarget。）
 	 */
 	if (IsA(path, CustomPath))
 		return false;
 
 	/*
-	 * If a bitmap scan's tlist is empty, keep it as-is.  This may allow the
-	 * executor to skip heap page fetches, and in any case, the benefit of
-	 * using a physical tlist instead would be minimal.
+	 * 如果位图扫描的 tlist 为空，则保持原样。这可能允许执行器跳过堆页获取，
+	 * 而且无论如何，改用物理 tlist 的收益都微乎其微。
 	 */
 	if (IsA(path, BitmapHeapPath) &&
 		path->pathtarget->exprs == NIL)
 		return false;
 
 	/*
-	 * Can't do it if any system columns or whole-row Vars are requested.
-	 * (This could possibly be fixed but would take some fragile assumptions
-	 * in setrefs.c, I think.)
+	 * 如果请求了任何系统列或整行 Var，则无法执行此操作。（我想这也许可以修复，
+	 * 但需要在 setrefs.c 中做一些脆弱的假设。）
 	 */
 	for (i = rel->min_attr; i <= 0; i++)
 	{
@@ -916,8 +891,7 @@ use_physical_tlist(PlannerInfo *root, Path *path, int flags)
 	}
 
 	/*
-	 * Can't do it if the rel is required to emit any placeholder expressions,
-	 * either.
+	 * 如果要求关系输出任何占位符表达式，也无法执行此操作。
 	 */
 	foreach(lc, root->placeholder_list)
 	{
@@ -929,9 +903,8 @@ use_physical_tlist(PlannerInfo *root, Path *path, int flags)
 	}
 
 	/*
-	 * For an index-only scan, the "physical tlist" is the index's indextlist.
-	 * We can only return that without a projection if all the index's columns
-	 * are returnable.
+	 * 对于仅索引扫描，"物理 tlist" 就是索引的 indextlist。只有当索引的所有列
+	 * 都是可返回列时，才能在不做投影的情况下返回它。
 	 */
 	if (path->pathtype == T_IndexOnlyScan)
 	{
@@ -945,13 +918,11 @@ use_physical_tlist(PlannerInfo *root, Path *path, int flags)
 	}
 
 	/*
-	 * Also, can't do it if CP_LABEL_TLIST is specified and path is requested
-	 * to emit any sort/group columns that are not simple Vars.  (If they are
-	 * simple Vars, they should appear in the physical tlist, and
-	 * apply_pathtarget_labeling_to_tlist will take care of getting them
-	 * labeled again.)	We also have to check that no two sort/group columns
-	 * are the same Var, else that element of the physical tlist would need
-	 * conflicting ressortgroupref labels.
+	 * 此外，如果指定了 CP_LABEL_TLIST 且要求路径输出任何不是简单 Var 的
+	 * 排序/分组列，也无法执行此操作。（如果它们是简单 Var，它们应出现在
+	 * 物理 tlist 中，apply_pathtarget_labeling_to_tlist 会负责重新为它们
+	 * 打上标签。）还必须检查不存在两个排序/分组列是同一个 Var 的情况，否则
+	 * 物理 tlist 的该元素就需要冲突的 ressortgroupref 标签。
 	 */
 	if ((flags & CP_LABEL_TLIST) && path->pathtarget->sortgrouprefs)
 	{
@@ -985,30 +956,29 @@ use_physical_tlist(PlannerInfo *root, Path *path, int flags)
 
 /*
  * get_gating_quals
- *	  See if there are pseudoconstant quals in a node's quals list
+ * 	  查看节点的 qual 列表中是否存在伪常量 qual
  *
- * If the node's quals list includes any pseudoconstant quals,
- * return just those quals.
+ * 如果节点的 qual 列表包含任何伪常量 qual，则仅返回这些 qual。
  */
 static List *
 get_gating_quals(PlannerInfo *root, List *quals)
 {
-	/* No need to look if we know there are no pseudoconstants */
+	/* 如果已知没有伪常量，则无需查找 */
 	if (!root->hasPseudoConstantQuals)
 		return NIL;
 
-	/* Sort into desirable execution order while still in RestrictInfo form */
+	/* 在仍处于 RestrictInfo 形式时按理想执行顺序排序 */
 	quals = order_qual_clauses(root, quals);
 
-	/* Pull out any pseudoconstant quals from the RestrictInfo list */
+	/* 从 RestrictInfo 列表中提取所有伪常量 qual */
 	return extract_actual_clauses(quals, true);
 }
 
 /*
  * create_gating_plan
- *	  Deal with pseudoconstant qual clauses
+ * 	  处理伪常量 qual 子句
  *
- * Add a gating Result node atop the already-built plan.
+ * 在已构建的计划顶部添加一个门控 Result 节点。
  */
 static Plan *
 create_gating_plan(PlannerInfo *root, Path *path, Plan *plan,
@@ -1019,18 +989,16 @@ create_gating_plan(PlannerInfo *root, Path *path, Plan *plan,
 	Assert(gating_quals);
 
 	/*
-	 * Since we need a Result node anyway, always return the path's requested
-	 * tlist; that's never a wrong choice, even if the parent node didn't ask
-	 * for CP_EXACT_TLIST.
+	 * 既然无论如何都需要 Result 节点，就始终返回路径所请求的 tlist；即使
+	 * 父节点未要求 CP_EXACT_TLIST，这也绝不会是错误的选择。
 	 */
 	gplan = make_gating_result(build_path_tlist(root, path),
 							   (Node *) gating_quals, plan);
 
 	/*
-	 * See if we can reduce down stacked Result nodes to a single node.  This
-	 * is only possible when the nested Result has no subplan and no gating
-	 * qual.  If we do remove the nested Result, we maintain the relids and
-	 * result_type for EXPLAIN.
+	 * 查看是否可以将堆叠的 Result 节点缩减为单个节点。这仅在嵌套的 Result
+	 * 没有子计划且没有门控 qual 时才可行。如果确实移除了嵌套的 Result，
+	 * 我们会保留用于 EXPLAIN 的 relids 和 result_type。
 	 */
 	if (IsA(plan, Result))
 	{
@@ -1046,20 +1014,16 @@ create_gating_plan(PlannerInfo *root, Path *path, Plan *plan,
 	}
 
 	/*
-	 * Notice that we don't change cost or size estimates when doing gating.
-	 * The costs of qual eval were already included in the subplan's cost.
-	 * Leaving the size alone amounts to assuming that the gating qual will
-	 * succeed, which is the conservative estimate for planning upper queries.
-	 * We certainly don't want to assume the output size is zero (unless the
-	 * gating qual is actually constant FALSE, and that case is dealt with in
-	 * clausesel.c).  Interpolating between the two cases is silly, because it
-	 * doesn't reflect what will really happen at runtime, and besides which
-	 * in most cases we have only a very bad idea of the probability of the
-	 * gating qual being true.
+	 * 注意，在进行门控时我们不修改代价或大小估算。qual 求值的代价已经包含在
+	 * 子计划的代价中。保持大小不变相当于假设门控 qual 会成功，这对规划上层
+	 * 查询而言是保守的估算。我们当然不想假设输出大小为零（除非门控 qual
+	 * 实际上是常量 FALSE，那种情况在 clausesel.c 中处理）。在两种情况之间
+	 * 插值是愚蠢的，因为这无法反映运行时的实际情况，而且在大多数情况下，
+	 * 我们对门控 qual 为真的概率几乎一无所知。
 	 */
 	copy_plan_costsize(&gplan->plan, plan);
 
-	/* Gating quals could be unsafe, so better use the Path's safety flag */
+	/* 门控 qual 可能不是并行安全的，因此最好使用 Path 的安全标志 */
 	gplan->plan.parallel_safe = path->parallel_safe;
 
 	return &gplan->plan;
@@ -1067,8 +1031,7 @@ create_gating_plan(PlannerInfo *root, Path *path, Plan *plan,
 
 /*
  * create_join_plan
- *	  Create a join plan for 'best_path' and (recursively) plans for its
- *	  inner and outer paths.
+ * 	  为 'best_path' 创建连接计划，并（递归地）为其内侧和外侧路径创建计划。
  */
 static Plan *
 create_join_plan(PlannerInfo *root, JoinPath *best_path)
@@ -1093,14 +1056,13 @@ create_join_plan(PlannerInfo *root, JoinPath *best_path)
 		default:
 			elog(ERROR, "unrecognized node type: %d",
 				 (int) best_path->path.pathtype);
-			plan = NULL;		/* keep compiler quiet */
+			plan = NULL;		/* 避免编译器告警 */
 			break;
 	}
 
 	/*
-	 * If there are any pseudoconstant clauses attached to this node, insert a
-	 * gating Result node that evaluates the pseudoconstants as one-time
-	 * quals.
+	 * 如果此节点上附加了任何伪常量子句，则插入一个门控 Result 节点，将这些
+	 * 伪常量作为一次性 qual 进行求值。
 	 */
 	gating_clauses = get_gating_quals(root, best_path->joinrestrictinfo);
 	if (gating_clauses)
@@ -1110,9 +1072,8 @@ create_join_plan(PlannerInfo *root, JoinPath *best_path)
 #ifdef NOT_USED
 
 	/*
-	 * * Expensive function pullups may have pulled local predicates * into
-	 * this path node.  Put them in the qpqual of the plan node. * JMH,
-	 * 6/15/92
+	 * * 代价高昂的函数上拉可能已将局部谓词 * 拉入此路径节点。请将它们放入
+	 * 计划节点的 qpqual 中。 * JMH, 6/15/92
 	 */
 	if (get_loc_restrictinfo(best_path) != NIL)
 		set_qpqual((Plan) plan,
@@ -1125,9 +1086,8 @@ create_join_plan(PlannerInfo *root, JoinPath *best_path)
 
 /*
  * mark_async_capable_plan
- *		Check whether the Plan node created from a Path node is async-capable,
- *		and if so, mark the Plan node as such and return true, otherwise
- *		return false.
+ * 		检查由 Path 节点创建的 Plan 节点是否支持异步执行，如果支持，
+ * 		则将 Plan 节点标记为支持异步并返回 true，否则返回 false。
  */
 static bool
 mark_async_capable_plan(Plan *plan, Path *path)
@@ -1139,15 +1099,14 @@ mark_async_capable_plan(Plan *plan, Path *path)
 				SubqueryScan *scan_plan = (SubqueryScan *) plan;
 
 				/*
-				 * If the generated plan node includes a gating Result node,
-				 * we can't execute it asynchronously.
+				 * 如果生成的计划节点包含门控 Result 节点，则无法异步执行它。
 				 */
 				if (IsA(plan, Result))
 					return false;
 
 				/*
-				 * If a SubqueryScan node atop of an async-capable plan node
-				 * is deletable, consider it as async-capable.
+				 * 如果位于支持异步的计划节点之上的 SubqueryScan 节点可删除，则将其视为
+				 * 支持异步。
 				 */
 				if (trivial_subqueryscan(scan_plan) &&
 					mark_async_capable_plan(scan_plan->subplan,
@@ -1160,8 +1119,7 @@ mark_async_capable_plan(Plan *plan, Path *path)
 				FdwRoutine *fdwroutine = path->parent->fdwroutine;
 
 				/*
-				 * If the generated plan node includes a gating Result node,
-				 * we can't execute it asynchronously.
+				 * 如果生成的计划节点包含门控 Result 节点，则无法异步执行它。
 				 */
 				if (IsA(plan, Result))
 					return false;
@@ -1175,15 +1133,13 @@ mark_async_capable_plan(Plan *plan, Path *path)
 		case T_ProjectionPath:
 
 			/*
-			 * If the generated plan node includes a Result node for the
-			 * projection, we can't execute it asynchronously.
+			 * 如果生成的计划节点包含用于投影的 Result 节点，则无法异步执行它。
 			 */
 			if (IsA(plan, Result))
 				return false;
 
 			/*
-			 * create_projection_plan() would have pulled up the subplan, so
-			 * check the capability using the subpath.
+			 * create_projection_plan() 可能已上拉子计划，因此使用子路径检查该能力。
 			 */
 			if (mark_async_capable_plan(plan,
 										((ProjectionPath *) path)->subpath))
@@ -1200,10 +1156,9 @@ mark_async_capable_plan(Plan *plan, Path *path)
 
 /*
  * create_append_plan
- *	  Create an Append plan for 'best_path' and (recursively) plans
- *	  for its subpaths.
+ * 	  为 'best_path' 创建 Append 计划，并（递归地）为其子路径创建计划。
  *
- *	  Returns a Plan node.
+ * 	  返回一个 Plan 节点。
  */
 static Plan *
 create_append_plan(PlannerInfo *root, AppendPath *best_path, int flags)
@@ -1225,17 +1180,15 @@ create_append_plan(PlannerInfo *root, AppendPath *best_path, int flags)
 	bool		consider_async = false;
 
 	/*
-	 * The subpaths list could be empty, if every child was proven empty by
-	 * constraint exclusion.  In that case generate a dummy plan that returns
-	 * no rows.
+	 * 如果每个子节点都经约束排除证明为空，则 subpaths 列表可能为空。在那种
+	 * 情况下，生成一个不返回任何行的哑计划。
 	 *
-	 * Note that an AppendPath with no members is also generated in certain
-	 * cases where there was no appending construct at all, but we know the
-	 * relation is empty (see set_dummy_rel_pathlist and mark_dummy_rel).
+	 * 注意，在某些根本没有追加构造、但已知关系为空的情况下，也会生成没有成员
+	 * 的 AppendPath（见 set_dummy_rel_pathlist 和 mark_dummy_rel）。
 	 */
 	if (best_path->subpaths == NIL)
 	{
-		/* Generate a Result plan with constant-FALSE gating qual */
+		/* 生成一个带有常量 FALSE 门控 qual 的 Result 计划 */
 		Plan	   *plan;
 
 		plan = (Plan *) make_one_row_result(tlist,
@@ -1249,15 +1202,13 @@ create_append_plan(PlannerInfo *root, AppendPath *best_path, int flags)
 	}
 
 	/*
-	 * Otherwise build an Append plan.  Note that if there's just one child,
-	 * the Append is pretty useless; but we wait till setrefs.c to get rid of
-	 * it.  Doing so here doesn't work because the varno of the child scan
-	 * plan won't match the parent-rel Vars it'll be asked to emit.
+	 * 否则构建 Append 计划。注意，如果只有一个子节点，Append 就相当无用；
+	 * 但我们会等到 setrefs.c 再移除它。在这里移除行不通，因为子扫描计划的
+	 * varno 与要求它输出的父关系 Var 不匹配。
 	 *
-	 * We don't have the actual creation of the Append node split out into a
-	 * separate make_xxx function.  This is because we want to run
-	 * prepare_sort_from_pathkeys on it before we do so on the individual
-	 * child plans, to make cross-checking the sort info easier.
+	 * 我们没有将 Append 节点的实际创建拆分到单独的 make_xxx 函数中。这是因为
+	 * 我们希望先对其运行 prepare_sort_from_pathkeys，再对各个子计划运行，
+	 * 以便交叉检查排序信息。
 	 */
 	plan = makeNode(Append);
 	plan->plan.targetlist = tlist;
@@ -1270,10 +1221,9 @@ create_append_plan(PlannerInfo *root, AppendPath *best_path, int flags)
 	if (pathkeys != NIL)
 	{
 		/*
-		 * Compute sort column info, and adjust the Append's tlist as needed.
-		 * Because we pass adjust_tlist_in_place = true, we may ignore the
-		 * function result; it must be the same plan node.  However, we then
-		 * need to detect whether any tlist entries were added.
+		 * 计算排序列信息，并根据需要调整 Append 的 tlist。因为传入了
+		 * adjust_tlist_in_place = true，可以忽略函数返回值；它必定是同一个
+		 * 计划节点。不过，随后需要检测是否添加了任何 tlist 项。
 		 */
 		(void) prepare_sort_from_pathkeys((Plan *) plan, pathkeys,
 										  best_path->path.parent->relids,
@@ -1287,23 +1237,22 @@ create_append_plan(PlannerInfo *root, AppendPath *best_path, int flags)
 		tlist_was_changed = (orig_tlist_length != list_length(plan->plan.targetlist));
 	}
 
-	/* If appropriate, consider async append */
+	/* 如果合适，则考虑异步追加 */
 	consider_async = (enable_async_append && pathkeys == NIL &&
 					  !best_path->path.parallel_safe &&
 					  list_length(best_path->subpaths) > 1);
 
-	/* Build the plan for each child */
+	/* 为每个子节点构建计划 */
 	foreach(subpaths, best_path->subpaths)
 	{
 		Path	   *subpath = (Path *) lfirst(subpaths);
 		Plan	   *subplan;
 
-		/* Must insist that all children return the same tlist */
+		/* 必须要求所有子节点返回相同的 tlist */
 		subplan = create_plan_recurse(root, subpath, CP_EXACT_TLIST);
 
 		/*
-		 * For ordered Appends, we must insert a Sort node if subplan isn't
-		 * sufficiently ordered.
+		 * 对于有序 Append，如果子计划的有序性不足，则必须插入 Sort 节点。
 		 */
 		if (pathkeys != NIL)
 		{
@@ -1315,10 +1264,9 @@ create_append_plan(PlannerInfo *root, AppendPath *best_path, int flags)
 			int			presorted_keys;
 
 			/*
-			 * Compute sort column info, and adjust subplan's tlist as needed.
-			 * We must apply prepare_sort_from_pathkeys even to subplans that
-			 * don't need an explicit sort, to make sure they are returning
-			 * the same sort key columns the Append expects.
+			 * 计算排序列信息，并根据需要调整子计划的 tlist。即使对于不需要显式排序
+			 * 的子计划，也必须应用 prepare_sort_from_pathkeys，以确保它们返回
+			 * Append 所期望的相同排序键列。
 			 */
 			subplan = prepare_sort_from_pathkeys(subplan, pathkeys,
 												 subpath->parent->relids,
@@ -1331,10 +1279,9 @@ create_append_plan(PlannerInfo *root, AppendPath *best_path, int flags)
 												 &nullsFirst);
 
 			/*
-			 * Check that we got the same sort key information.  We just
-			 * Assert that the sortops match, since those depend only on the
-			 * pathkeys; but it seems like a good idea to check the sort
-			 * column numbers explicitly, to ensure the tlists match up.
+			 * 检查是否获得了相同的排序键信息。我们仅对 sortops 匹配进行 Assert，
+			 * 因为它们只依赖于 pathkeys；但显式检查排序列号似乎是个好主意，以确保
+			 * tlist 相互匹配。
 			 */
 			Assert(numsortkeys == nodenumsortkeys);
 			if (memcmp(sortColIdx, nodeSortColIdx,
@@ -1347,15 +1294,14 @@ create_append_plan(PlannerInfo *root, AppendPath *best_path, int flags)
 			Assert(memcmp(nullsFirst, nodeNullsFirst,
 						  numsortkeys * sizeof(bool)) == 0);
 
-			/* Now, insert a Sort node if subplan isn't sufficiently ordered */
+			/* 现在，如果子计划的有序性不足，则插入 Sort 节点 */
 			if (!pathkeys_count_contained_in(pathkeys, subpath->pathkeys,
 											 &presorted_keys))
 			{
 				Plan	   *sort_plan;
 
 				/*
-				 * We choose to use incremental sort if it is enabled and
-				 * there are presorted keys; otherwise we use full sort.
+				 * 如果启用了增量排序且存在预排序键，则选择使用增量排序；否则使用完整排序。
 				 */
 				if (enable_incremental_sort && presorted_keys > 0)
 				{
@@ -1383,7 +1329,7 @@ create_append_plan(PlannerInfo *root, AppendPath *best_path, int flags)
 			}
 		}
 
-		/* If needed, check to see if subplan can be executed asynchronously */
+		/* 如果需要，检查子计划是否可以异步执行 */
 		if (consider_async && mark_async_capable_plan(subplan, subpath))
 		{
 			Assert(subplan->async_capable);
@@ -1393,13 +1339,12 @@ create_append_plan(PlannerInfo *root, AppendPath *best_path, int flags)
 		subplans = lappend(subplans, subplan);
 	}
 
-	/* Set below if we find quals that we can use to run-time prune */
+	/* 如果找到可用于运行时剪枝的 qual，则在下方设置 */
 	plan->part_prune_index = -1;
 
 	/*
-	 * If any quals exist, they may be useful to perform further partition
-	 * pruning during execution.  Gather information needed by the executor to
-	 * do partition pruning.
+	 * 如果存在任何 qual，它们可能有助于在执行期间执行进一步的分区剪枝。
+	 * 收集执行器执行分区剪枝所需的信息。
 	 */
 	if (enable_partition_pruning)
 	{
@@ -1431,9 +1376,8 @@ create_append_plan(PlannerInfo *root, AppendPath *best_path, int flags)
 	copy_generic_path_info(&plan->plan, (Path *) best_path);
 
 	/*
-	 * If prepare_sort_from_pathkeys added sort columns, but we were told to
-	 * produce either the exact tlist or a narrow tlist, we should get rid of
-	 * the sort columns again.  We must inject a projection node to do so.
+	 * 如果 prepare_sort_from_pathkeys 添加了排序列，但调用方要求生成精确
+	 * tlist 或窄 tlist，则应再次移除这些排序列。为此必须注入一个投影节点。
 	 */
 	if (tlist_was_changed && (flags & (CP_EXACT_TLIST | CP_SMALL_TLIST)))
 	{
@@ -1447,10 +1391,9 @@ create_append_plan(PlannerInfo *root, AppendPath *best_path, int flags)
 
 /*
  * create_merge_append_plan
- *	  Create a MergeAppend plan for 'best_path' and (recursively) plans
- *	  for its subpaths.
+ * 	  为 'best_path' 创建 MergeAppend 计划，并（递归地）为其子路径创建计划。
  *
- *	  Returns a Plan node.
+ * 	  返回一个 Plan 节点。
  */
 static Plan *
 create_merge_append_plan(PlannerInfo *root, MergeAppendPath *best_path,
@@ -1467,10 +1410,9 @@ create_merge_append_plan(PlannerInfo *root, MergeAppendPath *best_path,
 	RelOptInfo *rel = best_path->path.parent;
 
 	/*
-	 * We don't have the actual creation of the MergeAppend node split out
-	 * into a separate make_xxx function.  This is because we want to run
-	 * prepare_sort_from_pathkeys on it before we do so on the individual
-	 * child plans, to make cross-checking the sort info easier.
+	 * 我们没有将 MergeAppend 节点的实际创建拆分到单独的 make_xxx 函数中。
+	 * 这是因为我们希望先对其运行 prepare_sort_from_pathkeys，再对各个子计划
+	 * 运行，以便交叉检查排序信息。
 	 */
 	copy_generic_path_info(plan, (Path *) best_path);
 	plan->targetlist = tlist;
@@ -1481,10 +1423,9 @@ create_merge_append_plan(PlannerInfo *root, MergeAppendPath *best_path,
 	node->child_append_relid_sets = best_path->child_append_relid_sets;
 
 	/*
-	 * Compute sort column info, and adjust MergeAppend's tlist as needed.
-	 * Because we pass adjust_tlist_in_place = true, we may ignore the
-	 * function result; it must be the same plan node.  However, we then need
-	 * to detect whether any tlist entries were added.
+	 * 计算排序列信息，并根据需要调整 MergeAppend 的 tlist。因为传入了
+	 * adjust_tlist_in_place = true，可以忽略函数返回值；它必定是同一个
+	 * 计划节点。不过，随后需要检测是否添加了任何 tlist 项。
 	 */
 	(void) prepare_sort_from_pathkeys(plan, pathkeys,
 									  best_path->path.parent->relids,
@@ -1498,9 +1439,9 @@ create_merge_append_plan(PlannerInfo *root, MergeAppendPath *best_path,
 	tlist_was_changed = (orig_tlist_length != list_length(plan->targetlist));
 
 	/*
-	 * Now prepare the child plans.  We must apply prepare_sort_from_pathkeys
-	 * even to subplans that don't need an explicit sort, to make sure they
-	 * are returning the same sort key columns the MergeAppend expects.
+	 * 现在准备子计划。即使对于不需要显式排序的子计划，也必须应用
+	 * prepare_sort_from_pathkeys，以确保它们返回 MergeAppend 所期望的相同
+	 * 排序键列。
 	 */
 	foreach(subpaths, best_path->subpaths)
 	{
@@ -1513,11 +1454,11 @@ create_merge_append_plan(PlannerInfo *root, MergeAppendPath *best_path,
 		bool	   *nullsFirst;
 		int			presorted_keys;
 
-		/* Build the child plan */
-		/* Must insist that all children return the same tlist */
+		/* 构建子计划 */
+		/* 必须要求所有子节点返回相同的 tlist */
 		subplan = create_plan_recurse(root, subpath, CP_EXACT_TLIST);
 
-		/* Compute sort column info, and adjust subplan's tlist as needed */
+		/* 计算排序列信息，并根据需要调整子计划的 tlist */
 		subplan = prepare_sort_from_pathkeys(subplan, pathkeys,
 											 subpath->parent->relids,
 											 node->sortColIdx,
@@ -1529,10 +1470,9 @@ create_merge_append_plan(PlannerInfo *root, MergeAppendPath *best_path,
 											 &nullsFirst);
 
 		/*
-		 * Check that we got the same sort key information.  We just Assert
-		 * that the sortops match, since those depend only on the pathkeys;
-		 * but it seems like a good idea to check the sort column numbers
-		 * explicitly, to ensure the tlists really do match up.
+		 * 检查是否获得了相同的排序键信息。我们仅对 sortops 匹配进行 Assert，
+		 * 因为它们只依赖于 pathkeys；但显式检查排序列号似乎是个好主意，以确保
+		 * tlist 确实相互匹配。
 		 */
 		Assert(numsortkeys == node->numCols);
 		if (memcmp(sortColIdx, node->sortColIdx,
@@ -1545,15 +1485,14 @@ create_merge_append_plan(PlannerInfo *root, MergeAppendPath *best_path,
 		Assert(memcmp(nullsFirst, node->nullsFirst,
 					  numsortkeys * sizeof(bool)) == 0);
 
-		/* Now, insert a Sort node if subplan isn't sufficiently ordered */
+		/* 现在，如果子计划的有序性不足，则插入 Sort 节点 */
 		if (!pathkeys_count_contained_in(pathkeys, subpath->pathkeys,
 										 &presorted_keys))
 		{
 			Plan	   *sort_plan;
 
 			/*
-			 * We choose to use incremental sort if it is enabled and there
-			 * are presorted keys; otherwise we use full sort.
+			 * 如果启用了增量排序且存在预排序键，则选择使用增量排序；否则使用完整排序。
 			 */
 			if (enable_incremental_sort && presorted_keys > 0)
 			{
@@ -1583,13 +1522,12 @@ create_merge_append_plan(PlannerInfo *root, MergeAppendPath *best_path,
 		subplans = lappend(subplans, subplan);
 	}
 
-	/* Set below if we find quals that we can use to run-time prune */
+	/* 如果找到可用于运行时剪枝的 qual，则在下方设置 */
 	node->part_prune_index = -1;
 
 	/*
-	 * If any quals exist, they may be useful to perform further partition
-	 * pruning during execution.  Gather information needed by the executor to
-	 * do partition pruning.
+	 * 如果存在任何 qual，它们可能有助于在执行期间执行进一步的分区剪枝。
+	 * 收集执行器执行分区剪枝所需的信息。
 	 */
 	if (enable_partition_pruning)
 	{
@@ -1597,7 +1535,7 @@ create_merge_append_plan(PlannerInfo *root, MergeAppendPath *best_path,
 
 		prunequal = extract_actual_clauses(rel->baserestrictinfo, false);
 
-		/* We don't currently generate any parameterized MergeAppend paths */
+		/* 当前不生成任何参数化 MergeAppend 路径 */
 		Assert(best_path->path.param_info == NULL);
 
 		if (prunequal != NIL)
@@ -1609,9 +1547,8 @@ create_merge_append_plan(PlannerInfo *root, MergeAppendPath *best_path,
 	node->mergeplans = subplans;
 
 	/*
-	 * If prepare_sort_from_pathkeys added sort columns, but we were told to
-	 * produce either the exact tlist or a narrow tlist, we should get rid of
-	 * the sort columns again.  We must inject a projection node to do so.
+	 * 如果 prepare_sort_from_pathkeys 添加了排序列，但调用方要求生成精确
+	 * tlist 或窄 tlist，则应再次移除这些排序列。为此必须注入一个投影节点。
 	 */
 	if (tlist_was_changed && (flags & (CP_EXACT_TLIST | CP_SMALL_TLIST)))
 	{
@@ -1624,10 +1561,10 @@ create_merge_append_plan(PlannerInfo *root, MergeAppendPath *best_path,
 
 /*
  * create_group_result_plan
- *	  Create a Result plan for 'best_path'.
- *	  This is only used for degenerate grouping cases.
+ * 	  为 'best_path' 创建 Result 计划。
+ * 	  仅用于退化的分组情况。
  *
- *	  Returns a Plan node.
+ * 	  返回一个 Plan 节点。
  */
 static Result *
 create_group_result_plan(PlannerInfo *root, GroupResultPath *best_path)
@@ -1638,7 +1575,7 @@ create_group_result_plan(PlannerInfo *root, GroupResultPath *best_path)
 
 	tlist = build_path_tlist(root, &best_path->path);
 
-	/* best_path->quals is just bare clauses */
+	/* best_path->quals 只是裸子句 */
 	quals = order_qual_clauses(root, best_path->quals);
 
 	plan = make_one_row_result(tlist, (Node *) quals, best_path->path.parent);
@@ -1650,9 +1587,9 @@ create_group_result_plan(PlannerInfo *root, GroupResultPath *best_path)
 
 /*
  * create_project_set_plan
- *	  Create a ProjectSet plan for 'best_path'.
+ * 	  为 'best_path' 创建 ProjectSet 计划。
  *
- *	  Returns a Plan node.
+ * 	  返回一个 Plan 节点。
  */
 static ProjectSet *
 create_project_set_plan(PlannerInfo *root, ProjectSetPath *best_path)
@@ -1661,7 +1598,7 @@ create_project_set_plan(PlannerInfo *root, ProjectSetPath *best_path)
 	Plan	   *subplan;
 	List	   *tlist;
 
-	/* Since we intend to project, we don't need to constrain child tlist */
+	/* 既然打算执行投影，就无需限制子节点的 tlist */
 	subplan = create_plan_recurse(root, best_path->subpath, 0);
 
 	tlist = build_path_tlist(root, &best_path->path);
@@ -1675,10 +1612,9 @@ create_project_set_plan(PlannerInfo *root, ProjectSetPath *best_path)
 
 /*
  * create_material_plan
- *	  Create a Material plan for 'best_path' and (recursively) plans
- *	  for its subpaths.
+ * 	  为 'best_path' 创建 Material 计划，并（递归地）为其子路径创建计划。
  *
- *	  Returns a Plan node.
+ * 	  返回一个 Plan 节点。
  */
 static Material *
 create_material_plan(PlannerInfo *root, MaterialPath *best_path, int flags)
@@ -1687,9 +1623,8 @@ create_material_plan(PlannerInfo *root, MaterialPath *best_path, int flags)
 	Plan	   *subplan;
 
 	/*
-	 * We don't want any excess columns in the materialized tuples, so request
-	 * a smaller tlist.  Otherwise, since Material doesn't project, tlist
-	 * requirements pass through.
+	 * 不希望物化元组中存在多余列，因此请求更小的 tlist。否则，由于 Material
+	 * 不执行投影，tlist 要求会向下透传。
 	 */
 	subplan = create_plan_recurse(root, best_path->subpath,
 								  flags | CP_SMALL_TLIST);
@@ -1703,10 +1638,9 @@ create_material_plan(PlannerInfo *root, MaterialPath *best_path, int flags)
 
 /*
  * create_memoize_plan
- *	  Create a Memoize plan for 'best_path' and (recursively) plans for its
- *	  subpaths.
+ * 	  为 'best_path' 创建 Memoize 计划，并（递归地）为其子路径创建计划。
  *
- *	  Returns a Plan node.
+ * 	  返回一个 Plan 节点。
  */
 static Memoize *
 create_memoize_plan(PlannerInfo *root, MemoizePath *best_path, int flags)
@@ -1759,8 +1693,7 @@ create_memoize_plan(PlannerInfo *root, MemoizePath *best_path, int flags)
 /*
  * create_gather_plan
  *
- *	  Create a Gather plan for 'best_path' and (recursively) plans
- *	  for its subpaths.
+ * 	  为 'best_path' 创建 Gather 计划，并（递归地）为其子路径创建计划。
  */
 static Gather *
 create_gather_plan(PlannerInfo *root, GatherPath *best_path)
@@ -1770,10 +1703,8 @@ create_gather_plan(PlannerInfo *root, GatherPath *best_path)
 	List	   *tlist;
 
 	/*
-	 * Push projection down to the child node.  That way, the projection work
-	 * is parallelized, and there can be no system columns in the result (they
-	 * can't travel through a tuple queue because it uses MinimalTuple
-	 * representation).
+	 * 将投影下推到子节点。这样投影工作可以并行化，且结果中不可能包含系统列
+	 * （系统列无法通过元组队列传输，因为队列使用 MinimalTuple 表示）。
 	 */
 	subplan = create_plan_recurse(root, best_path->subpath, CP_EXACT_TLIST);
 
@@ -1788,7 +1719,7 @@ create_gather_plan(PlannerInfo *root, GatherPath *best_path)
 
 	copy_generic_path_info(&gather_plan->plan, &best_path->path);
 
-	/* use parallel mode for parallel plans. */
+	/* 对并行计划使用并行模式。 */
 	root->glob->parallelModeNeeded = true;
 
 	return gather_plan;
@@ -1797,8 +1728,7 @@ create_gather_plan(PlannerInfo *root, GatherPath *best_path)
 /*
  * create_gather_merge_plan
  *
- *	  Create a Gather Merge plan for 'best_path' and (recursively)
- *	  plans for its subpaths.
+ * 	  为 'best_path' 创建 GatherMerge 计划，并（递归地）为其子路径创建计划。
  */
 static GatherMerge *
 create_gather_merge_plan(PlannerInfo *root, GatherMergePath *best_path)
@@ -1808,22 +1738,22 @@ create_gather_merge_plan(PlannerInfo *root, GatherMergePath *best_path)
 	List	   *pathkeys = best_path->path.pathkeys;
 	List	   *tlist = build_path_tlist(root, &best_path->path);
 
-	/* As with Gather, project away columns in the workers. */
+	/* 与 Gather 一样，在工作进程中投影掉多余列。 */
 	subplan = create_plan_recurse(root, best_path->subpath, CP_EXACT_TLIST);
 
-	/* Create a shell for a GatherMerge plan. */
+	/* 创建一个 GatherMerge 计划外壳。 */
 	gm_plan = makeNode(GatherMerge);
 	gm_plan->plan.targetlist = tlist;
 	gm_plan->num_workers = best_path->num_workers;
 	copy_generic_path_info(&gm_plan->plan, &best_path->path);
 
-	/* Assign the rescan Param. */
+	/* 分配重新扫描 Param。 */
 	gm_plan->rescan_param = assign_special_exec_param(root);
 
-	/* Gather Merge is pointless with no pathkeys; use Gather instead. */
+	/* 没有 pathkeys 时 GatherMerge 毫无意义；请改用 Gather。 */
 	Assert(pathkeys != NIL);
 
-	/* Compute sort column info, and adjust subplan's tlist as needed */
+	/* 计算排序列信息，并根据需要调整子计划的 tlist */
 	subplan = prepare_sort_from_pathkeys(subplan, pathkeys,
 										 best_path->subpath->parent->relids,
 										 gm_plan->sortColIdx,
@@ -1835,15 +1765,14 @@ create_gather_merge_plan(PlannerInfo *root, GatherMergePath *best_path)
 										 &gm_plan->nullsFirst);
 
 	/*
-	 * All gather merge paths should have already guaranteed the necessary
-	 * sort order.  See create_gather_merge_path.
+	 * 所有归并汇总路径都应当已经保证了必要的排序顺序。见 create_gather_merge_path。
 	 */
 	Assert(pathkeys_contained_in(pathkeys, best_path->subpath->pathkeys));
 
-	/* Now insert the subplan under GatherMerge. */
+	/* 现在将子计划插入 GatherMerge 下方。 */
 	gm_plan->plan.lefttree = subplan;
 
-	/* use parallel mode for parallel plans. */
+	/* 对并行计划使用并行模式。 */
 	root->glob->parallelModeNeeded = true;
 
 	return gm_plan;
@@ -1852,9 +1781,8 @@ create_gather_merge_plan(PlannerInfo *root, GatherMergePath *best_path)
 /*
  * create_projection_plan
  *
- *	  Create a plan tree to do a projection step and (recursively) plans
- *	  for its subpaths.  We may need a Result node for the projection,
- *	  but sometimes we can just let the subplan do the work.
+ * 	  创建一棵计划树以执行投影步骤，并（递归地）为其子路径创建计划。
+ * 	  投影可能需要一个 Result 节点，但有时可以直接由子计划完成该工作。
  */
 static Plan *
 create_projection_plan(PlannerInfo *root, ProjectionPath *best_path, int flags)
@@ -1865,24 +1793,19 @@ create_projection_plan(PlannerInfo *root, ProjectionPath *best_path, int flags)
 	bool		needs_result_node = false;
 
 	/*
-	 * Convert our subpath to a Plan and determine whether we need a Result
-	 * node.
+	 * 将子路径转换为 Plan，并判断是否需要 Result 节点。
 	 *
-	 * In most cases where we don't need to project, create_projection_path
-	 * will have set dummypp, but not always.  First, some createplan.c
-	 * routines change the tlists of their nodes.  (An example is that
-	 * create_merge_append_plan might add resjunk sort columns to a
-	 * MergeAppend.)  Second, create_projection_path has no way of knowing
-	 * what path node will be placed on top of the projection path and
-	 * therefore can't predict whether it will require an exact tlist. For
-	 * both of these reasons, we have to recheck here.
+	 * 在大多数不需要投影的情况下，create_projection_path 会设置 dummypp，但
+	 * 并非总是如此。首先，某些 createplan.c 例程会更改其节点的 tlist（例如
+	 * create_merge_append_plan 可能会向 MergeAppend 添加 resjunk 排序列）。
+	 * 其次，create_projection_path 无法知道投影路径之上会放置什么路径节点，
+	 * 因此无法预测它是否会要求精确 tlist。由于这两个原因，必须在此处重新检查。
 	 */
 	if (use_physical_tlist(root, &best_path->path, flags))
 	{
 		/*
-		 * Our caller doesn't really care what tlist we return, so we don't
-		 * actually need to project.  However, we may still need to ensure
-		 * proper sortgroupref labels, if the caller cares about those.
+		 * 调用方并不真正关心我们返回什么 tlist，因此实际上不需要投影。不过，如果
+		 * 调用方关心 sortgroupref 标签，仍可能需要确保这些标签正确。
 		 */
 		subplan = create_plan_recurse(root, best_path->subpath, 0);
 		tlist = subplan->targetlist;
@@ -1893,10 +1816,8 @@ create_projection_plan(PlannerInfo *root, ProjectionPath *best_path, int flags)
 	else if (is_projection_capable_path(best_path->subpath))
 	{
 		/*
-		 * Our caller requires that we return the exact tlist, but no separate
-		 * result node is needed because the subpath is projection-capable.
-		 * Tell create_plan_recurse that we're going to ignore the tlist it
-		 * produces.
+		 * 调用方要求返回精确 tlist，但无需单独的 Result 节点，因为子路径支持投影。
+		 * 告知 create_plan_recurse 我们将忽略它生成的 tlist。
 		 */
 		subplan = create_plan_recurse(root, best_path->subpath,
 									  CP_IGNORE_TLIST);
@@ -1906,8 +1827,8 @@ create_projection_plan(PlannerInfo *root, ProjectionPath *best_path, int flags)
 	else
 	{
 		/*
-		 * It looks like we need a result node, unless by good fortune the
-		 * requested tlist is exactly the one the child wants to produce.
+		 * 看来需要一个 Result 节点，除非凑巧所请求的 tlist 正好就是子节点想要
+		 * 生成的那个。
 		 */
 		subplan = create_plan_recurse(root, best_path->subpath, 0);
 		tlist = build_path_tlist(root, &best_path->path);
@@ -1915,26 +1836,24 @@ create_projection_plan(PlannerInfo *root, ProjectionPath *best_path, int flags)
 	}
 
 	/*
-	 * If we make a different decision about whether to include a Result node
-	 * than create_projection_path did, we'll have made slightly wrong cost
-	 * estimates; but label the plan with the cost estimates we actually used,
-	 * not "corrected" ones.  (XXX this could be cleaned up if we moved more
-	 * of the sortcolumn setup logic into Path creation, but that would add
-	 * expense to creating Paths we might end up not using.)
+	 * 如果关于是否包含 Result 节点的决定与 create_projection_path 不同，
+	 * 代价估算会略微不准；但仍应将计划标记为实际使用过的代价估算，而不是
+	 * "修正后"的估算。（XXX 如果将更多排序列设置逻辑移至 Path 创建阶段，
+	 * 可以清理这一点，但那会增加创建最终可能未使用的 Path 的开销。）
 	 */
 	if (!needs_result_node)
 	{
-		/* Don't need a separate Result, just assign tlist to subplan */
+		/* 不需要单独的 Result，直接将 tlist 赋给子计划 */
 		plan = subplan;
 		plan->targetlist = tlist;
 
-		/* Label plan with the estimated costs we actually used */
+		/* 使用实际采用的估算代价标记计划 */
 		plan->startup_cost = best_path->path.startup_cost;
 		plan->total_cost = best_path->path.total_cost;
 		plan->plan_rows = best_path->path.rows;
 		plan->plan_width = best_path->path.pathtarget->width;
 		plan->parallel_safe = best_path->path.parallel_safe;
-		/* ... but don't change subplan's parallel_aware flag */
+		/* ... 但不修改子计划的 parallel_aware 标志 */
 	}
 	else
 	{
@@ -1948,14 +1867,13 @@ create_projection_plan(PlannerInfo *root, ProjectionPath *best_path, int flags)
 
 /*
  * inject_projection_plan
- *	  Insert a Result node to do a projection step.
+ * 	  插入一个 Result 节点以执行投影步骤。
  *
- * This is used in a few places where we decide on-the-fly that we need a
- * projection step as part of the tree generated for some Path node.
- * We should try to get rid of this in favor of doing it more honestly.
+ * 在少数地方，我们会临时决定需要一个投影步骤作为为某个 Path 节点生成的树
+ * 的一部分，此时会使用此函数。我们应尝试消除这种做法，改为更规范的方式。
  *
- * One reason it's ugly is we have to be told the right parallel_safe marking
- * to apply (since the tlist might be unsafe even if the child plan is safe).
+ * 这种方式丑陋的原因之一是，必须由调用方告知正确的 parallel_safe 标记
+ * （因为即使子计划是并行安全的，tlist 也可能是不安全的）。
  */
 static Plan *
 inject_projection_plan(Plan *subplan, List *tlist, bool parallel_safe)
@@ -1965,11 +1883,9 @@ inject_projection_plan(Plan *subplan, List *tlist, bool parallel_safe)
 	plan = (Plan *) make_gating_result(tlist, NULL, subplan);
 
 	/*
-	 * In principle, we should charge tlist eval cost plus cpu_per_tuple per
-	 * row for the Result node.  But the former has probably been factored in
-	 * already and the latter was not accounted for during Path construction,
-	 * so being formally correct might just make the EXPLAIN output look less
-	 * consistent not more so.  Hence, just copy the subplan's cost.
+	 * 原则上，应为 Result 节点计入 tlist 求值代价加上每行 cpu_per_tuple。
+	 * 但前者很可能已经计入，而后者在 Path 构建期间并未计算，因此形式上正确
+	 * 反而可能让 EXPLAIN 输出显得更不一致。故直接复制子计划的代价。
 	 */
 	copy_plan_costsize(plan, subplan);
 	plan->parallel_safe = parallel_safe;
@@ -1979,23 +1895,20 @@ inject_projection_plan(Plan *subplan, List *tlist, bool parallel_safe)
 
 /*
  * change_plan_targetlist
- *	  Externally available wrapper for inject_projection_plan.
+ * 	  inject_projection_plan 的对外可用包装函数。
  *
- * This is meant for use by FDW plan-generation functions, which might
- * want to adjust the tlist computed by some subplan tree.  In general,
- * a Result node is needed to compute the new tlist, but we can optimize
- * some cases.
+ * 此函数供 FDW 计划生成函数使用，它们可能需要调整某个子计划树计算出的
+ * tlist。通常需要一个 Result 节点来计算新的 tlist，但某些情况可以优化。
  *
- * In most cases, tlist_parallel_safe can just be passed as the parallel_safe
- * flag of the FDW's own Path node.
+ * 在大多数情况下，tlist_parallel_safe 可以直接传入 FDW 自身 Path 节点的
+ * parallel_safe 标志。
  */
 Plan *
 change_plan_targetlist(Plan *subplan, List *tlist, bool tlist_parallel_safe)
 {
 	/*
-	 * If the top plan node can't do projections and its existing target list
-	 * isn't already what we need, we need to add a Result node to help it
-	 * along.
+	 * 如果顶层计划节点无法执行投影，且其现有目标列表还不是所需内容，则需要
+	 * 添加一个 Result 节点来协助完成投影。
 	 */
 	if (!is_projection_capable_plan(subplan) &&
 		!tlist_same_exprs(tlist, subplan->targetlist))
@@ -2004,7 +1917,7 @@ change_plan_targetlist(Plan *subplan, List *tlist, bool tlist_parallel_safe)
 										 tlist_parallel_safe);
 	else
 	{
-		/* Else we can just replace the plan node's tlist */
+		/* 否则可以直接替换计划节点的 tlist */
 		subplan->targetlist = tlist;
 		subplan->parallel_safe &= tlist_parallel_safe;
 	}
@@ -2014,8 +1927,7 @@ change_plan_targetlist(Plan *subplan, List *tlist, bool tlist_parallel_safe)
 /*
  * create_sort_plan
  *
- *	  Create a Sort plan for 'best_path' and (recursively) plans
- *	  for its subpaths.
+ * 	  为 'best_path' 创建 Sort 计划，并（递归地）为其子路径创建计划。
  */
 static Sort *
 create_sort_plan(PlannerInfo *root, SortPath *best_path, int flags)
@@ -2024,18 +1936,16 @@ create_sort_plan(PlannerInfo *root, SortPath *best_path, int flags)
 	Plan	   *subplan;
 
 	/*
-	 * We don't want any excess columns in the sorted tuples, so request a
-	 * smaller tlist.  Otherwise, since Sort doesn't project, tlist
-	 * requirements pass through.
+	 * 不希望排序元组中存在多余列，因此请求更小的 tlist。否则，由于 Sort
+	 * 不执行投影，tlist 要求会向下透传。
 	 */
 	subplan = create_plan_recurse(root, best_path->subpath,
 								  flags | CP_SMALL_TLIST);
 
 	/*
-	 * make_sort_from_pathkeys indirectly calls find_ec_member_matching_expr,
-	 * which will ignore any child EC members that don't belong to the given
-	 * relids. Thus, if this sort path is based on a child relation, we must
-	 * pass its relids.
+	 * make_sort_from_pathkeys 会间接调用 find_ec_member_matching_expr，后者
+	 * 会忽略不属于给定 relids 的任何子 EC 成员。因此，如果此排序路径基于子关系，
+	 * 则必须传入其 relids。
 	 */
 	plan = make_sort_from_pathkeys(subplan, best_path->path.pathkeys,
 								   IS_OTHER_REL(best_path->subpath->parent) ?
@@ -2049,7 +1959,7 @@ create_sort_plan(PlannerInfo *root, SortPath *best_path, int flags)
 /*
  * create_incrementalsort_plan
  *
- *	  Do the same as create_sort_plan, but create IncrementalSort plan.
+ * 	  与 create_sort_plan 相同，但创建的是 IncrementalSort 计划。
  */
 static IncrementalSort *
 create_incrementalsort_plan(PlannerInfo *root, IncrementalSortPath *best_path,
@@ -2058,7 +1968,7 @@ create_incrementalsort_plan(PlannerInfo *root, IncrementalSortPath *best_path,
 	IncrementalSort *plan;
 	Plan	   *subplan;
 
-	/* See comments in create_sort_plan() above */
+	/* 见上方 create_sort_plan() 中的注释 */
 	subplan = create_plan_recurse(root, best_path->spath.subpath,
 								  flags | CP_SMALL_TLIST);
 	plan = make_incrementalsort_from_pathkeys(subplan,
@@ -2075,8 +1985,7 @@ create_incrementalsort_plan(PlannerInfo *root, IncrementalSortPath *best_path,
 /*
  * create_group_plan
  *
- *	  Create a Group plan for 'best_path' and (recursively) plans
- *	  for its subpaths.
+ * 	  为 'best_path' 创建 Group 计划，并（递归地）为其子路径创建计划。
  */
 static Group *
 create_group_plan(PlannerInfo *root, GroupPath *best_path)
@@ -2087,8 +1996,7 @@ create_group_plan(PlannerInfo *root, GroupPath *best_path)
 	List	   *quals;
 
 	/*
-	 * Group can project, so no need to be terribly picky about child tlist,
-	 * but we do need grouping columns to be available
+	 * Group 可以执行投影，因此无需对子节点 tlist 过于挑剔，但确实需要分组列可用
 	 */
 	subplan = create_plan_recurse(root, best_path->subpath, CP_LABEL_TLIST);
 
@@ -2114,8 +2022,7 @@ create_group_plan(PlannerInfo *root, GroupPath *best_path)
 /*
  * create_unique_plan
  *
- *	  Create a Unique plan for 'best_path' and (recursively) plans
- *	  for its subpaths.
+ * 	  为 'best_path' 创建 Unique 计划，并（递归地）为其子路径创建计划。
  */
 static Unique *
 create_unique_plan(PlannerInfo *root, UniquePath *best_path, int flags)
@@ -2124,17 +2031,15 @@ create_unique_plan(PlannerInfo *root, UniquePath *best_path, int flags)
 	Plan	   *subplan;
 
 	/*
-	 * Unique doesn't project, so tlist requirements pass through; moreover we
-	 * need grouping columns to be labeled.
+	 * Unique 不执行投影，因此 tlist 要求会向下透传；此外还需要分组列带有标签。
 	 */
 	subplan = create_plan_recurse(root, best_path->subpath,
 								  flags | CP_LABEL_TLIST);
 
 	/*
-	 * make_unique_from_pathkeys calls find_ec_member_matching_expr, which
-	 * will ignore any child EC members that don't belong to the given relids.
-	 * Thus, if this unique path is based on a child relation, we must pass
-	 * its relids.
+	 * make_unique_from_pathkeys 会调用 find_ec_member_matching_expr，后者会忽略
+	 * 不属于给定 relids 的任何子 EC 成员。因此，如果此去重路径基于子关系，则
+	 * 必须传入其 relids。
 	 */
 	plan = make_unique_from_pathkeys(subplan,
 									 best_path->path.pathkeys,
@@ -2150,8 +2055,7 @@ create_unique_plan(PlannerInfo *root, UniquePath *best_path, int flags)
 /*
  * create_agg_plan
  *
- *	  Create an Agg plan for 'best_path' and (recursively) plans
- *	  for its subpaths.
+ * 	  为 'best_path' 创建 Agg 计划，并（递归地）为其子路径创建计划。
  */
 static Agg *
 create_agg_plan(PlannerInfo *root, AggPath *best_path)
@@ -2162,8 +2066,7 @@ create_agg_plan(PlannerInfo *root, AggPath *best_path)
 	List	   *quals;
 
 	/*
-	 * Agg can project, so no need to be terribly picky about child tlist, but
-	 * we do need grouping columns to be available
+	 * Agg 可以执行投影，因此无需对子节点 tlist 过于挑剔，但确实需要分组列可用
 	 */
 	subplan = create_plan_recurse(root, best_path->subpath, CP_LABEL_TLIST);
 
@@ -2192,12 +2095,10 @@ create_agg_plan(PlannerInfo *root, AggPath *best_path)
 }
 
 /*
- * Given a groupclause for a collection of grouping sets, produce the
- * corresponding groupColIdx.
+ * 给定一组分组集的 groupclause，生成对应的 groupColIdx。
  *
- * root->grouping_map maps the tleSortGroupRef to the actual column position in
- * the input tuple. So we get the ref from the entries in the groupclause and
- * look them up there.
+ * root->grouping_map 将 tleSortGroupRef 映射到输入元组中的实际列位置。因此，
+ * 我们从 groupclause 的条目中获取引用并在该映射中查找。
  */
 static AttrNumber *
 remap_groupColIdx(PlannerInfo *root, List *groupClause)
@@ -2224,18 +2125,14 @@ remap_groupColIdx(PlannerInfo *root, List *groupClause)
 
 /*
  * create_groupingsets_plan
- *	  Create a plan for 'best_path' and (recursively) plans
- *	  for its subpaths.
+ * 	  为 'best_path' 创建计划，并（递归地）为其子路径创建计划。
  *
- *	  What we emit is an Agg plan with some vestigial Agg and Sort nodes
- *	  hanging off the side.  The top Agg implements the last grouping set
- *	  specified in the GroupingSetsPath, and any additional grouping sets
- *	  each give rise to a subsidiary Agg and Sort node in the top Agg's
- *	  "chain" list.  These nodes don't participate in the plan directly,
- *	  but they are a convenient way to represent the required data for
- *	  the extra steps.
+ * 	  输出的是一个 Agg 计划，其旁边挂有一些附属的 Agg 和 Sort 节点。顶层
+ * 	  Agg 实现 GroupingSetsPath 中指定的最后一个分组集，而任何额外的分组集
+ * 	  都会在顶层 Agg 的 "chain" 列表中各自生成一个辅助 Agg 和 Sort 节点。
+ * 	  这些节点不直接参与计划执行，但它们是表示额外步骤所需数据的便捷方式。
  *
- *	  Returns a Plan node.
+ * 	  返回一个 Plan 节点。
  */
 static Plan *
 create_groupingsets_plan(PlannerInfo *root, GroupingSetsPath *best_path)
@@ -2248,20 +2145,18 @@ create_groupingsets_plan(PlannerInfo *root, GroupingSetsPath *best_path)
 	List	   *chain;
 	ListCell   *lc;
 
-	/* Shouldn't get here without grouping sets */
+	/* 没有分组集时不应进入此处 */
 	Assert(root->parse->groupingSets);
 	Assert(rollups != NIL);
 
 	/*
-	 * Agg can project, so no need to be terribly picky about child tlist, but
-	 * we do need grouping columns to be available
+	 * Agg 可以执行投影，因此无需对子节点 tlist 过于挑剔，但确实需要分组列可用
 	 */
 	subplan = create_plan_recurse(root, best_path->subpath, CP_LABEL_TLIST);
 
 	/*
-	 * Compute the mapping from tleSortGroupRef to column index in the child's
-	 * tlist.  First, identify max SortGroupRef in groupClause, for array
-	 * sizing.
+	 * 计算从 tleSortGroupRef 到子节点 tlist 中列索引的映射。首先，确定
+	 * groupClause 中的最大 SortGroupRef，以确定数组大小。
 	 */
 	maxref = 0;
 	foreach(lc, root->processed_groupClause)
@@ -2274,7 +2169,7 @@ create_groupingsets_plan(PlannerInfo *root, GroupingSetsPath *best_path)
 
 	grouping_map = (AttrNumber *) palloc0((maxref + 1) * sizeof(AttrNumber));
 
-	/* Now look up the column numbers in the child's tlist */
+	/* 现在在子节点的 tlist 中查找列号 */
 	foreach(lc, root->processed_groupClause)
 	{
 		SortGroupClause *gc = (SortGroupClause *) lfirst(lc);
@@ -2284,17 +2179,15 @@ create_groupingsets_plan(PlannerInfo *root, GroupingSetsPath *best_path)
 	}
 
 	/*
-	 * During setrefs.c, we'll need the grouping_map to fix up the cols lists
-	 * in GroupingFunc nodes.  Save it for setrefs.c to use.
+	 * 在 setrefs.c 期间，将需要 grouping_map 来修正 GroupingFunc 节点中的 cols
+	 * 列表。保存它以供 setrefs.c 使用。
 	 */
 	Assert(root->grouping_map == NULL);
 	root->grouping_map = grouping_map;
 
 	/*
-	 * Generate the side nodes that describe the other sort and group
-	 * operations besides the top one.  Note that we don't worry about putting
-	 * accurate cost estimates in the side nodes; only the topmost Agg node's
-	 * costs will be shown by EXPLAIN.
+	 * 生成描述除顶层操作之外的其他排序和分组操作的辅助节点。注意，我们不担心
+	 * 在辅助节点中放入精确的代价估算；EXPLAIN 只会显示最顶层 Agg 节点的代价。
 	 */
 	chain = NIL;
 	if (list_length(rollups) > 1)
@@ -2344,7 +2237,7 @@ create_groupingsets_plan(PlannerInfo *root, GroupingSetsPath *best_path)
 										 sort_plan);
 
 			/*
-			 * Remove stuff we don't need to avoid bloating debug output.
+			 * 移除不需要的内容，以避免使调试输出膨胀。
 			 */
 			if (sort_plan)
 			{
@@ -2357,7 +2250,7 @@ create_groupingsets_plan(PlannerInfo *root, GroupingSetsPath *best_path)
 	}
 
 	/*
-	 * Now make the real Agg node
+	 * 现在构建真正的 Agg 节点
 	 */
 	{
 		RollupData *rollup = linitial(rollups);
@@ -2382,7 +2275,7 @@ create_groupingsets_plan(PlannerInfo *root, GroupingSetsPath *best_path)
 						best_path->transitionSpace,
 						subplan);
 
-		/* Copy cost data from Path to Plan */
+		/* 从 Path 复制代价数据到 Plan */
 		copy_generic_path_info(&plan->plan, &best_path->path);
 	}
 
@@ -2392,8 +2285,7 @@ create_groupingsets_plan(PlannerInfo *root, GroupingSetsPath *best_path)
 /*
  * create_minmaxagg_plan
  *
- *	  Create a Result plan for 'best_path' and (recursively) plans
- *	  for its subpaths.
+ * 	  为 'best_path' 创建 Result 计划，并（递归地）为其子路径创建计划。
  */
 static Result *
 create_minmaxagg_plan(PlannerInfo *root, MinMaxAggPath *best_path)
@@ -2402,7 +2294,7 @@ create_minmaxagg_plan(PlannerInfo *root, MinMaxAggPath *best_path)
 	List	   *tlist;
 	ListCell   *lc;
 
-	/* Prepare an InitPlan for each aggregate's subquery. */
+	/* 为每个聚合函数的子查询准备一个 InitPlan。 */
 	foreach(lc, best_path->mmaggregates)
 	{
 		MinMaxAggInfo *mminfo = (MinMaxAggInfo *) lfirst(lc);
@@ -2411,10 +2303,9 @@ create_minmaxagg_plan(PlannerInfo *root, MinMaxAggPath *best_path)
 		Plan	   *plan;
 
 		/*
-		 * Generate the plan for the subquery. We already have a Path, but we
-		 * have to convert it to a Plan and attach a LIMIT node above it.
-		 * Since we are entering a different planner context (subroot),
-		 * recurse to create_plan not create_plan_recurse.
+		 * 为子查询生成计划。我们已经有了一个 Path，但需要将其转换为 Plan 并在其上方
+		 * 附加一个 LIMIT 节点。由于正在进入不同的规划器上下文（subroot），因此递归
+		 * 调用 create_plan 而不是 create_plan_recurse。
 		 */
 		plan = create_plan(subroot, mminfo->path);
 
@@ -2424,7 +2315,7 @@ create_minmaxagg_plan(PlannerInfo *root, MinMaxAggPath *best_path)
 								   subparse->limitOption,
 								   0, NULL, NULL, NULL);
 
-		/* Must apply correct cost/width data to Limit node */
+		/* 必须对 Limit 节点应用正确的代价/宽度数据 */
 		plan->disabled_nodes = mminfo->path->disabled_nodes;
 		plan->startup_cost = mminfo->path->startup_cost;
 		plan->total_cost = mminfo->pathcost;
@@ -2433,11 +2324,11 @@ create_minmaxagg_plan(PlannerInfo *root, MinMaxAggPath *best_path)
 		plan->parallel_aware = false;
 		plan->parallel_safe = mminfo->path->parallel_safe;
 
-		/* Convert the plan into an InitPlan in the outer query. */
+		/* 将计划转换为外层查询中的 InitPlan。 */
 		SS_make_initplan_from_plan(root, subroot, plan, mminfo->param);
 	}
 
-	/* Generate the output plan --- basically just a Result */
+	/* 生成输出计划 --- 基本上只是一个 Result */
 	tlist = build_path_tlist(root, &best_path->path);
 
 	plan = make_one_row_result(tlist, (Node *) best_path->quals,
@@ -2447,10 +2338,9 @@ create_minmaxagg_plan(PlannerInfo *root, MinMaxAggPath *best_path)
 	copy_generic_path_info(&plan->plan, (Path *) best_path);
 
 	/*
-	 * During setrefs.c, we'll need to replace references to the Agg nodes
-	 * with InitPlan output params.  (We can't just do that locally in the
-	 * MinMaxAgg node, because path nodes above here may have Agg references
-	 * as well.)  Save the mmaggregates list to tell setrefs.c to do that.
+	 * 在 setrefs.c 期间，需要将对 Agg 节点的引用替换为 InitPlan 输出参数。
+	 * （我们无法只在 MinMaxAgg 节点内部局部完成此事，因为此节点上方的路径节点
+	 * 也可能包含 Agg 引用。）保存 mmaggregates 列表以指示 setrefs.c 执行该替换。
 	 */
 	Assert(root->minmax_aggs == NIL);
 	root->minmax_aggs = best_path->mmaggregates;
@@ -2461,8 +2351,7 @@ create_minmaxagg_plan(PlannerInfo *root, MinMaxAggPath *best_path)
 /*
  * create_windowagg_plan
  *
- *	  Create a WindowAgg plan for 'best_path' and (recursively) plans
- *	  for its subpaths.
+ * 	  为 'best_path' 创建 WindowAgg 计划，并（递归地）为其子路径创建计划。
  */
 static WindowAgg *
 create_windowagg_plan(PlannerInfo *root, WindowAggPath *best_path)
@@ -2484,10 +2373,9 @@ create_windowagg_plan(PlannerInfo *root, WindowAggPath *best_path)
 	ListCell   *lc;
 
 	/*
-	 * Choice of tlist here is motivated by the fact that WindowAgg will be
-	 * storing the input rows of window frames in a tuplestore; it therefore
-	 * behooves us to request a small tlist to avoid wasting space. We do of
-	 * course need grouping columns to be available.
+	 * 此处 tlist 的选择源于以下事实：WindowAgg 会将窗口帧的输入行存储在
+	 * tuplestore 中；因此理应请求更小的 tlist 以避免浪费空间。当然，我们确实
+	 * 需要分组列可用。
 	 */
 	subplan = create_plan_recurse(root, best_path->subpath,
 								  CP_LABEL_TLIST | CP_SMALL_TLIST);
@@ -2495,8 +2383,7 @@ create_windowagg_plan(PlannerInfo *root, WindowAggPath *best_path)
 	tlist = build_path_tlist(root, &best_path->path);
 
 	/*
-	 * Convert SortGroupClause lists into arrays of attr indexes and equality
-	 * operators, as wanted by executor.
+	 * 按执行器的要求，将 SortGroupClause 列表转换为属性索引数组和相等操作符数组。
 	 */
 	partColIdx = palloc_array(AttrNumber, numPart);
 	partOperators = palloc_array(Oid, numPart);
@@ -2532,7 +2419,7 @@ create_windowagg_plan(PlannerInfo *root, WindowAggPath *best_path)
 		ordNumCols++;
 	}
 
-	/* And finally we can make the WindowAgg node */
+	/* 最后构建 WindowAgg 节点 */
 	plan = make_windowagg(tlist,
 						  wc,
 						  partNumCols,
@@ -2556,8 +2443,7 @@ create_windowagg_plan(PlannerInfo *root, WindowAggPath *best_path)
 /*
  * create_setop_plan
  *
- *	  Create a SetOp plan for 'best_path' and (recursively) plans
- *	  for its subpaths.
+ * 	  为 'best_path' 创建 SetOp 计划，并（递归地）为其子路径创建计划。
  */
 static SetOp *
 create_setop_plan(PlannerInfo *root, SetOpPath *best_path, int flags)
@@ -2568,8 +2454,7 @@ create_setop_plan(PlannerInfo *root, SetOpPath *best_path, int flags)
 	Plan	   *rightplan;
 
 	/*
-	 * SetOp doesn't project, so tlist requirements pass through; moreover we
-	 * need grouping columns to be labeled.
+	 * SetOp 不执行投影，因此 tlist 要求会向下透传；此外还需要分组列带有标签。
 	 */
 	leftplan = create_plan_recurse(root, best_path->leftpath,
 								   flags | CP_LABEL_TLIST);
@@ -2592,8 +2477,7 @@ create_setop_plan(PlannerInfo *root, SetOpPath *best_path, int flags)
 /*
  * create_recursiveunion_plan
  *
- *	  Create a RecursiveUnion plan for 'best_path' and (recursively) plans
- *	  for its subpaths.
+ * 	  为 'best_path' 创建 RecursiveUnion 计划，并（递归地）为其子路径创建计划。
  */
 static RecursiveUnion *
 create_recursiveunion_plan(PlannerInfo *root, RecursiveUnionPath *best_path)
@@ -2603,7 +2487,7 @@ create_recursiveunion_plan(PlannerInfo *root, RecursiveUnionPath *best_path)
 	Plan	   *rightplan;
 	List	   *tlist;
 
-	/* Need both children to produce same tlist, so force it */
+	/* 需要两个子节点生成相同的 tlist，因此强制要求 */
 	leftplan = create_plan_recurse(root, best_path->leftpath, CP_EXACT_TLIST);
 	rightplan = create_plan_recurse(root, best_path->rightpath, CP_EXACT_TLIST);
 
@@ -2624,8 +2508,7 @@ create_recursiveunion_plan(PlannerInfo *root, RecursiveUnionPath *best_path)
 /*
  * create_lockrows_plan
  *
- *	  Create a LockRows plan for 'best_path' and (recursively) plans
- *	  for its subpaths.
+ * 	  为 'best_path' 创建 LockRows 计划，并（递归地）为其子路径创建计划。
  */
 static LockRows *
 create_lockrows_plan(PlannerInfo *root, LockRowsPath *best_path,
@@ -2634,7 +2517,7 @@ create_lockrows_plan(PlannerInfo *root, LockRowsPath *best_path,
 	LockRows   *plan;
 	Plan	   *subplan;
 
-	/* LockRows doesn't project, so tlist requirements pass through */
+	/* LockRows 不执行投影，因此 tlist 要求会向下透传 */
 	subplan = create_plan_recurse(root, best_path->subpath, flags);
 
 	plan = make_lockrows(subplan, best_path->rowMarks, best_path->epqParam);
@@ -2646,9 +2529,9 @@ create_lockrows_plan(PlannerInfo *root, LockRowsPath *best_path,
 
 /*
  * create_modifytable_plan
- *	  Create a ModifyTable plan for 'best_path'.
+ * 	  为 'best_path' 创建 ModifyTable 计划。
  *
- *	  Returns a Plan node.
+ * 	  返回一个 Plan 节点。
  */
 static ModifyTable *
 create_modifytable_plan(PlannerInfo *root, ModifyTablePath *best_path)
@@ -2657,10 +2540,10 @@ create_modifytable_plan(PlannerInfo *root, ModifyTablePath *best_path)
 	Path	   *subpath = best_path->subpath;
 	Plan	   *subplan;
 
-	/* Subplan must produce exactly the specified tlist */
+	/* 子计划必须生成严格指定的 tlist */
 	subplan = create_plan_recurse(root, subpath, CP_EXACT_TLIST);
 
-	/* Transfer resname/resjunk labeling, too, to keep executor happy */
+	/* 同时传递 resname/resjunk 标签，以满足执行器要求 */
 	apply_tlist_labeling(subplan->targetlist, root->processed_tlist);
 
 	plan = make_modifytable(root,
@@ -2687,8 +2570,7 @@ create_modifytable_plan(PlannerInfo *root, ModifyTablePath *best_path)
 /*
  * create_limit_plan
  *
- *	  Create a Limit plan for 'best_path' and (recursively) plans
- *	  for its subpaths.
+ * 	  为 'best_path' 创建 Limit 计划，并（递归地）为其子路径创建计划。
  */
 static Limit *
 create_limit_plan(PlannerInfo *root, LimitPath *best_path, int flags)
@@ -2700,10 +2582,10 @@ create_limit_plan(PlannerInfo *root, LimitPath *best_path, int flags)
 	Oid		   *uniqOperators = NULL;
 	Oid		   *uniqCollations = NULL;
 
-	/* Limit doesn't project, so tlist requirements pass through */
+	/* Limit 不执行投影，因此 tlist 要求会向下透传 */
 	subplan = create_plan_recurse(root, best_path->subpath, flags);
 
-	/* Extract information necessary for comparing rows for WITH TIES. */
+	/* 提取用于 WITH TIES 行比较所需的信息。 */
 	if (best_path->limitOption == LIMIT_OPTION_WITH_TIES)
 	{
 		Query	   *parse = root->parse;
@@ -2741,15 +2623,14 @@ create_limit_plan(PlannerInfo *root, LimitPath *best_path, int flags)
 
 /*****************************************************************************
  *
- *	BASE-RELATION SCAN METHODS
- *
+ * 	基关系扫描方法
  *****************************************************************************/
 
 
 /*
  * create_seqscan_plan
- *	 Returns a seqscan plan for the base relation scanned by 'best_path'
- *	 with restriction clauses 'scan_clauses' and targetlist 'tlist'.
+ * 	 为 'best_path' 所扫描的基关系返回顺序扫描计划，带有约束子句
+ * 	 'scan_clauses' 和目标列表 'tlist'。
  */
 static SeqScan *
 create_seqscan_plan(PlannerInfo *root, Path *best_path,
@@ -2758,17 +2639,17 @@ create_seqscan_plan(PlannerInfo *root, Path *best_path,
 	SeqScan    *scan_plan;
 	Index		scan_relid = best_path->parent->relid;
 
-	/* it should be a base rel... */
+	/* 应为基关系... */
 	Assert(scan_relid > 0);
 	Assert(best_path->parent->rtekind == RTE_RELATION);
 
-	/* Sort clauses into best execution order */
+	/* 按最优执行顺序排序子句 */
 	scan_clauses = order_qual_clauses(root, scan_clauses);
 
-	/* Reduce RestrictInfo list to bare expressions; ignore pseudoconstants */
+	/* 将 RestrictInfo 列表简化为裸表达式；忽略伪常量 */
 	scan_clauses = extract_actual_clauses(scan_clauses, false);
 
-	/* Replace any outer-relation variables with nestloop params */
+	/* 用 nestloop 参数替换任何外层关系变量 */
 	if (best_path->param_info)
 	{
 		scan_clauses = (List *)
@@ -2786,8 +2667,8 @@ create_seqscan_plan(PlannerInfo *root, Path *best_path,
 
 /*
  * create_samplescan_plan
- *	 Returns a samplescan plan for the base relation scanned by 'best_path'
- *	 with restriction clauses 'scan_clauses' and targetlist 'tlist'.
+ * 	 为 'best_path' 所扫描的基关系返回采样扫描计划，带有约束子句
+ * 	 'scan_clauses' 和目标列表 'tlist'。
  */
 static SampleScan *
 create_samplescan_plan(PlannerInfo *root, Path *best_path,
@@ -2798,20 +2679,20 @@ create_samplescan_plan(PlannerInfo *root, Path *best_path,
 	RangeTblEntry *rte;
 	TableSampleClause *tsc;
 
-	/* it should be a base rel with a tablesample clause... */
+	/* 应为带有 tablesample 子句的基关系... */
 	Assert(scan_relid > 0);
 	rte = planner_rt_fetch(scan_relid, root);
 	Assert(rte->rtekind == RTE_RELATION);
 	tsc = rte->tablesample;
 	Assert(tsc != NULL);
 
-	/* Sort clauses into best execution order */
+	/* 按最优执行顺序排序子句 */
 	scan_clauses = order_qual_clauses(root, scan_clauses);
 
-	/* Reduce RestrictInfo list to bare expressions; ignore pseudoconstants */
+	/* 将 RestrictInfo 列表简化为裸表达式；忽略伪常量 */
 	scan_clauses = extract_actual_clauses(scan_clauses, false);
 
-	/* Replace any outer-relation variables with nestloop params */
+	/* 用 nestloop 参数替换任何外层关系变量 */
 	if (best_path->param_info)
 	{
 		scan_clauses = (List *)
@@ -2832,13 +2713,13 @@ create_samplescan_plan(PlannerInfo *root, Path *best_path,
 
 /*
  * create_indexscan_plan
- *	  Returns an indexscan plan for the base relation scanned by 'best_path'
- *	  with restriction clauses 'scan_clauses' and targetlist 'tlist'.
+ * 	  为 'best_path' 所扫描的基关系返回索引扫描计划，带有约束子句
+ * 	  'scan_clauses' 和目标列表 'tlist'。
  *
- * We use this for both plain IndexScans and IndexOnlyScans, because the
- * qual preprocessing work is the same for both.  Note that the caller tells
- * us which to build --- we don't look at best_path->path.pathtype, because
- * create_bitmap_subplan needs to be able to override the prior decision.
+ * 普通 IndexScan 和 IndexOnlyScan 都使用此函数，因为两者的 qual 预处理工作
+ * 相同。注意，由调用方告知要构建哪一种 --- 我们不查看
+ * best_path->path.pathtype，因为 create_bitmap_subplan 需要能够覆盖先前的
+ * 决策。
  */
 static Scan *
 create_indexscan_plan(PlannerInfo *root,
@@ -2860,55 +2741,48 @@ create_indexscan_plan(PlannerInfo *root,
 	List	   *indexorderbyops = NIL;
 	ListCell   *l;
 
-	/* it should be a base rel... */
+	/* 应为基关系... */
 	Assert(baserelid > 0);
 	Assert(best_path->path.parent->rtekind == RTE_RELATION);
-	/* check the scan direction is valid */
+	/* 检查扫描方向是否有效 */
 	Assert(best_path->indexscandir == ForwardScanDirection ||
 		   best_path->indexscandir == BackwardScanDirection);
 
 	/*
-	 * Extract the index qual expressions (stripped of RestrictInfos) from the
-	 * IndexClauses list, and prepare a copy with index Vars substituted for
-	 * table Vars.  (This step also does replace_nestloop_params on the
-	 * fixed_indexquals.)
+	 * 从 IndexClauses 列表中提取索引 qual 表达式（剥离 RestrictInfo），并准备
+	 * 一份将表 Var 替换为索引 Var 的副本。（此步骤还会对 fixed_indexquals 执行
+	 * replace_nestloop_params。）
 	 */
 	fix_indexqual_references(root, best_path,
 							 &stripped_indexquals,
 							 &fixed_indexquals);
 
 	/*
-	 * Likewise fix up index attr references in the ORDER BY expressions.
+	 * 同样修正 ORDER BY 表达式中的索引属性引用。
 	 */
 	fixed_indexorderbys = fix_indexorderby_references(root, best_path);
 
 	/*
-	 * The qpqual list must contain all restrictions not automatically handled
-	 * by the index, other than pseudoconstant clauses which will be handled
-	 * by a separate gating plan node.  All the predicates in the indexquals
-	 * will be checked (either by the index itself, or by nodeIndexscan.c),
-	 * but if there are any "special" operators involved then they must be
-	 * included in qpqual.  The upshot is that qpqual must contain
-	 * scan_clauses minus whatever appears in indexquals.
+	 * qpqual 列表必须包含索引未自动处理的所有约束，但伪常量子句除外（它们将由
+	 * 单独的门控计划节点处理）。indexquals 中的所有谓词都会受到检查（由索引自身
+	 * 或由 nodeIndexscan.c 检查），但如果涉及任何"特殊"操作符，则必须将它们
+	 * 包含在 qpqual 中。结果就是，qpqual 必须包含 scan_clauses 减去 indexquals
+	 * 中出现的所有内容。
 	 *
-	 * is_redundant_with_indexclauses() detects cases where a scan clause is
-	 * present in the indexclauses list or is generated from the same
-	 * EquivalenceClass as some indexclause, and is therefore redundant with
-	 * it, though not equal.  (The latter happens when indxpath.c prefers a
-	 * different derived equality than what generate_join_implied_equalities
-	 * picked for a parameterized scan's ppi_clauses.)  Note that it will not
-	 * match to lossy index clauses, which is critical because we have to
-	 * include the original clause in qpqual in that case.
+	 * is_redundant_with_indexclauses() 用于检测扫描子句出现在 indexclauses 列表中
+	 * 或由与某个 indexclause 相同的 EquivalenceClass 生成、因而在逻辑上冗余（尽管
+	 * 不相等）的情况。（后者发生在 indxpath.c 选用了与
+	 * generate_join_implied_equalities 为参数化扫描的 ppi_clauses 所挑选的不同的
+	 * 派生等式时。）注意，它不会匹配有损索引子句，这一点至关重要，因为在那类
+	 * 情况下必须将原始子句保留在 qpqual 中。
 	 *
-	 * In some situations (particularly with OR'd index conditions) we may
-	 * have scan_clauses that are not equal to, but are logically implied by,
-	 * the index quals; so we also try a predicate_implied_by() check to see
-	 * if we can discard quals that way.  (predicate_implied_by assumes its
-	 * first input contains only immutable functions, so we have to check
-	 * that.)
+	 * 在某些情况下（尤其是带 OR 的索引条件），scan_clauses 中可能存在与索引
+	 * qual 不相等、但在逻辑上由其蕴含的子句；因此我们还会尝试
+	 * predicate_implied_by() 检查，看能否以此丢弃这些 qual。（predicate_implied_by
+	 * 假设其第一个输入仅包含不可变函数，因此必须检查这一点。）
 	 *
-	 * Note: if you change this bit of code you should also look at
-	 * extract_nonindex_conditions() in costsize.c.
+	 * 注意：如果修改了这段代码，还应查看 costsize.c 中的
+	 * extract_nonindex_conditions()。
 	 */
 	qpqual = NIL;
 	foreach(l, scan_clauses)
@@ -2916,30 +2790,28 @@ create_indexscan_plan(PlannerInfo *root,
 		RestrictInfo *rinfo = lfirst_node(RestrictInfo, l);
 
 		if (rinfo->pseudoconstant)
-			continue;			/* we may drop pseudoconstants here */
+			continue;			/* 此处可能会丢弃伪常量 */
 		if (is_redundant_with_indexclauses(rinfo, indexclauses))
-			continue;			/* dup or derived from same EquivalenceClass */
+			continue;			/* 重复或由同一 EquivalenceClass 派生 */
 		if (!contain_mutable_functions((Node *) rinfo->clause) &&
 			predicate_implied_by(list_make1(rinfo->clause), stripped_indexquals,
 								 false))
-			continue;			/* provably implied by indexquals */
+			continue;			/* 可证明由 indexquals 蕴含 */
 		qpqual = lappend(qpqual, rinfo);
 	}
 
-	/* Sort clauses into best execution order */
+	/* 按最优执行顺序排序子句 */
 	qpqual = order_qual_clauses(root, qpqual);
 
-	/* Reduce RestrictInfo list to bare expressions; ignore pseudoconstants */
+	/* 将 RestrictInfo 列表简化为裸表达式；忽略伪常量 */
 	qpqual = extract_actual_clauses(qpqual, false);
 
 	/*
-	 * We have to replace any outer-relation variables with nestloop params in
-	 * the indexqualorig, qpqual, and indexorderbyorig expressions.  A bit
-	 * annoying to have to do this separately from the processing in
-	 * fix_indexqual_references --- rethink this when generalizing the inner
-	 * indexscan support.  But note we can't really do this earlier because
-	 * it'd break the comparisons to predicates above ... (or would it?  Those
-	 * wouldn't have outer refs)
+	 * 必须在 indexqualorig、qpqual 和 indexorderbyorig 表达式中用 nestloop 参数
+	 * 替换任何外层关系变量。必须与 fix_indexqual_references 中的处理分开做这一步
+	 * 有点令人烦恼 --- 在泛化内侧索引扫描支持时应重新考虑这一点。但注意，我们
+	 * 实际上无法更早执行此操作，因为这会破坏上方与谓词的比较...（真的会吗？
+	 * 那些谓词不应有外层引用）
 	 */
 	if (best_path->path.param_info)
 	{
@@ -2952,8 +2824,7 @@ create_indexscan_plan(PlannerInfo *root,
 	}
 
 	/*
-	 * If there are ORDER BY expressions, look up the sort operators for their
-	 * result datatypes.
+	 * 如果存在 ORDER BY 表达式，则为它们的结果数据类型查找排序操作符。
 	 */
 	if (indexorderbys)
 	{
@@ -2961,9 +2832,8 @@ create_indexscan_plan(PlannerInfo *root,
 				   *exprCell;
 
 		/*
-		 * PathKey contains OID of the btree opfamily we're sorting by, but
-		 * that's not quite enough because we need the expression's datatype
-		 * to look up the sort operator in the operator family.
+		 * PathKey 包含我们按其排序的 btree 操作符族 OID，但这还不够，因为需要表达式
+		 * 的数据类型来在操作符族中查找排序操作符。
 		 */
 		Assert(list_length(best_path->path.pathkeys) == list_length(indexorderbys));
 		forboth(pathkeyCell, best_path->path.pathkeys, exprCell, indexorderbys)
@@ -2973,7 +2843,7 @@ create_indexscan_plan(PlannerInfo *root,
 			Oid			exprtype = exprType(expr);
 			Oid			sortop;
 
-			/* Get sort operator from opfamily */
+			/* 从操作符族获取排序操作符 */
 			sortop = get_opfamily_member_for_cmptype(pathkey->pk_opfamily,
 													 exprtype,
 													 exprtype,
@@ -2986,9 +2856,8 @@ create_indexscan_plan(PlannerInfo *root,
 	}
 
 	/*
-	 * For an index-only scan, we must mark indextlist entries as resjunk if
-	 * they are columns that the index AM can't return; this cues setrefs.c to
-	 * not generate references to those columns.
+	 * 对于仅索引扫描，如果 indextlist 项是索引访问方法无法返回的列，则必须将其
+	 * 标记为 resjunk；这会提示 setrefs.c 不要生成对这些列的引用。
 	 */
 	if (indexonly)
 	{
@@ -3003,7 +2872,7 @@ create_indexscan_plan(PlannerInfo *root,
 		}
 	}
 
-	/* Finally ready to build the plan node */
+	/* 终于可以构建计划节点 */
 	if (indexonly)
 		scan_plan = (Scan *) make_indexonlyscan(tlist,
 												qpqual,
@@ -3033,8 +2902,8 @@ create_indexscan_plan(PlannerInfo *root,
 
 /*
  * create_bitmap_scan_plan
- *	  Returns a bitmap scan plan for the base relation scanned by 'best_path'
- *	  with restriction clauses 'scan_clauses' and targetlist 'tlist'.
+ * 	  为 'best_path' 所扫描的基关系返回位图扫描计划，带有约束子句
+ * 	  'scan_clauses' 和目标列表 'tlist'。
  */
 static BitmapHeapScan *
 create_bitmap_scan_plan(PlannerInfo *root,
@@ -3051,11 +2920,11 @@ create_bitmap_scan_plan(PlannerInfo *root,
 	ListCell   *l;
 	BitmapHeapScan *scan_plan;
 
-	/* it should be a base rel... */
+	/* 应为基关系... */
 	Assert(baserelid > 0);
 	Assert(best_path->path.parent->rtekind == RTE_RELATION);
 
-	/* Process the bitmapqual tree into a Plan tree and qual lists */
+	/* 将 bitmapqual 树处理为 Plan 树和 qual 列表 */
 	bitmapqualplan = create_bitmap_subplan(root, best_path->bitmapqual,
 										   &bitmapqualorig, &indexquals,
 										   &indexECs);
@@ -3064,30 +2933,25 @@ create_bitmap_scan_plan(PlannerInfo *root,
 		bitmap_subplan_mark_shared(bitmapqualplan);
 
 	/*
-	 * The qpqual list must contain all restrictions not automatically handled
-	 * by the index, other than pseudoconstant clauses which will be handled
-	 * by a separate gating plan node.  All the predicates in the indexquals
-	 * will be checked (either by the index itself, or by
-	 * nodeBitmapHeapscan.c), but if there are any "special" operators
-	 * involved then they must be added to qpqual.  The upshot is that qpqual
-	 * must contain scan_clauses minus whatever appears in indexquals.
+	 * qpqual 列表必须包含索引未自动处理的所有约束，但伪常量子句除外（它们将由
+	 * 单独的门控计划节点处理）。indexquals 中的所有谓词都会受到检查（由索引自身
+	 * 或由 nodeBitmapHeapscan.c 检查），但如果涉及任何"特殊"操作符，则必须将
+	 * 它们添加到 qpqual 中。结果就是，qpqual 必须包含 scan_clauses 减去
+	 * indexquals 中出现的所有内容。
 	 *
-	 * This loop is similar to the comparable code in create_indexscan_plan(),
-	 * but with some differences because it has to compare the scan clauses to
-	 * stripped (no RestrictInfos) indexquals.  See comments there for more
-	 * info.
+	 * 此循环与 create_indexscan_plan() 中的类似代码相近，但存在一些差异，因为
+	 * 它必须将扫描子句与已剥离（无 RestrictInfo）的 indexquals 进行比较。详情
+	 * 请参见该处的注释。
 	 *
-	 * In normal cases simple equal() checks will be enough to spot duplicate
-	 * clauses, so we try that first.  We next see if the scan clause is
-	 * redundant with any top-level indexqual by virtue of being generated
-	 * from the same EC.  After that, try predicate_implied_by().
+	 * 在正常情况下，简单的 equal() 检查足以识别重复子句，因此我们先尝试它。
+	 * 接着查看扫描子句是否因为与某个顶层 indexqual 由同一 EC 生成而与其冗余。
+	 * 此后，再尝试 predicate_implied_by()。
 	 *
-	 * Unlike create_indexscan_plan(), the predicate_implied_by() test here is
-	 * useful for getting rid of qpquals that are implied by index predicates,
-	 * because the predicate conditions are included in the "indexquals"
-	 * returned by create_bitmap_subplan().  Bitmap scans have to do it that
-	 * way because predicate conditions need to be rechecked if the scan
-	 * becomes lossy, so they have to be included in bitmapqualorig.
+	 * 与 create_indexscan_plan() 不同，此处的 predicate_implied_by() 测试有助于
+	 * 剔除由索引谓词蕴含的 qpqual，因为谓词条件已包含在
+	 * create_bitmap_subplan() 返回的 "indexquals" 中。位图扫描必须这样做，
+	 * 因为如果扫描变为有损，就需要重新检查谓词条件，因此必须将它们包含在
+	 * bitmapqualorig 中。
 	 */
 	qpqual = NIL;
 	foreach(l, scan_clauses)
@@ -3096,35 +2960,33 @@ create_bitmap_scan_plan(PlannerInfo *root,
 		Node	   *clause = (Node *) rinfo->clause;
 
 		if (rinfo->pseudoconstant)
-			continue;			/* we may drop pseudoconstants here */
+			continue;			/* 此处可能会丢弃伪常量 */
 		if (list_member(indexquals, clause))
-			continue;			/* simple duplicate */
+			continue;			/* 简单重复 */
 		if (rinfo->parent_ec && list_member_ptr(indexECs, rinfo->parent_ec))
-			continue;			/* derived from same EquivalenceClass */
+			continue;			/* 由同一 EquivalenceClass 派生 */
 		if (!contain_mutable_functions(clause) &&
 			predicate_implied_by(list_make1(clause), indexquals, false))
-			continue;			/* provably implied by indexquals */
+			continue;			/* 可证明由 indexquals 蕴含 */
 		qpqual = lappend(qpqual, rinfo);
 	}
 
-	/* Sort clauses into best execution order */
+	/* 按最优执行顺序排序子句 */
 	qpqual = order_qual_clauses(root, qpqual);
 
-	/* Reduce RestrictInfo list to bare expressions; ignore pseudoconstants */
+	/* 将 RestrictInfo 列表简化为裸表达式；忽略伪常量 */
 	qpqual = extract_actual_clauses(qpqual, false);
 
 	/*
-	 * When dealing with special operators, we will at this point have
-	 * duplicate clauses in qpqual and bitmapqualorig.  We may as well drop
-	 * 'em from bitmapqualorig, since there's no point in making the tests
-	 * twice.
+	 * 在处理特殊操作符时，此时 qpqual 和 bitmapqualorig 中会有重复子句。我们
+	 * 不妨从 bitmapqualorig 中丢弃它们，因为没有必要检查两次。
 	 */
 	bitmapqualorig = list_difference_ptr(bitmapqualorig, qpqual);
 
 	/*
-	 * We have to replace any outer-relation variables with nestloop params in
-	 * the qpqual and bitmapqualorig expressions.  (This was already done for
-	 * expressions attached to plan nodes in the bitmapqualplan tree.)
+	 * 必须在 qpqual 和 bitmapqualorig 表达式中用 nestloop 参数替换任何外层
+	 * 关系变量。（对于附加在 bitmapqualplan 树中计划节点上的表达式，这一步
+	 * 已经完成。）
 	 */
 	if (best_path->path.param_info)
 	{
@@ -3134,7 +2996,7 @@ create_bitmap_scan_plan(PlannerInfo *root,
 			replace_nestloop_params(root, (Node *) bitmapqualorig);
 	}
 
-	/* Finally ready to build the plan node */
+	/* 终于可以构建计划节点 */
 	scan_plan = make_bitmap_heapscan(tlist,
 									 qpqual,
 									 bitmapqualplan,
@@ -3147,24 +3009,20 @@ create_bitmap_scan_plan(PlannerInfo *root,
 }
 
 /*
- * Given a bitmapqual tree, generate the Plan tree that implements it
+ * 给定一棵 bitmapqual 树，生成实现它的 Plan 树
  *
- * As byproducts, we also return in *qual and *indexqual the qual lists
- * (in implicit-AND form, without RestrictInfos) describing the original index
- * conditions and the generated indexqual conditions.  (These are the same in
- * simple cases, but when special index operators are involved, the former
- * list includes the special conditions while the latter includes the actual
- * indexable conditions derived from them.)  Both lists include partial-index
- * predicates, because we have to recheck predicates as well as index
- * conditions if the bitmap scan becomes lossy.
+ * 作为副产物，我们还在 *qual 和 *indexqual 中返回（隐式 AND 形式、不含
+ * RestrictInfo 的）qual 列表，分别描述原始索引条件和生成的 indexqual
+ * 条件。（在简单情况下它们相同，但当涉及特殊索引操作符时，前者包含特殊
+ * 条件，而后者包含从中派生的实际可索引条件。）两个列表都包含部分索引谓词，
+ * 因为如果位图扫描变为有损，我们不仅需要重新检查索引条件，还需要重新检查
+ * 谓词。
  *
- * In addition, we return a list of EquivalenceClass pointers for all the
- * top-level indexquals that were possibly-redundantly derived from ECs.
- * This allows removal of scan_clauses that are redundant with such quals.
- * (We do not attempt to detect such redundancies for quals that are within
- * OR subtrees.  This could be done in a less hacky way if we returned the
- * indexquals in RestrictInfo form, but that would be slower and still pretty
- * messy, since we'd have to build new RestrictInfos in many cases.)
+ * 此外，我们还返回所有可能由 EC 冗余派生的顶层 indexqual 对应的
+ * EquivalenceClass 指针列表。这允许移除与此类 qual 冗余的 scan_clauses。
+ * （我们不尝试检测 OR 子树内部 qual 的此类冗余。如果以 RestrictInfo 形式
+ * 返回 indexquals，可以用不那么取巧的方式实现，但那样会更慢而且仍然相当
+ * 繁琐，因为在许多情况下我们必须构建新的 RestrictInfo。）
  */
 static Plan *
 create_bitmap_subplan(PlannerInfo *root, Path *bitmapqual,
@@ -3182,11 +3040,9 @@ create_bitmap_subplan(PlannerInfo *root, Path *bitmapqual,
 		ListCell   *l;
 
 		/*
-		 * There may well be redundant quals among the subplans, since a
-		 * top-level WHERE qual might have gotten used to form several
-		 * different index quals.  We don't try exceedingly hard to eliminate
-		 * redundancies, but we do eliminate obvious duplicates by using
-		 * list_concat_unique.
+		 * 子计划之间很可能存在冗余 qual，因为一个顶层 WHERE qual 可能已用于生成
+		 * 多个不同的索引 qual。我们不会费很大力气去消除冗余，但会通过使用
+		 * list_concat_unique 消除明显的重复项。
 		 */
 		foreach(l, apath->bitmapquals)
 		{
@@ -3201,7 +3057,7 @@ create_bitmap_subplan(PlannerInfo *root, Path *bitmapqual,
 			subplans = lappend(subplans, subplan);
 			subquals = list_concat_unique(subquals, subqual);
 			subindexquals = list_concat_unique(subindexquals, subindexqual);
-			/* Duplicates in indexECs aren't worth getting rid of */
+			/* indexECs 中的重复项不值得费力去除 */
 			subindexECs = list_concat(subindexECs, subindexEC);
 		}
 		plan = (Plan *) make_bitmap_and(subplans);
@@ -3227,13 +3083,10 @@ create_bitmap_subplan(PlannerInfo *root, Path *bitmapqual,
 		ListCell   *l;
 
 		/*
-		 * Here, we only detect qual-free subplans.  A qual-free subplan would
-		 * cause us to generate "... OR true ..."  which we may as well reduce
-		 * to just "true".  We do not try to eliminate redundant subclauses
-		 * because (a) it's not as likely as in the AND case, and (b) we might
-		 * well be working with hundreds or even thousands of OR conditions,
-		 * perhaps from a long IN list.  The performance of list_append_unique
-		 * would be unacceptable.
+		 * 此处仅检测不含 qual 的子计划。不含 qual 的子计划会导致生成
+		 * "... OR true ..."，我们不妨将其化简为 "true"。我们不尝试消除冗余子句，
+		 * 因为 (a) 它不像 AND 情况那样常见，且 (b) 我们可能正在处理数百甚至数千个
+		 * OR 条件，比如来自很长的 IN 列表。list_append_unique 的性能将不可接受。
 		 */
 		foreach(l, opath->bitmapquals)
 		{
@@ -3259,8 +3112,8 @@ create_bitmap_subplan(PlannerInfo *root, Path *bitmapqual,
 		}
 
 		/*
-		 * In the presence of ScalarArrayOpExpr quals, we might have built
-		 * BitmapOrPaths with just one subpath; don't add an OR step.
+		 * 在存在 ScalarArrayOpExpr qual 的情况下，可能已构建了仅有一个子路径的
+		 * BitmapOrPath；不要添加 OR 步骤。
 		 */
 		if (list_length(subplans) == 1)
 		{
@@ -3279,9 +3132,8 @@ create_bitmap_subplan(PlannerInfo *root, Path *bitmapqual,
 		}
 
 		/*
-		 * If there were constant-TRUE subquals, the OR reduces to constant
-		 * TRUE.  Also, avoid generating one-element ORs, which could happen
-		 * due to redundancy elimination or ScalarArrayOpExpr quals.
+		 * 如果存在常量 TRUE 子 qual，则 OR 化简为常量 TRUE。此外，避免生成单元素
+		 * OR，这可能由于冗余消除或 ScalarArrayOpExpr qual 而发生。
 		 */
 		if (const_true_subqual)
 			*qual = NIL;
@@ -3306,16 +3158,16 @@ create_bitmap_subplan(PlannerInfo *root, Path *bitmapqual,
 		List	   *subindexECs;
 		ListCell   *l;
 
-		/* Use the regular indexscan plan build machinery... */
+		/* 使用常规的索引扫描计划构建机制... */
 		iscan = castNode(IndexScan,
 						 create_indexscan_plan(root, ipath,
 											   NIL, NIL, false));
-		/* then convert to a bitmap indexscan */
+		/* 然后转换为位图索引扫描 */
 		plan = (Plan *) make_bitmap_indexscan(iscan->scan.scanrelid,
 											  iscan->indexid,
 											  iscan->indexqual,
 											  iscan->indexqualorig);
-		/* and set its cost/width fields appropriately */
+		/* 并适当设置其代价/宽度字段 */
 		plan->startup_cost = 0.0;
 		plan->total_cost = ipath->indextotalcost;
 		plan->plan_rows =
@@ -3323,7 +3175,7 @@ create_bitmap_subplan(PlannerInfo *root, Path *bitmapqual,
 		plan->plan_width = 0;	/* meaningless */
 		plan->parallel_aware = false;
 		plan->parallel_safe = ipath->path.parallel_safe;
-		/* Extract original index clauses, actual index quals, relevant ECs */
+		/* 提取原始索引子句、实际索引 qual 和相关 EC */
 		subquals = NIL;
 		subindexquals = NIL;
 		subindexECs = NIL;
@@ -3339,16 +3191,14 @@ create_bitmap_subplan(PlannerInfo *root, Path *bitmapqual,
 			if (rinfo->parent_ec)
 				subindexECs = lappend(subindexECs, rinfo->parent_ec);
 		}
-		/* We can add any index predicate conditions, too */
+		/* 也可以添加任何索引谓词条件 */
 		foreach(l, ipath->indexinfo->indpred)
 		{
 			Expr	   *pred = (Expr *) lfirst(l);
 
 			/*
-			 * We know that the index predicate must have been implied by the
-			 * query condition as a whole, but it may or may not be implied by
-			 * the conditions that got pushed into the bitmapqual.  Avoid
-			 * generating redundant conditions.
+			 * 我们知道索引谓词必定由整个查询条件所蕴含，但它可能由也可能不由下推到
+			 * bitmapqual 中的条件所蕴含。避免生成冗余条件。
 			 */
 			if (!predicate_implied_by(list_make1(pred), subquals, false))
 			{
@@ -3363,7 +3213,7 @@ create_bitmap_subplan(PlannerInfo *root, Path *bitmapqual,
 	else
 	{
 		elog(ERROR, "unrecognized node type: %d", nodeTag(bitmapqual));
-		plan = NULL;			/* keep compiler quiet */
+		plan = NULL;			/* 避免编译器告警 */
 	}
 
 	return plan;
@@ -3371,8 +3221,8 @@ create_bitmap_subplan(PlannerInfo *root, Path *bitmapqual,
 
 /*
  * create_tidscan_plan
- *	 Returns a tidscan plan for the base relation scanned by 'best_path'
- *	 with restriction clauses 'scan_clauses' and targetlist 'tlist'.
+ * 	 为 'best_path' 所扫描的基关系返回 TID 扫描计划，带有约束子句
+ * 	 'scan_clauses' 和目标列表 'tlist'。
  */
 static TidScan *
 create_tidscan_plan(PlannerInfo *root, TidPath *best_path,
@@ -3382,28 +3232,25 @@ create_tidscan_plan(PlannerInfo *root, TidPath *best_path,
 	Index		scan_relid = best_path->path.parent->relid;
 	List	   *tidquals = best_path->tidquals;
 
-	/* it should be a base rel... */
+	/* 应为基关系... */
 	Assert(scan_relid > 0);
 	Assert(best_path->path.parent->rtekind == RTE_RELATION);
 
 	/*
-	 * The qpqual list must contain all restrictions not enforced by the
-	 * tidquals list.  Since tidquals has OR semantics, we have to be careful
-	 * about matching it up to scan_clauses.  It's convenient to handle the
-	 * single-tidqual case separately from the multiple-tidqual case.  In the
-	 * single-tidqual case, we look through the scan_clauses while they are
-	 * still in RestrictInfo form, and drop any that are redundant with the
-	 * tidqual.
+	 * qpqual 列表必须包含 tidquals 列表未强制执行的所有约束。由于 tidquals
+	 * 具有 OR 语义，在将其与 scan_clauses 匹配时必须小心。将单个 tidqual
+	 * 的情况与多个 tidqual 的情况分开处理比较方便。在单个 tidqual 的情况下，
+	 * 我们在 scan_clauses 仍处于 RestrictInfo 形式时遍历它，并丢弃任何与该
+	 * tidqual 冗余的子句。
 	 *
-	 * In normal cases simple pointer equality checks will be enough to spot
-	 * duplicate RestrictInfos, so we try that first.
+	 * 在正常情况下，简单的指针相等检查足以发现重复的 RestrictInfo，因此我们
+	 * 先尝试它。
 	 *
-	 * Another common case is that a scan_clauses entry is generated from the
-	 * same EquivalenceClass as some tidqual, and is therefore redundant with
-	 * it, though not equal.
+	 * 另一种常见情况是，某个 scan_clauses 条目与某个 tidqual 由同一
+	 * EquivalenceClass 生成，因此尽管不相等，但与其冗余。
 	 *
-	 * Unlike indexpaths, we don't bother with predicate_implied_by(); the
-	 * number of cases where it could win are pretty small.
+	 * 与索引路径不同，我们不费心调用 predicate_implied_by()；它能发挥作用的
+	 * 情况相当少。
 	 */
 	if (list_length(tidquals) == 1)
 	{
@@ -3415,39 +3262,36 @@ create_tidscan_plan(PlannerInfo *root, TidPath *best_path,
 			RestrictInfo *rinfo = lfirst_node(RestrictInfo, l);
 
 			if (rinfo->pseudoconstant)
-				continue;		/* we may drop pseudoconstants here */
+				continue;		/* 此处可能会丢弃伪常量 */
 			if (list_member_ptr(tidquals, rinfo))
-				continue;		/* simple duplicate */
+				continue;		/* 简单重复 */
 			if (is_redundant_derived_clause(rinfo, tidquals))
-				continue;		/* derived from same EquivalenceClass */
+				continue;		/* 由同一 EquivalenceClass 派生 */
 			qpqual = lappend(qpqual, rinfo);
 		}
 		scan_clauses = qpqual;
 	}
 
-	/* Sort clauses into best execution order */
+	/* 按最优执行顺序排序子句 */
 	scan_clauses = order_qual_clauses(root, scan_clauses);
 
-	/* Reduce RestrictInfo lists to bare expressions; ignore pseudoconstants */
+	/* 将 RestrictInfo 列表简化为裸表达式；忽略伪常量 */
 	tidquals = extract_actual_clauses(tidquals, false);
 	scan_clauses = extract_actual_clauses(scan_clauses, false);
 
 	/*
-	 * If we have multiple tidquals, it's more convenient to remove duplicate
-	 * scan_clauses after stripping the RestrictInfos.  In this situation,
-	 * because the tidquals represent OR sub-clauses, they could not have come
-	 * from EquivalenceClasses so we don't have to worry about matching up
-	 * non-identical clauses.  On the other hand, because tidpath.c will have
-	 * extracted those sub-clauses from some OR clause and built its own list,
-	 * we will certainly not have pointer equality to any scan clause.  So
-	 * convert the tidquals list to an explicit OR clause and see if we can
-	 * match it via equal() to any scan clause.
+	 * 如果有多个 tidqual，在剥离 RestrictInfo 后移除重复的 scan_clauses 更
+	 * 方便。在这种情况下，由于 tidquals 表示 OR 子句，它们不可能来自
+	 * EquivalenceClass，因此无需担心匹配不完全相同的子句。另一方面，因为
+	 * tidpath.c 会从某个 OR 子句中提取这些子句并构建自己的列表，所以我们肯定
+	 * 不会有与任何扫描子句指针相等的情况。因此，将 tidquals 列表转换为显式 OR
+	 * 子句，看看能否通过 equal() 与任何扫描子句匹配。
 	 */
 	if (list_length(tidquals) > 1)
 		scan_clauses = list_difference(scan_clauses,
 									   list_make1(make_orclause(tidquals)));
 
-	/* Replace any outer-relation variables with nestloop params */
+	/* 用 nestloop 参数替换任何外层关系变量 */
 	if (best_path->path.param_info)
 	{
 		tidquals = (List *)
@@ -3468,8 +3312,8 @@ create_tidscan_plan(PlannerInfo *root, TidPath *best_path,
 
 /*
  * create_tidrangescan_plan
- *	 Returns a tidrangescan plan for the base relation scanned by 'best_path'
- *	 with restriction clauses 'scan_clauses' and targetlist 'tlist'.
+ * 	 为 'best_path' 所扫描的基关系返回 TID 范围扫描计划，带有约束子句
+ * 	 'scan_clauses' 和目标列表 'tlist'。
  */
 static TidRangeScan *
 create_tidrangescan_plan(PlannerInfo *root, TidRangePath *best_path,
@@ -3479,14 +3323,13 @@ create_tidrangescan_plan(PlannerInfo *root, TidRangePath *best_path,
 	Index		scan_relid = best_path->path.parent->relid;
 	List	   *tidrangequals = best_path->tidrangequals;
 
-	/* it should be a base rel... */
+	/* 应为基关系... */
 	Assert(scan_relid > 0);
 	Assert(best_path->path.parent->rtekind == RTE_RELATION);
 
 	/*
-	 * The qpqual list must contain all restrictions not enforced by the
-	 * tidrangequals list.  tidrangequals has AND semantics, so we can simply
-	 * remove any qual that appears in it.
+	 * qpqual 列表必须包含 tidrangequals 列表未强制执行的所有约束。
+	 * tidrangequals 具有 AND 语义，因此只需移除出现在其中的任何 qual 即可。
 	 */
 	{
 		List	   *qpqual = NIL;
@@ -3497,22 +3340,22 @@ create_tidrangescan_plan(PlannerInfo *root, TidRangePath *best_path,
 			RestrictInfo *rinfo = lfirst_node(RestrictInfo, l);
 
 			if (rinfo->pseudoconstant)
-				continue;		/* we may drop pseudoconstants here */
+				continue;		/* 此处可能会丢弃伪常量 */
 			if (list_member_ptr(tidrangequals, rinfo))
-				continue;		/* simple duplicate */
+				continue;		/* 简单重复 */
 			qpqual = lappend(qpqual, rinfo);
 		}
 		scan_clauses = qpqual;
 	}
 
-	/* Sort clauses into best execution order */
+	/* 按最优执行顺序排序子句 */
 	scan_clauses = order_qual_clauses(root, scan_clauses);
 
-	/* Reduce RestrictInfo lists to bare expressions; ignore pseudoconstants */
+	/* 将 RestrictInfo 列表简化为裸表达式；忽略伪常量 */
 	tidrangequals = extract_actual_clauses(tidrangequals, false);
 	scan_clauses = extract_actual_clauses(scan_clauses, false);
 
-	/* Replace any outer-relation variables with nestloop params */
+	/* 用 nestloop 参数替换任何外层关系变量 */
 	if (best_path->path.param_info)
 	{
 		tidrangequals = (List *)
@@ -3533,8 +3376,8 @@ create_tidrangescan_plan(PlannerInfo *root, TidRangePath *best_path,
 
 /*
  * create_subqueryscan_plan
- *	 Returns a subqueryscan plan for the base relation scanned by 'best_path'
- *	 with restriction clauses 'scan_clauses' and targetlist 'tlist'.
+ * 	 为 'best_path' 所扫描的基关系返回子查询扫描计划，带有约束子句
+ * 	 'scan_clauses' 和目标列表 'tlist'。
  */
 static SubqueryScan *
 create_subqueryscan_plan(PlannerInfo *root, SubqueryScanPath *best_path,
@@ -3545,32 +3388,30 @@ create_subqueryscan_plan(PlannerInfo *root, SubqueryScanPath *best_path,
 	Index		scan_relid = rel->relid;
 	Plan	   *subplan;
 
-	/* it should be a subquery base rel... */
+	/* 应为子查询基关系... */
 	Assert(scan_relid > 0);
 	Assert(rel->rtekind == RTE_SUBQUERY);
 
 	/*
-	 * Recursively create Plan from Path for subquery.  Since we are entering
-	 * a different planner context (subroot), recurse to create_plan not
-	 * create_plan_recurse.
+	 * 递归地从子查询的 Path 创建 Plan。由于正在进入不同的规划器上下文
+	 * （subroot），因此递归调用 create_plan 而不是 create_plan_recurse。
 	 */
 	subplan = create_plan(rel->subroot, best_path->subpath);
 
-	/* Sort clauses into best execution order */
+	/* 按最优执行顺序排序子句 */
 	scan_clauses = order_qual_clauses(root, scan_clauses);
 
-	/* Reduce RestrictInfo list to bare expressions; ignore pseudoconstants */
+	/* 将 RestrictInfo 列表简化为裸表达式；忽略伪常量 */
 	scan_clauses = extract_actual_clauses(scan_clauses, false);
 
 	/*
-	 * Replace any outer-relation variables with nestloop params.
+	 * 用 nestloop 参数替换任何外层关系变量。
 	 *
-	 * We must provide nestloop params for both lateral references of the
-	 * subquery and outer vars in the scan_clauses.  It's better to assign the
-	 * former first, because that code path requires specific param IDs, while
-	 * replace_nestloop_params can adapt to the IDs assigned by
-	 * process_subquery_nestloop_params.  This avoids possibly duplicating
-	 * nestloop params when the same Var is needed for both reasons.
+	 * 我们必须同时为子查询的横向引用以及 scan_clauses 中的外层 Var 提供
+	 * nestloop 参数。最好先分配前者，因为该代码路径需要特定的参数 ID，而
+	 * replace_nestloop_params 可以适应 process_subquery_nestloop_params
+	 * 分配的 ID。当同一个 Var 因两个原因都需要时，这可避免可能重复分配
+	 * nestloop 参数。
 	 */
 	if (best_path->path.param_info)
 	{
@@ -3592,8 +3433,8 @@ create_subqueryscan_plan(PlannerInfo *root, SubqueryScanPath *best_path,
 
 /*
  * create_functionscan_plan
- *	 Returns a functionscan plan for the base relation scanned by 'best_path'
- *	 with restriction clauses 'scan_clauses' and targetlist 'tlist'.
+ * 	 为 'best_path' 所扫描的基关系返回函数扫描计划，带有约束子句
+ * 	 'scan_clauses' 和目标列表 'tlist'。
  */
 static FunctionScan *
 create_functionscan_plan(PlannerInfo *root, Path *best_path,
@@ -3604,24 +3445,24 @@ create_functionscan_plan(PlannerInfo *root, Path *best_path,
 	RangeTblEntry *rte;
 	List	   *functions;
 
-	/* it should be a function base rel... */
+	/* 应为函数基关系... */
 	Assert(scan_relid > 0);
 	rte = planner_rt_fetch(scan_relid, root);
 	Assert(rte->rtekind == RTE_FUNCTION);
 	functions = rte->functions;
 
-	/* Sort clauses into best execution order */
+	/* 按最优执行顺序排序子句 */
 	scan_clauses = order_qual_clauses(root, scan_clauses);
 
-	/* Reduce RestrictInfo list to bare expressions; ignore pseudoconstants */
+	/* 将 RestrictInfo 列表简化为裸表达式；忽略伪常量 */
 	scan_clauses = extract_actual_clauses(scan_clauses, false);
 
-	/* Replace any outer-relation variables with nestloop params */
+	/* 用 nestloop 参数替换任何外层关系变量 */
 	if (best_path->param_info)
 	{
 		scan_clauses = (List *)
 			replace_nestloop_params(root, (Node *) scan_clauses);
-		/* The function expressions could contain nestloop params, too */
+		/* 函数表达式也可能包含 nestloop 参数 */
 		functions = (List *) replace_nestloop_params(root, (Node *) functions);
 	}
 
@@ -3635,8 +3476,8 @@ create_functionscan_plan(PlannerInfo *root, Path *best_path,
 
 /*
  * create_tablefuncscan_plan
- *	 Returns a tablefuncscan plan for the base relation scanned by 'best_path'
- *	 with restriction clauses 'scan_clauses' and targetlist 'tlist'.
+ * 	 为 'best_path' 所扫描的基关系返回 tablefunc 扫描计划，带有约束子句
+ * 	 'scan_clauses' 和目标列表 'tlist'。
  */
 static TableFuncScan *
 create_tablefuncscan_plan(PlannerInfo *root, Path *best_path,
@@ -3647,24 +3488,24 @@ create_tablefuncscan_plan(PlannerInfo *root, Path *best_path,
 	RangeTblEntry *rte;
 	TableFunc  *tablefunc;
 
-	/* it should be a function base rel... */
+	/* 应为函数基关系... */
 	Assert(scan_relid > 0);
 	rte = planner_rt_fetch(scan_relid, root);
 	Assert(rte->rtekind == RTE_TABLEFUNC);
 	tablefunc = rte->tablefunc;
 
-	/* Sort clauses into best execution order */
+	/* 按最优执行顺序排序子句 */
 	scan_clauses = order_qual_clauses(root, scan_clauses);
 
-	/* Reduce RestrictInfo list to bare expressions; ignore pseudoconstants */
+	/* 将 RestrictInfo 列表简化为裸表达式；忽略伪常量 */
 	scan_clauses = extract_actual_clauses(scan_clauses, false);
 
-	/* Replace any outer-relation variables with nestloop params */
+	/* 用 nestloop 参数替换任何外层关系变量 */
 	if (best_path->param_info)
 	{
 		scan_clauses = (List *)
 			replace_nestloop_params(root, (Node *) scan_clauses);
-		/* The function expressions could contain nestloop params, too */
+		/* 函数表达式也可能包含 nestloop 参数 */
 		tablefunc = (TableFunc *) replace_nestloop_params(root, (Node *) tablefunc);
 	}
 
@@ -3678,8 +3519,8 @@ create_tablefuncscan_plan(PlannerInfo *root, Path *best_path,
 
 /*
  * create_valuesscan_plan
- *	 Returns a valuesscan plan for the base relation scanned by 'best_path'
- *	 with restriction clauses 'scan_clauses' and targetlist 'tlist'.
+ * 	 为 'best_path' 所扫描的基关系返回值扫描计划，带有约束子句
+ * 	 'scan_clauses' 和目标列表 'tlist'。
  */
 static ValuesScan *
 create_valuesscan_plan(PlannerInfo *root, Path *best_path,
@@ -3690,24 +3531,24 @@ create_valuesscan_plan(PlannerInfo *root, Path *best_path,
 	RangeTblEntry *rte;
 	List	   *values_lists;
 
-	/* it should be a values base rel... */
+	/* 应为值基关系... */
 	Assert(scan_relid > 0);
 	rte = planner_rt_fetch(scan_relid, root);
 	Assert(rte->rtekind == RTE_VALUES);
 	values_lists = rte->values_lists;
 
-	/* Sort clauses into best execution order */
+	/* 按最优执行顺序排序子句 */
 	scan_clauses = order_qual_clauses(root, scan_clauses);
 
-	/* Reduce RestrictInfo list to bare expressions; ignore pseudoconstants */
+	/* 将 RestrictInfo 列表简化为裸表达式；忽略伪常量 */
 	scan_clauses = extract_actual_clauses(scan_clauses, false);
 
-	/* Replace any outer-relation variables with nestloop params */
+	/* 用 nestloop 参数替换任何外层关系变量 */
 	if (best_path->param_info)
 	{
 		scan_clauses = (List *)
 			replace_nestloop_params(root, (Node *) scan_clauses);
-		/* The values lists could contain nestloop params, too */
+		/* values 列表也可能包含 nestloop 参数 */
 		values_lists = (List *)
 			replace_nestloop_params(root, (Node *) values_lists);
 	}
@@ -3722,8 +3563,8 @@ create_valuesscan_plan(PlannerInfo *root, Path *best_path,
 
 /*
  * create_ctescan_plan
- *	 Returns a ctescan plan for the base relation scanned by 'best_path'
- *	 with restriction clauses 'scan_clauses' and targetlist 'tlist'.
+ * 	 为 'best_path' 所扫描的基关系返回 CTE 扫描计划，带有约束子句
+ * 	 'scan_clauses' 和目标列表 'tlist'。
  */
 static CteScan *
 create_ctescan_plan(PlannerInfo *root, Path *best_path,
@@ -3746,21 +3587,20 @@ create_ctescan_plan(PlannerInfo *root, Path *best_path,
 	Assert(!rte->self_reference);
 
 	/*
-	 * Find the referenced CTE, and locate the SubPlan previously made for it.
+	 * 查找被引用的 CTE，并定位之前为它创建的 SubPlan。
 	 */
 	levelsup = rte->ctelevelsup;
 	cteroot = root;
 	while (levelsup-- > 0)
 	{
 		cteroot = cteroot->parent_root;
-		if (!cteroot)			/* shouldn't happen */
+		if (!cteroot)			/* 不应发生 */
 			elog(ERROR, "bad levelsup for CTE \"%s\"", rte->ctename);
 	}
 
 	/*
-	 * Note: cte_plan_ids can be shorter than cteList, if we are still working
-	 * on planning the CTEs (ie, this is a side-reference from another CTE).
-	 * So we mustn't use forboth here.
+	 * 注意：如果仍在规划这些 CTE（即这是来自另一个 CTE 的横向引用），
+	 * cte_plan_ids 的长度可能短于 cteList。因此此处不得使用 forboth。
 	 */
 	ndx = 0;
 	foreach(lc, cteroot->parse->cteList)
@@ -3771,7 +3611,7 @@ create_ctescan_plan(PlannerInfo *root, Path *best_path,
 			break;
 		ndx++;
 	}
-	if (lc == NULL)				/* shouldn't happen */
+	if (lc == NULL)				/* 不应发生 */
 		elog(ERROR, "could not find CTE \"%s\"", rte->ctename);
 	if (ndx >= list_length(cteroot->cte_plan_ids))
 		elog(ERROR, "could not find plan for CTE \"%s\"", rte->ctename);
@@ -3784,22 +3624,21 @@ create_ctescan_plan(PlannerInfo *root, Path *best_path,
 		if (ctesplan->plan_id == plan_id)
 			break;
 	}
-	if (lc == NULL)				/* shouldn't happen */
+	if (lc == NULL)				/* 不应发生 */
 		elog(ERROR, "could not find plan for CTE \"%s\"", rte->ctename);
 
 	/*
-	 * We need the CTE param ID, which is the sole member of the SubPlan's
-	 * setParam list.
+	 * 需要 CTE 参数 ID，它是 SubPlan 的 setParam 列表中的唯一成员。
 	 */
 	cte_param_id = linitial_int(ctesplan->setParam);
 
-	/* Sort clauses into best execution order */
+	/* 按最优执行顺序排序子句 */
 	scan_clauses = order_qual_clauses(root, scan_clauses);
 
-	/* Reduce RestrictInfo list to bare expressions; ignore pseudoconstants */
+	/* 将 RestrictInfo 列表简化为裸表达式；忽略伪常量 */
 	scan_clauses = extract_actual_clauses(scan_clauses, false);
 
-	/* Replace any outer-relation variables with nestloop params */
+	/* 用 nestloop 参数替换任何外层关系变量 */
 	if (best_path->param_info)
 	{
 		scan_clauses = (List *)
@@ -3816,9 +3655,8 @@ create_ctescan_plan(PlannerInfo *root, Path *best_path,
 
 /*
  * create_namedtuplestorescan_plan
- *	 Returns a tuplestorescan plan for the base relation scanned by
- *	'best_path' with restriction clauses 'scan_clauses' and targetlist
- *	'tlist'.
+ * 	 为 'best_path' 所扫描的基关系返回 tuplestore 扫描计划，带有约束子句
+ * 	 'scan_clauses' 和目标列表 'tlist'。
  */
 static NamedTuplestoreScan *
 create_namedtuplestorescan_plan(PlannerInfo *root, Path *best_path,
@@ -3832,13 +3670,13 @@ create_namedtuplestorescan_plan(PlannerInfo *root, Path *best_path,
 	rte = planner_rt_fetch(scan_relid, root);
 	Assert(rte->rtekind == RTE_NAMEDTUPLESTORE);
 
-	/* Sort clauses into best execution order */
+	/* 按最优执行顺序排序子句 */
 	scan_clauses = order_qual_clauses(root, scan_clauses);
 
-	/* Reduce RestrictInfo list to bare expressions; ignore pseudoconstants */
+	/* 将 RestrictInfo 列表简化为裸表达式；忽略伪常量 */
 	scan_clauses = extract_actual_clauses(scan_clauses, false);
 
-	/* Replace any outer-relation variables with nestloop params */
+	/* 用 nestloop 参数替换任何外层关系变量 */
 	if (best_path->param_info)
 	{
 		scan_clauses = (List *)
@@ -3855,9 +3693,8 @@ create_namedtuplestorescan_plan(PlannerInfo *root, Path *best_path,
 
 /*
  * create_resultscan_plan
- *	 Returns a Result plan for the RTE_RESULT base relation scanned by
- *	'best_path' with restriction clauses 'scan_clauses' and targetlist
- *	'tlist'.
+ * 	 为 'best_path' 所扫描的 RTE_RESULT 基关系返回 Result 计划，带有约束
+ * 	 子句 'scan_clauses' 和目标列表 'tlist'。
  */
 static Result *
 create_resultscan_plan(PlannerInfo *root, Path *best_path,
@@ -3871,13 +3708,13 @@ create_resultscan_plan(PlannerInfo *root, Path *best_path,
 	rte = planner_rt_fetch(scan_relid, root);
 	Assert(rte->rtekind == RTE_RESULT);
 
-	/* Sort clauses into best execution order */
+	/* 按最优执行顺序排序子句 */
 	scan_clauses = order_qual_clauses(root, scan_clauses);
 
-	/* Reduce RestrictInfo list to bare expressions; ignore pseudoconstants */
+	/* 将 RestrictInfo 列表简化为裸表达式；忽略伪常量 */
 	scan_clauses = extract_actual_clauses(scan_clauses, false);
 
-	/* Replace any outer-relation variables with nestloop params */
+	/* 用 nestloop 参数替换任何外层关系变量 */
 	if (best_path->param_info)
 	{
 		scan_clauses = (List *)
@@ -3894,8 +3731,8 @@ create_resultscan_plan(PlannerInfo *root, Path *best_path,
 
 /*
  * create_worktablescan_plan
- *	 Returns a worktablescan plan for the base relation scanned by 'best_path'
- *	 with restriction clauses 'scan_clauses' and targetlist 'tlist'.
+ * 	 为 'best_path' 所扫描的基关系返回 worktable 扫描计划，带有约束子句
+ * 	 'scan_clauses' 和目标列表 'tlist'。
  */
 static WorkTableScan *
 create_worktablescan_plan(PlannerInfo *root, Path *best_path,
@@ -3913,31 +3750,30 @@ create_worktablescan_plan(PlannerInfo *root, Path *best_path,
 	Assert(rte->self_reference);
 
 	/*
-	 * We need to find the worktable param ID, which is in the plan level
-	 * that's processing the recursive UNION, which is one level *below* where
-	 * the CTE comes from.
+	 * 需要找到 worktable 参数 ID，它位于正在处理递归 UNION 的计划层级中，
+	 * 该层级比 CTE 来源所在的层级低 *一级*。
 	 */
 	levelsup = rte->ctelevelsup;
-	if (levelsup == 0)			/* shouldn't happen */
+	if (levelsup == 0)			/* 不应发生 */
 		elog(ERROR, "bad levelsup for CTE \"%s\"", rte->ctename);
 	levelsup--;
 	cteroot = root;
 	while (levelsup-- > 0)
 	{
 		cteroot = cteroot->parent_root;
-		if (!cteroot)			/* shouldn't happen */
+		if (!cteroot)			/* 不应发生 */
 			elog(ERROR, "bad levelsup for CTE \"%s\"", rte->ctename);
 	}
-	if (cteroot->wt_param_id < 0)	/* shouldn't happen */
+	if (cteroot->wt_param_id < 0)	/* 不应发生 */
 		elog(ERROR, "could not find param ID for CTE \"%s\"", rte->ctename);
 
-	/* Sort clauses into best execution order */
+	/* 按最优执行顺序排序子句 */
 	scan_clauses = order_qual_clauses(root, scan_clauses);
 
-	/* Reduce RestrictInfo list to bare expressions; ignore pseudoconstants */
+	/* 将 RestrictInfo 列表简化为裸表达式；忽略伪常量 */
 	scan_clauses = extract_actual_clauses(scan_clauses, false);
 
-	/* Replace any outer-relation variables with nestloop params */
+	/* 用 nestloop 参数替换任何外层关系变量 */
 	if (best_path->param_info)
 	{
 		scan_clauses = (List *)
@@ -3954,8 +3790,8 @@ create_worktablescan_plan(PlannerInfo *root, Path *best_path,
 
 /*
  * create_foreignscan_plan
- *	 Returns a foreignscan plan for the relation scanned by 'best_path'
- *	 with restriction clauses 'scan_clauses' and targetlist 'tlist'.
+ * 	 为 'best_path' 所扫描的关系返回外部扫描计划，带有约束子句
+ * 	 'scan_clauses' 和目标列表 'tlist'。
  */
 static ForeignScan *
 create_foreignscan_plan(PlannerInfo *root, ForeignPath *best_path,
@@ -3969,14 +3805,13 @@ create_foreignscan_plan(PlannerInfo *root, ForeignPath *best_path,
 
 	Assert(rel->fdwroutine != NULL);
 
-	/* transform the child path if any */
+	/* 转换子路径（如果有） */
 	if (best_path->fdw_outerpath)
 		outer_plan = create_plan_recurse(root, best_path->fdw_outerpath,
 										 CP_EXACT_TLIST);
 
 	/*
-	 * If we're scanning a base relation, fetch its OID.  (Irrelevant if
-	 * scanning a join relation.)
+	 * 如果正在扫描基关系，则获取其 OID。（如果扫描的是连接关系，则无关紧要。）
 	 */
 	if (scan_relid > 0)
 	{
@@ -3989,36 +3824,33 @@ create_foreignscan_plan(PlannerInfo *root, ForeignPath *best_path,
 	}
 
 	/*
-	 * Sort clauses into best execution order.  We do this first since the FDW
-	 * might have more info than we do and wish to adjust the ordering.
+	 * 按最优执行顺序排序子句。我们先执行此操作，因为 FDW 可能比我们拥有更多
+	 * 信息，并希望调整顺序。
 	 */
 	scan_clauses = order_qual_clauses(root, scan_clauses);
 
 	/*
-	 * Let the FDW perform its processing on the restriction clauses and
-	 * generate the plan node.  Note that the FDW might remove restriction
-	 * clauses that it intends to execute remotely, or even add more (if it
-	 * has selected some join clauses for remote use but also wants them
-	 * rechecked locally).
+	 * 让 FDW 对约束子句执行处理并生成计划节点。注意，FDW 可能会移除它打算
+	 * 远程执行的约束子句，甚至可能添加更多子句（如果它选择将某些连接子句用于
+	 * 远程执行，但也希望在本地重新检查它们）。
 	 */
 	scan_plan = rel->fdwroutine->GetForeignPlan(root, rel, rel_oid,
 												best_path,
 												tlist, scan_clauses,
 												outer_plan);
 
-	/* Copy cost data from Path to Plan; no need to make FDW do this */
+	/* 从 Path 复制代价数据到 Plan；无需让 FDW 执行此操作 */
 	copy_generic_path_info(&scan_plan->scan.plan, &best_path->path);
 
-	/* Copy user OID to access as; likewise no need to make FDW do this */
+	/* 复制访问时使用的用户 OID；同样无需让 FDW 执行此操作 */
 	scan_plan->checkAsUser = rel->userid;
 
-	/* Copy foreign server OID; likewise, no need to make FDW do this */
+	/* 复制外部服务器 OID；同样无需让 FDW 执行此操作 */
 	scan_plan->fs_server = rel->serverid;
 
 	/*
-	 * Likewise, copy the relids that are represented by this foreign scan. An
-	 * upper rel doesn't have relids set, but it covers all the relations
-	 * participating in the underlying scan/join, so use root->all_query_rels.
+	 * 同样，复制此外部扫描所代表的 relids。上层关系未设置 relids，但它覆盖
+	 * 参与底层扫描/连接的所有关系，因此使用 root->all_query_rels。
 	 */
 	if (rel->reloptkind == RELOPT_UPPER_REL)
 		scan_plan->fs_relids = root->all_query_rels;
@@ -4026,28 +3858,24 @@ create_foreignscan_plan(PlannerInfo *root, ForeignPath *best_path,
 		scan_plan->fs_relids = best_path->path.parent->relids;
 
 	/*
-	 * Join relid sets include relevant outer joins, but FDWs may need to know
-	 * which are the included base rels.  That's a bit tedious to get without
-	 * access to the plan-time data structures, so compute it here.
+	 * 连接 relid 集合包含相关的外连接，但 FDW 可能需要知道包含哪些基关系。
+	 * 在无法访问规划期数据结构的情况下获取该信息有些繁琐，因此在此处计算。
 	 */
 	scan_plan->fs_base_relids = bms_difference(scan_plan->fs_relids,
 											   root->outer_join_rels);
 
 	/*
-	 * If this is a foreign join, and to make it valid to push down we had to
-	 * assume that the current user is the same as some user explicitly named
-	 * in the query, mark the finished plan as depending on the current user.
+	 * 如果这是外部连接，且为了使下推合法我们必须假设当前用户与查询中显式命名
+	 * 的某个用户相同，则将完成的计划标记为依赖于当前用户。
 	 */
 	if (rel->useridiscurrent)
 		root->glob->dependsOnRole = true;
 
 	/*
-	 * Replace any outer-relation variables with nestloop params in the qual,
-	 * fdw_exprs and fdw_recheck_quals expressions.  We do this last so that
-	 * the FDW doesn't have to be involved.  (Note that parts of fdw_exprs or
-	 * fdw_recheck_quals could have come from join clauses, so doing this
-	 * beforehand on the scan_clauses wouldn't work.)  We assume
-	 * fdw_scan_tlist contains no such variables.
+	 * 在 qual、fdw_exprs 和 fdw_recheck_quals 表达式中用 nestloop 参数替换
+	 * 任何外层关系变量。我们最后执行此操作，以免 FDW 需要介入。（注意，
+	 * fdw_exprs 或 fdw_recheck_quals 的部分内容可能来自连接子句，因此提前在
+	 * scan_clauses 上执行此操作行不通。）假设 fdw_scan_tlist 不包含此类变量。
 	 */
 	if (best_path->path.param_info)
 	{
@@ -4061,13 +3889,11 @@ create_foreignscan_plan(PlannerInfo *root, ForeignPath *best_path,
 	}
 
 	/*
-	 * If rel is a base relation, detect whether any system columns are
-	 * requested from the rel.  (If rel is a join relation, rel->relid will be
-	 * 0, but there can be no Var with relid 0 in the rel's targetlist or the
-	 * restriction clauses, so we skip this in that case.  Note that any such
-	 * columns in base relations that were joined are assumed to be contained
-	 * in fdw_scan_tlist.)	This is a bit of a kluge and might go away
-	 * someday, so we intentionally leave it out of the API presented to FDWs.
+	 * 如果 rel 是基关系，则检测是否从该 rel 请求了任何系统列。（如果 rel 是
+	 * 连接关系，rel->relid 将为 0，但在该 rel 的目标列表或约束子句中不可能
+	 * 存在 relid 为 0 的 Var，因此在这种情况下跳过此检查。注意，假设已连接的
+	 * 基关系中的任何此类列都包含在 fdw_scan_tlist 中。）这有点像权宜之计，
+	 * 将来可能会移除，因此我们有意将其排除在向 FDW 提供的 API 之外。
 	 */
 	scan_plan->fsSystemCol = false;
 	if (scan_relid > 0)
@@ -4077,13 +3903,12 @@ create_foreignscan_plan(PlannerInfo *root, ForeignPath *best_path,
 		int			i;
 
 		/*
-		 * First, examine all the attributes needed for joins or final output.
-		 * Note: we must look at rel's targetlist, not the attr_needed data,
-		 * because attr_needed isn't computed for inheritance child rels.
+		 * 首先，检查连接或最终输出所需的所有属性。注意：必须查看 rel 的目标列表
+		 * 而非 attr_needed 数据，因为不会为继承子关系计算 attr_needed。
 		 */
 		pull_varattnos((Node *) rel->reltarget->exprs, scan_relid, &attrs_used);
 
-		/* Add all the attributes used by restriction clauses. */
+		/* 添加约束子句使用的所有属性。 */
 		foreach(lc, rel->baserestrictinfo)
 		{
 			RestrictInfo *rinfo = (RestrictInfo *) lfirst(lc);
@@ -4091,7 +3916,7 @@ create_foreignscan_plan(PlannerInfo *root, ForeignPath *best_path,
 			pull_varattnos((Node *) rinfo->clause, scan_relid, &attrs_used);
 		}
 
-		/* Now, are any system columns requested from rel? */
+		/* 现在，是否从 rel 请求了任何系统列？ */
 		for (i = FirstLowInvalidHeapAttributeNumber + 1; i < 0; i++)
 		{
 			if (bms_is_member(i - FirstLowInvalidHeapAttributeNumber, attrs_used))
@@ -4110,7 +3935,7 @@ create_foreignscan_plan(PlannerInfo *root, ForeignPath *best_path,
 /*
  * create_customscan_plan
  *
- * Transform a CustomPath into a Plan.
+ * 将 CustomPath 转换为 Plan。
  */
 static CustomScan *
 create_customscan_plan(PlannerInfo *root, CustomPath *best_path,
@@ -4121,7 +3946,7 @@ create_customscan_plan(PlannerInfo *root, CustomPath *best_path,
 	List	   *custom_plans = NIL;
 	ListCell   *lc;
 
-	/* Recursively transform child paths. */
+	/* 递归转换子路径。 */
 	foreach(lc, best_path->custom_paths)
 	{
 		Plan	   *plan = create_plan_recurse(root, (Path *) lfirst(lc),
@@ -4131,14 +3956,12 @@ create_customscan_plan(PlannerInfo *root, CustomPath *best_path,
 	}
 
 	/*
-	 * Sort clauses into the best execution order, although custom-scan
-	 * provider can reorder them again.
+	 * 按最优执行顺序排序子句，尽管自定义扫描提供程序可能会再次重排它们。
 	 */
 	scan_clauses = order_qual_clauses(root, scan_clauses);
 
 	/*
-	 * Invoke custom plan provider to create the Plan node represented by the
-	 * CustomPath.
+	 * 调用自定义计划提供程序来创建由 CustomPath 表示的 Plan 节点。
 	 */
 	cplan = castNode(CustomScan,
 					 best_path->methods->PlanCustomPath(root,
@@ -4149,21 +3972,18 @@ create_customscan_plan(PlannerInfo *root, CustomPath *best_path,
 														custom_plans));
 
 	/*
-	 * Copy cost data from Path to Plan; no need to make custom-plan providers
-	 * do this
+	 * 从 Path 复制代价数据到 Plan；无需让自定义计划提供程序执行此操作
 	 */
 	copy_generic_path_info(&cplan->scan.plan, &best_path->path);
 
-	/* Likewise, copy the relids that are represented by this custom scan */
+	/* 同样，复制此自定义扫描所代表的 relids */
 	cplan->custom_relids = best_path->path.parent->relids;
 
 	/*
-	 * Replace any outer-relation variables with nestloop params in the qual
-	 * and custom_exprs expressions.  We do this last so that the custom-plan
-	 * provider doesn't have to be involved.  (Note that parts of custom_exprs
-	 * could have come from join clauses, so doing this beforehand on the
-	 * scan_clauses wouldn't work.)  We assume custom_scan_tlist contains no
-	 * such variables.
+	 * 在 qual 和 custom_exprs 表达式中用 nestloop 参数替换任何外层关系变量。
+	 * 我们最后执行此操作，以免自定义计划提供程序需要介入。（注意，
+	 * custom_exprs 的部分内容可能来自连接子句，因此提前在 scan_clauses 上执行
+	 * 此操作行不通。）假设 custom_scan_tlist 不包含此类变量。
 	 */
 	if (best_path->path.param_info)
 	{
@@ -4179,8 +3999,7 @@ create_customscan_plan(PlannerInfo *root, CustomPath *best_path,
 
 /*****************************************************************************
  *
- *	JOIN METHODS
- *
+ * 	连接方法
  *****************************************************************************/
 
 static NestLoop *
@@ -4203,9 +4022,8 @@ create_nestloop_plan(PlannerInfo *root,
 	ListCell   *lc;
 
 	/*
-	 * If the inner path is parameterized by the topmost parent of the outer
-	 * rel rather than the outer rel itself, fix that.  (Nothing happens here
-	 * if it is not so parameterized.)
+	 * 如果内侧路径由外侧关系的最顶层父关系而非外侧关系本身参数化，则修正该
+	 * 参数化。（如果未以此方式参数化，此处不会发生任何操作。）
 	 */
 	best_path->jpath.innerjoinpath =
 		reparameterize_path_by_child(root,
@@ -4213,20 +4031,18 @@ create_nestloop_plan(PlannerInfo *root,
 									 best_path->jpath.outerjoinpath->parent);
 
 	/*
-	 * Failure here probably means that reparameterize_path_by_child() is not
-	 * in sync with path_is_reparameterizable_by_child().
+	 * 此处失败可能意味着 reparameterize_path_by_child() 与
+	 * path_is_reparameterizable_by_child() 不一致。
 	 */
 	Assert(best_path->jpath.innerjoinpath != NULL);
 
-	/* NestLoop can project, so no need to be picky about child tlists */
+	/* NestLoop 可以执行投影，因此无需对子节点 tlist 过于挑剔 */
 	outer_plan = create_plan_recurse(root, best_path->jpath.outerjoinpath, 0);
 
 	/*
-	 * Include the outer relids in curOuterRels while building the inner side.
-	 * If the outer rel is a child rel, also include its top parent's relids.
-	 * We need both forms, since Vars in the inner side refer to the child rel
-	 * while PlaceHolderInfo.ph_eval_at is expressed in terms of top parent
-	 * rels.
+	 * 构建内侧时，将外侧 relids 包含在 curOuterRels 中。如果外侧关系是子关系，
+	 * 也包含其顶层父关系的 relids。两种形式都需要，因为内侧中的 Var 引用子关系，
+	 * 而 PlaceHolderInfo.ph_eval_at 是用顶层父关系表示的。
 	 */
 	outerrelids = best_path->jpath.outerjoinpath->parent->relids;
 	if (best_path->jpath.outerjoinpath->parent->top_parent_relids)
@@ -4236,15 +4052,15 @@ create_nestloop_plan(PlannerInfo *root,
 
 	inner_plan = create_plan_recurse(root, best_path->jpath.innerjoinpath, 0);
 
-	/* Restore curOuterRels */
+	/* 恢复 curOuterRels */
 	bms_free(root->curOuterRels);
 	root->curOuterRels = saveOuterRels;
 
-	/* Sort join qual clauses into best execution order */
+	/* 按最优执行顺序排序连接 qual 子句 */
 	joinrestrictclauses = order_qual_clauses(root, joinrestrictclauses);
 
-	/* Get the join qual clauses (in plain expression form) */
-	/* Any pseudoconstant clauses are ignored here */
+	/* 获取连接 qual 子句（普通表达式形式） */
+	/* 此处忽略任何伪常量子句 */
 	if (IS_OUTER_JOIN(best_path->jpath.jointype))
 	{
 		extract_actual_join_clauses(joinrestrictclauses,
@@ -4253,12 +4069,12 @@ create_nestloop_plan(PlannerInfo *root,
 	}
 	else
 	{
-		/* We can treat all clauses alike for an inner join */
+		/* 对于内连接，可以一视同仁地处理所有子句 */
 		joinclauses = extract_actual_clauses(joinrestrictclauses, false);
 		otherclauses = NIL;
 	}
 
-	/* Replace any outer-relation variables with nestloop params */
+	/* 用 nestloop 参数替换任何外层关系变量 */
 	if (best_path->jpath.path.param_info)
 	{
 		joinclauses = (List *)
@@ -4268,11 +4084,9 @@ create_nestloop_plan(PlannerInfo *root,
 	}
 
 	/*
-	 * The required-outer set may contain child rels if this path has been
-	 * reparameterized by an upper child join.  Include their top parents'
-	 * relids too, so that we can match both Vars referring to the child rels
-	 * and PlaceHolderVars whose PlaceHolderInfo.ph_eval_at is expressed in
-	 * terms of top parent rels.
+	 * 如果此路径已由上层子连接重新参数化，则 required-outer 集合可能包含
+	 * 子关系。也包含它们的顶层父关系的 relids，以便同时匹配引用子关系的 Var
+	 * 和 PlaceHolderInfo.ph_eval_at 以顶层父关系表示的 PlaceHolderVar。
 	 */
 	req_outer = PATH_REQ_OUTER((Path *) best_path);
 	if (req_outer)
@@ -4289,21 +4103,18 @@ create_nestloop_plan(PlannerInfo *root,
 	}
 
 	/*
-	 * Identify any nestloop parameters that should be supplied by this join
-	 * node, and remove them from root->curOuterParams.
+	 * 识别应由此连接节点提供的任何 nestloop 参数，并将它们从
+	 * root->curOuterParams 中移除。
 	 */
 	nestParams = identify_current_nestloop_params(root, outerrelids, req_outer);
 
 	/*
-	 * While nestloop parameters that are Vars had better be available from
-	 * the outer_plan already, there are edge cases where nestloop parameters
-	 * that are PHVs won't be.  In such cases we must add them to the
-	 * outer_plan's tlist, since the executor's NestLoopParam machinery
-	 * requires the params to be simple outer-Var references to that tlist.
-	 * (This is cheating a little bit, because the outer path's required-outer
-	 * relids might not be enough to allow evaluating such a PHV.  But in
-	 * practice, if we could have evaluated the PHV at the nestloop node, we
-	 * can do so in the outer plan too.)
+	 * 虽然作为 Var 的 nestloop 参数最好已经能从 outer_plan 获取，但在某些边缘
+	 * 情况下，作为 PHV 的 nestloop 参数可能不可用。在这些情况下，必须将它们
+	 * 添加到 outer_plan 的 tlist 中，因为执行器的 NestLoopParam 机制要求参数
+	 * 是对该 tlist 的简单外层 Var 引用。（这稍微有点作弊，因为外侧路径的
+	 * required-outer relids 可能不足以允许对这样的 PHV 求值。但实际上，如果
+	 * 我们能在嵌套循环节点上对该 PHV 求值，那么在外侧计划中也能这样做。）
 	 */
 	outer_tlist = outer_plan->targetlist;
 	outer_parallel_safe = outer_plan->parallel_safe;
@@ -4314,34 +4125,32 @@ create_nestloop_plan(PlannerInfo *root,
 		TargetEntry *tle;
 
 		if (IsA(nlp->paramval, Var))
-			continue;			/* nothing to do for simple Vars */
-		/* Otherwise it must be a PHV */
+			continue;			/* 对于简单 Var 无需执行任何操作 */
+		/* 否则它必定是 PHV */
 		phv = castNode(PlaceHolderVar, nlp->paramval);
 
 		if (tlist_member((Expr *) phv, outer_tlist))
-			continue;			/* already available */
+			continue;			/* 已经可用 */
 
 		/*
-		 * It's possible that nestloop parameter PHVs selected to evaluate
-		 * here contain references to surviving root->curOuterParams items
-		 * (that is, they reference values that will be supplied by some
-		 * higher-level nestloop).  Those need to be converted to Params now.
-		 * Note: it's safe to do this after the tlist_member() check, because
-		 * equal() won't pay attention to phv->phexpr.
+		 * 选定在此处求值的 nestloop 参数 PHV 可能包含对剩余 root->curOuterParams
+		 * 项的引用（即它们引用将由某个更高层嵌套循环提供的值）。这些引用现在需要
+		 * 转换为 Param。注意：在 tlist_member() 检查之后执行此操作是安全的，因为
+		 * equal() 不会关注 phv->phexpr。
 		 */
 		phv->phexpr = (Expr *) replace_nestloop_params(root,
 													   (Node *) phv->phexpr);
 
-		/* Make a shallow copy of outer_tlist, if we didn't already */
+		/* 如果尚未创建，则为 outer_tlist 创建一个浅副本 */
 		if (outer_tlist == outer_plan->targetlist)
 			outer_tlist = list_copy(outer_tlist);
-		/* ... and add the needed expression */
+		/* ... 并添加所需的表达式 */
 		tle = makeTargetEntry((Expr *) copyObject(phv),
 							  list_length(outer_tlist) + 1,
 							  NULL,
 							  true);
 		outer_tlist = lappend(outer_tlist, tle);
-		/* ... and track whether tlist is (still) parallel-safe */
+		/* ... 并跟踪 tlist 是否（仍然）是并行安全的 */
 		if (outer_parallel_safe)
 			outer_parallel_safe = is_parallel_safe(root, (Node *) phv);
 	}
@@ -4349,7 +4158,7 @@ create_nestloop_plan(PlannerInfo *root,
 		outer_plan = change_plan_targetlist(outer_plan, outer_tlist,
 											outer_parallel_safe);
 
-	/* And finally, we can build the join plan node */
+	/* 最后，可以构建连接计划节点 */
 	join_plan = make_nestloop(tlist,
 							  joinclauses,
 							  otherclauses,
@@ -4392,10 +4201,8 @@ create_mergejoin_plan(PlannerInfo *root,
 	Path	   *inner_path = best_path->jpath.innerjoinpath;
 
 	/*
-	 * MergeJoin can project, so we don't have to demand exact tlists from the
-	 * inputs.  However, if we're intending to sort an input's result, it's
-	 * best to request a small tlist so we aren't sorting more data than
-	 * necessary.
+	 * MergeJoin 可以执行投影，因此无需向输入要求精确 tlist。不过，如果打算
+	 * 对某个输入的结果进行排序，最好请求窄 tlist，以免排序不必要的数据。
 	 */
 	outer_plan = create_plan_recurse(root, best_path->jpath.outerjoinpath,
 									 (best_path->outersortkeys != NIL) ? CP_SMALL_TLIST : 0);
@@ -4403,12 +4210,12 @@ create_mergejoin_plan(PlannerInfo *root,
 	inner_plan = create_plan_recurse(root, best_path->jpath.innerjoinpath,
 									 (best_path->innersortkeys != NIL) ? CP_SMALL_TLIST : 0);
 
-	/* Sort join qual clauses into best execution order */
-	/* NB: do NOT reorder the mergeclauses */
+	/* 按最优执行顺序排序连接 qual 子句 */
+	/* 注意：不要重排 mergeclauses */
 	joinclauses = order_qual_clauses(root, best_path->jpath.joinrestrictinfo);
 
-	/* Get the join qual clauses (in plain expression form) */
-	/* Any pseudoconstant clauses are ignored here */
+	/* 获取连接 qual 子句（普通表达式形式） */
+	/* 此处忽略任何伪常量子句 */
 	if (IS_OUTER_JOIN(best_path->jpath.jointype))
 	{
 		extract_actual_join_clauses(joinclauses,
@@ -4417,21 +4224,21 @@ create_mergejoin_plan(PlannerInfo *root,
 	}
 	else
 	{
-		/* We can treat all clauses alike for an inner join */
+		/* 对于内连接，可以一视同仁地处理所有子句 */
 		joinclauses = extract_actual_clauses(joinclauses, false);
 		otherclauses = NIL;
 	}
 
 	/*
-	 * Remove the mergeclauses from the list of join qual clauses, leaving the
-	 * list of quals that must be checked as qpquals.
+	 * 从连接 qual 子句列表中移除 mergeclauses，留下必须作为 qpqual 检查的
+	 * qual 列表。
 	 */
 	mergeclauses = get_actual_clauses(best_path->path_mergeclauses);
 	joinclauses = list_difference(joinclauses, mergeclauses);
 
 	/*
-	 * Replace any outer-relation variables with nestloop params.  There
-	 * should not be any in the mergeclauses.
+	 * 用 nestloop 参数替换任何外层关系变量。mergeclauses 中不应存在任何此类
+	 * 变量。
 	 */
 	if (best_path->jpath.path.param_info)
 	{
@@ -4442,15 +4249,14 @@ create_mergejoin_plan(PlannerInfo *root,
 	}
 
 	/*
-	 * Rearrange mergeclauses, if needed, so that the outer variable is always
-	 * on the left; mark the mergeclause restrictinfos with correct
-	 * outer_is_left status.
+	 * 如有需要，重排 mergeclauses，使外侧变量始终位于左侧；用正确的
+	 * outer_is_left 状态标记 mergeclause 的 RestrictInfo。
 	 */
 	mergeclauses = get_switched_clauses(best_path->path_mergeclauses,
 										best_path->jpath.outerjoinpath->parent->relids);
 
 	/*
-	 * Create explicit sort nodes for the outer and inner paths if necessary.
+	 * 如有必要，为外侧和内侧路径创建显式排序节点。
 	 */
 	if (best_path->outersortkeys)
 	{
@@ -4458,16 +4264,14 @@ create_mergejoin_plan(PlannerInfo *root,
 		Plan	   *sort_plan;
 
 		/*
-		 * We can assert that the outer path is not already ordered
-		 * appropriately for the mergejoin; otherwise, outersortkeys would
-		 * have been set to NIL.
+		 * 可以断言外侧路径尚未按归并连接的要求适当排序；否则 outersortkeys
+		 * 会被设为 NIL。
 		 */
 		Assert(!pathkeys_contained_in(best_path->outersortkeys,
 									  outer_path->pathkeys));
 
 		/*
-		 * We choose to use incremental sort if it is enabled and there are
-		 * presorted keys; otherwise we use full sort.
+		 * 如果启用了增量排序且存在预排序键，则选择使用增量排序；否则使用完整排序。
 		 */
 		if (enable_incremental_sort && best_path->outer_presorted_keys > 0)
 		{
@@ -4501,17 +4305,15 @@ create_mergejoin_plan(PlannerInfo *root,
 	if (best_path->innersortkeys)
 	{
 		/*
-		 * We do not consider incremental sort for inner path, because
-		 * incremental sort does not support mark/restore.
+		 * 不对内侧路径考虑增量排序，因为增量排序不支持 mark/restore。
 		 */
 
 		Relids		inner_relids = inner_path->parent->relids;
 		Sort	   *sort;
 
 		/*
-		 * We can assert that the inner path is not already ordered
-		 * appropriately for the mergejoin; otherwise, innersortkeys would
-		 * have been set to NIL.
+		 * 可以断言内侧路径尚未按归并连接的要求适当排序；否则 innersortkeys
+		 * 会被设为 NIL。
 		 */
 		Assert(!pathkeys_contained_in(best_path->innersortkeys,
 									  inner_path->pathkeys));
@@ -4528,17 +4330,15 @@ create_mergejoin_plan(PlannerInfo *root,
 		innerpathkeys = best_path->jpath.innerjoinpath->pathkeys;
 
 	/*
-	 * If specified, add a materialize node to shield the inner plan from the
-	 * need to handle mark/restore.
+	 * 如果指定，则添加一个物化节点，使内侧计划无需自行处理 mark/restore。
 	 */
 	if (best_path->materialize_inner)
 	{
 		Plan	   *matplan = (Plan *) make_material(inner_plan);
 
 		/*
-		 * We assume the materialize will not spill to disk, and therefore
-		 * charge just cpu_operator_cost per tuple.  (Keep this estimate in
-		 * sync with final_cost_mergejoin.)
+		 * 假设物化不会溢写到磁盘，因此每个元组仅计入 cpu_operator_cost。（保持此
+		 * 估算与 final_cost_mergejoin 同步。）
 		 */
 		copy_plan_costsize(matplan, inner_plan);
 		matplan->total_cost += cpu_operator_cost * matplan->plan_rows;
@@ -4547,11 +4347,9 @@ create_mergejoin_plan(PlannerInfo *root,
 	}
 
 	/*
-	 * Compute the opfamily/collation/strategy/nullsfirst arrays needed by the
-	 * executor.  The information is in the pathkeys for the two inputs, but
-	 * we need to be careful about the possibility of mergeclauses sharing a
-	 * pathkey, as well as the possibility that the inner pathkeys are not in
-	 * an order matching the mergeclauses.
+	 * 计算执行器所需的 opfamily/collation/strategy/nullsfirst 数组。该信息位于
+	 * 两个输入的 pathkeys 中，但需要注意多个 mergeclause 共享一个 pathkey 的
+	 * 可能性，以及内侧 pathkeys 的顺序与 mergeclauses 不匹配的可能性。
 	 */
 	nClauses = list_length(mergeclauses);
 	Assert(nClauses == list_length(best_path->path_mergeclauses));
@@ -4574,7 +4372,7 @@ create_mergejoin_plan(PlannerInfo *root,
 		EquivalenceClass *ipeclass = NULL;
 		bool		first_inner_match = false;
 
-		/* fetch outer/inner eclass from mergeclause */
+		/* 从 mergeclause 获取外侧/内侧等价类 */
 		if (rinfo->outer_is_left)
 		{
 			oeclass = rinfo->left_ec;
@@ -4589,23 +4387,20 @@ create_mergejoin_plan(PlannerInfo *root,
 		Assert(ieclass != NULL);
 
 		/*
-		 * We must identify the pathkey elements associated with this clause
-		 * by matching the eclasses (which should give a unique match, since
-		 * the pathkey lists should be canonical).  In typical cases the merge
-		 * clauses are one-to-one with the pathkeys, but when dealing with
-		 * partially redundant query conditions, things are more complicated.
+		 * 必须通过匹配等价类来识别与此子句关联的 pathkey 元素（由于 pathkey 列表
+		 * 应为规范形式，这应给出唯一匹配）。在典型情况下，mergeclause 与 pathkey
+		 * 是一一对应的，但处理部分冗余的查询条件时情况会更复杂。
 		 *
-		 * lop and lip reference the first as-yet-unmatched pathkey elements.
-		 * If they're NULL then all pathkey elements have been matched.
+		 * lop 和 lip 指向第一个尚未匹配的 pathkey 元素。如果它们为 NULL，则所有
+		 * pathkey 元素都已匹配。
 		 *
-		 * The ordering of the outer pathkeys should match the mergeclauses,
-		 * by construction (see find_mergeclauses_for_outer_pathkeys()). There
-		 * could be more than one mergeclause for the same outer pathkey, but
-		 * no pathkey may be entirely skipped over.
+		 * 按构造方式，外侧 pathkeys 的顺序应与 mergeclauses 匹配（见
+		 * find_mergeclauses_for_outer_pathkeys()）。同一个外侧 pathkey 可能对应
+		 * 多个 mergeclause，但不得完全跳过任何 pathkey。
 		 */
-		if (oeclass != opeclass)	/* multiple matches are not interesting */
+		if (oeclass != opeclass)	/* 多个匹配项不予关注 */
 		{
-			/* doesn't match the current opathkey, so must match the next */
+			/* 与当前 opathkey 不匹配，因此必须匹配下一个 */
 			if (lop == NULL)
 				elog(ERROR, "outer pathkeys do not match mergeclauses");
 			opathkey = (PathKey *) lfirst(lop);
@@ -4616,19 +4411,15 @@ create_mergejoin_plan(PlannerInfo *root,
 		}
 
 		/*
-		 * The inner pathkeys likewise should not have skipped-over keys, but
-		 * it's possible for a mergeclause to reference some earlier inner
-		 * pathkey if we had redundant pathkeys.  For example we might have
-		 * mergeclauses like "o.a = i.x AND o.b = i.y AND o.c = i.x".  The
-		 * implied inner ordering is then "ORDER BY x, y, x", but the pathkey
-		 * mechanism drops the second sort by x as redundant, and this code
-		 * must cope.
+		 * 内侧 pathkeys 同样不应有被跳过的键，但如果存在冗余 pathkey，某个
+		 * mergeclause 可能引用更早的某个内侧 pathkey。例如，可能存在类似
+		 * "o.a = i.x AND o.b = i.y AND o.c = i.x" 的 mergeclause。此时蕴含的内侧
+		 * 顺序为 "ORDER BY x, y, x"，但 pathkey 机制会将第二次按 x 排序作为冗余项
+		 * 丢弃，而本代码必须能够应对这种情况。
 		 *
-		 * It's also possible for the implied inner-rel ordering to be like
-		 * "ORDER BY x, y, x DESC".  We still drop the second instance of x as
-		 * redundant; but this means that the sort ordering of a redundant
-		 * inner pathkey should not be considered significant.  So we must
-		 * detect whether this is the first clause matching an inner pathkey.
+		 * 蕴含的内侧关系顺序也可能是类似 "ORDER BY x, y, x DESC" 的形式。我们仍会
+		 * 将第二次出现的 x 作为冗余项丢弃；但这意味着不应将冗余内侧 pathkey 的排序
+		 * 顺序视为有效。因此必须检测这是否是匹配某个内侧 pathkey 的第一个子句。
 		 */
 		if (lip)
 		{
@@ -4636,14 +4427,14 @@ create_mergejoin_plan(PlannerInfo *root,
 			ipeclass = ipathkey->pk_eclass;
 			if (ieclass == ipeclass)
 			{
-				/* successful first match to this inner pathkey */
+				/* 成功首次匹配到此内侧 pathkey */
 				lip = lnext(innerpathkeys, lip);
 				first_inner_match = true;
 			}
 		}
 		if (!first_inner_match)
 		{
-			/* redundant clause ... must match something before lip */
+			/* 冗余子句... 必须匹配 lip 之前的某个项 */
 			ListCell   *l2;
 
 			foreach(l2, innerpathkeys)
@@ -4660,18 +4451,13 @@ create_mergejoin_plan(PlannerInfo *root,
 		}
 
 		/*
-		 * The pathkeys should always match each other as to opfamily and
-		 * collation (which affect equality), but if we're considering a
-		 * redundant inner pathkey, its sort ordering might not match.  In
-		 * such cases we may ignore the inner pathkey's sort ordering and use
-		 * the outer's.  (In effect, we're lying to the executor about the
-		 * sort direction of this inner column, but it does not matter since
-		 * the run-time row comparisons would only reach this column when
-		 * there's equality for the earlier column containing the same eclass.
-		 * There could be only one value in this column for the range of inner
-		 * rows having a given value in the earlier column, so it does not
-		 * matter which way we imagine this column to be ordered.)  But a
-		 * non-redundant inner pathkey had better match outer's ordering too.
+		 * 在 opfamily 和排序规则（影响相等性）方面，pathkey 应始终相互匹配；但
+		 * 如果考虑的是冗余内侧 pathkey，其排序顺序可能不匹配。在这种情况下，可以
+		 * 忽略内侧 pathkey 的排序顺序而采用外侧的。（实际上，我们在内侧列的排序
+		 * 方向上向执行器撒了谎，但这无关紧要，因为运行时的行比较只有在包含相同
+		 * 等价类的更早列相等时才会到达该列。对于在更早列具有给定值的那一组内侧
+		 * 行，该列中只会有一个值，因此无论我们认为该列按哪种方向排序都无所谓。）
+		 * 但非冗余的内侧 pathkey 最好也与外侧的顺序匹配。
 		 */
 		if (opathkey->pk_opfamily != ipathkey->pk_opfamily ||
 			opathkey->pk_eclass->ec_collation != ipathkey->pk_eclass->ec_collation)
@@ -4681,7 +4467,7 @@ create_mergejoin_plan(PlannerInfo *root,
 			 opathkey->pk_nulls_first != ipathkey->pk_nulls_first))
 			elog(ERROR, "left and right pathkeys do not match in mergejoin");
 
-		/* OK, save info for executor */
+		/* 确定，为执行器保存信息 */
 		mergefamilies[i] = opathkey->pk_opfamily;
 		mergecollations[i] = opathkey->pk_eclass->ec_collation;
 		mergereversals[i] = (opathkey->pk_cmptype == COMPARE_GT ? true : false);
@@ -4690,13 +4476,12 @@ create_mergejoin_plan(PlannerInfo *root,
 	}
 
 	/*
-	 * Note: it is not an error if we have additional pathkey elements (i.e.,
-	 * lop or lip isn't NULL here).  The input paths might be better-sorted
-	 * than we need for the current mergejoin.
+	 * 注意：如果还有额外的 pathkey 元素（即此处 lop 或 lip 不为 NULL），并不
+	 * 算错误。输入路径的排序程度可能超过当前归并连接的需要。
 	 */
 
 	/*
-	 * Now we can build the mergejoin node.
+	 * 现在可以构建归并连接节点。
 	 */
 	join_plan = make_mergejoin(tlist,
 							   joinclauses,
@@ -4712,7 +4497,7 @@ create_mergejoin_plan(PlannerInfo *root,
 							   best_path->jpath.inner_unique,
 							   best_path->skip_mark_restore);
 
-	/* Costs of sort and material steps are included in path cost already */
+	/* 排序和物化步骤的代价已包含在路径代价中 */
 	copy_generic_path_info(&join_plan->join.plan, &best_path->jpath.path);
 
 	return join_plan;
@@ -4740,11 +4525,9 @@ create_hashjoin_plan(PlannerInfo *root,
 	ListCell   *lc;
 
 	/*
-	 * HashJoin can project, so we don't have to demand exact tlists from the
-	 * inputs.  However, it's best to request a small tlist from the inner
-	 * side, so that we aren't storing more data than necessary.  Likewise, if
-	 * we anticipate batching, request a small tlist from the outer side so
-	 * that we don't put extra data in the outer batch files.
+	 * HashJoin 可以执行投影，因此无需向输入要求精确 tlist。不过，最好从内侧
+	 * 请求窄 tlist，以免存储不必要的数据。同样，如果预期会进行分批处理，也从
+	 * 外侧请求窄 tlist，以免在外侧批处理文件中放入多余数据。
 	 */
 	outer_plan = create_plan_recurse(root, best_path->jpath.outerjoinpath,
 									 (best_path->num_batches > 1) ? CP_SMALL_TLIST : 0);
@@ -4752,12 +4535,12 @@ create_hashjoin_plan(PlannerInfo *root,
 	inner_plan = create_plan_recurse(root, best_path->jpath.innerjoinpath,
 									 CP_SMALL_TLIST);
 
-	/* Sort join qual clauses into best execution order */
+	/* 按最优执行顺序排序连接 qual 子句 */
 	joinclauses = order_qual_clauses(root, best_path->jpath.joinrestrictinfo);
-	/* There's no point in sorting the hash clauses ... */
+	/* 对哈希子句排序毫无意义... */
 
-	/* Get the join qual clauses (in plain expression form) */
-	/* Any pseudoconstant clauses are ignored here */
+	/* 获取连接 qual 子句（普通表达式形式） */
+	/* 此处忽略任何伪常量子句 */
 	if (IS_OUTER_JOIN(best_path->jpath.jointype))
 	{
 		extract_actual_join_clauses(joinclauses,
@@ -4766,21 +4549,21 @@ create_hashjoin_plan(PlannerInfo *root,
 	}
 	else
 	{
-		/* We can treat all clauses alike for an inner join */
+		/* 对于内连接，可以一视同仁地处理所有子句 */
 		joinclauses = extract_actual_clauses(joinclauses, false);
 		otherclauses = NIL;
 	}
 
 	/*
-	 * Remove the hashclauses from the list of join qual clauses, leaving the
-	 * list of quals that must be checked as qpquals.
+	 * 从连接 qual 子句列表中移除 hashclauses，留下必须作为 qpqual 检查的 qual
+	 * 列表。
 	 */
 	hashclauses = get_actual_clauses(best_path->path_hashclauses);
 	joinclauses = list_difference(joinclauses, hashclauses);
 
 	/*
-	 * Replace any outer-relation variables with nestloop params.  There
-	 * should not be any in the hashclauses.
+	 * 用 nestloop 参数替换任何外层关系变量。hashclauses 中不应存在任何此类
+	 * 变量。
 	 */
 	if (best_path->jpath.path.param_info)
 	{
@@ -4791,19 +4574,15 @@ create_hashjoin_plan(PlannerInfo *root,
 	}
 
 	/*
-	 * Rearrange hashclauses, if needed, so that the outer variable is always
-	 * on the left.
+	 * 如有需要，重排 hashclauses，使外侧变量始终位于左侧。
 	 */
 	hashclauses = get_switched_clauses(best_path->path_hashclauses,
 									   best_path->jpath.outerjoinpath->parent->relids);
 
 	/*
-	 * If there is a single join clause and we can identify the outer variable
-	 * as a simple column reference, supply its identity for possible use in
-	 * skew optimization.  (Note: in principle we could do skew optimization
-	 * with multiple join clauses, but we'd have to be able to determine the
-	 * most common combinations of outer values, which we don't currently have
-	 * enough stats for.)
+	 * 如果只有单个连接子句，且可以将外侧变量识别为简单列引用，则提供其标识
+	 * 以供可能的倾斜优化使用。（注意：原则上我们可以用多个连接子句进行倾斜
+	 * 优化，但那需要能够确定外侧值最常见的组合，而目前没有足够的统计信息。）
 	 */
 	if (list_length(hashclauses) == 1)
 	{
@@ -4830,12 +4609,9 @@ create_hashjoin_plan(PlannerInfo *root,
 	}
 
 	/*
-	 * Collect hash related information. The hashed expressions are
-	 * deconstructed into outer/inner expressions, so they can be computed
-	 * separately (inner expressions are used to build the hashtable via Hash,
-	 * outer expressions to perform lookups of tuples from HashJoin's outer
-	 * plan in the hashtable). Also collect operator information necessary to
-	 * build the hashtable.
+	 * 收集与哈希相关的信息。被哈希的表达式会拆分为外侧/内侧表达式，以便分别
+	 * 计算（内侧表达式用于通过 Hash 构建哈希表，外侧表达式用于在哈希表中查找
+	 * HashJoin 外侧计划的元组）。同时收集构建哈希表所需的操作符信息。
 	 */
 	foreach(lc, hashclauses)
 	{
@@ -4848,7 +4624,7 @@ create_hashjoin_plan(PlannerInfo *root,
 	}
 
 	/*
-	 * Build the hash node and hash join node.
+	 * 构建 Hash 节点和 HashJoin 节点。
 	 */
 	hash_plan = make_hash(inner_plan,
 						  inner_hashkeys,
@@ -4857,16 +4633,15 @@ create_hashjoin_plan(PlannerInfo *root,
 						  skewInherit);
 
 	/*
-	 * Set Hash node's startup & total costs equal to total cost of input
-	 * plan; this only affects EXPLAIN display not decisions.
+	 * 将 Hash 节点的启动代价和总代价设为输入计划的总代价；这仅影响 EXPLAIN
+	 * 显示，不影响决策。
 	 */
 	copy_plan_costsize(&hash_plan->plan, inner_plan);
 	hash_plan->plan.startup_cost = hash_plan->plan.total_cost;
 
 	/*
-	 * If parallel-aware, the executor will also need an estimate of the total
-	 * number of rows expected from all participants so that it can size the
-	 * shared hash table.
+	 * 如果是并行感知的，执行器还需要来自所有参与者的预期总行数估算，以便确定
+	 * 共享哈希表的大小。
 	 */
 	if (best_path->jpath.path.parallel_aware)
 	{
@@ -4894,23 +4669,20 @@ create_hashjoin_plan(PlannerInfo *root,
 
 /*****************************************************************************
  *
- *	SUPPORTING ROUTINES
- *
+ * 	辅助例程
  *****************************************************************************/
 
 /*
  * replace_nestloop_params
- *	  Replace outer-relation Vars and PlaceHolderVars in the given expression
- *	  with nestloop Params
+ * 	  用 nestloop Param 替换给定表达式中的外层关系 Var 和 PlaceHolderVar
  *
- * All Vars and PlaceHolderVars belonging to the relation(s) identified by
- * root->curOuterRels are replaced by Params, and entries are added to
- * root->curOuterParams if not already present.
+ * 所有属于由 root->curOuterRels 所标识关系的 Var 和 PlaceHolderVar 都会
+ * 替换为 Param，如果尚不存在，则会向 root->curOuterParams 添加条目。
  */
 static Node *
 replace_nestloop_params(PlannerInfo *root, Node *expr)
 {
-	/* No setup needed for tree walk, so away we go */
+	/* 树遍历无需准备，直接开始 */
 	return replace_nestloop_params_mutator(expr, root);
 }
 
@@ -4923,40 +4695,35 @@ replace_nestloop_params_mutator(Node *node, PlannerInfo *root)
 	{
 		Var		   *var = (Var *) node;
 
-		/* Upper-level Vars should be long gone at this point */
+		/* 此时上层 Var 应当早已消失 */
 		Assert(var->varlevelsup == 0);
-		/* If not to be replaced, we can just return the Var unmodified */
+		/* 如果不需要替换，可以直接返回未修改的 Var */
 		if (IS_SPECIAL_VARNO(var->varno) ||
 			!bms_is_member(var->varno, root->curOuterRels))
 			return node;
-		/* Replace the Var with a nestloop Param */
+		/* 用 nestloop Param 替换该 Var */
 		return (Node *) replace_nestloop_param_var(root, var);
 	}
 	if (IsA(node, PlaceHolderVar))
 	{
 		PlaceHolderVar *phv = (PlaceHolderVar *) node;
 
-		/* Upper-level PlaceHolderVars should be long gone at this point */
+		/* 此时上层 PlaceHolderVar 应当早已消失 */
 		Assert(phv->phlevelsup == 0);
 
-		/* Check whether we need to replace the PHV */
+		/* 检查是否需要替换该 PHV */
 		if (!bms_is_subset(find_placeholder_info(root, phv)->ph_eval_at,
 						   root->curOuterRels))
 		{
 			/*
-			 * We can't replace the whole PHV, but we might still need to
-			 * replace Vars or PHVs within its expression, in case it ends up
-			 * actually getting evaluated here.  (It might get evaluated in
-			 * this plan node, or some child node; in the latter case we don't
-			 * really need to process the expression here, but we haven't got
-			 * enough info to tell if that's the case.)  Flat-copy the PHV
-			 * node and then recurse on its expression.
+			 * 无法替换整个 PHV，但仍可能需要在其表达式内部替换 Var 或 PHV，以防它最终
+			 * 确实在这里求值。（它可能在此计划节点或某个子节点中求值；在后一种情况下
+			 * 实际上不需要在此处处理该表达式，但没有足够信息来判断是否是这种情况。）
+			 * 对 PHV 节点进行浅拷贝，然后对其表达式递归处理。
 			 *
-			 * Note that after doing this, we might have different
-			 * representations of the contents of the same PHV in different
-			 * parts of the plan tree.  This is OK because equal() will just
-			 * match on phid/phlevelsup, so setrefs.c will still recognize an
-			 * upper-level reference to a lower-level copy of the same PHV.
+			 * 注意，这样做之后，计划树的不同部分中同一 PHV 的内容可能具有不同表示。
+			 * 这是可以接受的，因为 equal() 只会匹配 phid/phlevelsup，因此 setrefs.c
+			 * 仍能识别对同一 PHV 下层副本的上层引用。
 			 */
 			PlaceHolderVar *newphv = makeNode(PlaceHolderVar);
 
@@ -4966,7 +4733,7 @@ replace_nestloop_params_mutator(Node *node, PlannerInfo *root)
 												root);
 			return (Node *) newphv;
 		}
-		/* Replace the PlaceHolderVar with a nestloop Param */
+		/* 用 nestloop Param 替换该 PlaceHolderVar */
 		return (Node *) replace_nestloop_param_placeholdervar(root, phv);
 	}
 	return expression_tree_mutator(node, replace_nestloop_params_mutator, root);
@@ -4974,23 +4741,21 @@ replace_nestloop_params_mutator(Node *node, PlannerInfo *root)
 
 /*
  * fix_indexqual_references
- *	  Adjust indexqual clauses to the form the executor's indexqual
- *	  machinery needs.
+ * 	  将 indexqual 子句调整为执行器 indexqual 机制所需的形式。
  *
- * We have three tasks here:
- *	* Select the actual qual clauses out of the input IndexClause list,
- *	  and remove RestrictInfo nodes from the qual clauses.
- *	* Replace any outer-relation Var or PHV nodes with nestloop Params.
- *	  (XXX eventually, that responsibility should go elsewhere?)
- *	* Index keys must be represented by Var nodes with varattno set to the
- *	  index's attribute number, not the attribute number in the original rel.
+ * 此处有三项任务：
+ * 	* 从输入的 IndexClause 列表中选出实际的 qual 子句，并移除 qual 子句
+ * 	  中的 RestrictInfo 节点。
+ * 	* 用 nestloop Param 替换任何外层关系 Var 或 PHV 节点。
+ * 	  （XXX 最终这项职责应当移到别处？）
+ * 	* 索引键必须由 Var 节点表示，其 varattno 设为索引的属性号，而非原始
+ * 	  关系中的属性号。
  *
- * *stripped_indexquals_p receives a list of the actual qual clauses.
+ * *stripped_indexquals_p 接收实际 qual 子句列表。
  *
- * *fixed_indexquals_p receives a list of the adjusted quals.  This is a copy
- * that shares no substructure with the original; this is needed in case there
- * are subplans in it (we need two separate copies of the subplan tree, or
- * things will go awry).
+ * *fixed_indexquals_p 接收调整后 qual 的列表。这是一个与原件不共享任何子
+ * 结构的副本；当其中存在子计划时需要这样做（我们需要子计划树的两份独立副本，
+ * 否则会出问题）。
  */
 static void
 fix_indexqual_references(PlannerInfo *root, IndexPath *index_path,
@@ -5027,11 +4792,10 @@ fix_indexqual_references(PlannerInfo *root, IndexPath *index_path,
 
 /*
  * fix_indexorderby_references
- *	  Adjust indexorderby clauses to the form the executor's index
- *	  machinery needs.
+ * 	  将 indexorderby 子句调整为执行器 indexorderby 机制所需的形式。
  *
- * This is a simplified version of fix_indexqual_references.  The input is
- * bare clauses and a separate indexcol list, instead of IndexClauses.
+ * 这是 fix_indexqual_references 的简化版本。输入是裸子句和单独的 indexcol
+ * 列表，而不是 IndexClause。
  */
 static List *
 fix_indexorderby_references(PlannerInfo *root, IndexPath *index_path)
@@ -5057,20 +4821,18 @@ fix_indexorderby_references(PlannerInfo *root, IndexPath *index_path)
 
 /*
  * fix_indexqual_clause
- *	  Convert a single indexqual clause to the form needed by the executor.
+ * 	  将单个 indexqual 子句转换为执行器所需的形式。
  *
- * We replace nestloop params here, and replace the index key variables
- * or expressions by index Var nodes.
+ * 在此处替换 nestloop 参数，并将索引键变量或表达式替换为索引 Var 节点。
  */
 static Node *
 fix_indexqual_clause(PlannerInfo *root, IndexOptInfo *index, int indexcol,
 					 Node *clause, List *indexcolnos)
 {
 	/*
-	 * Replace any outer-relation variables with nestloop params.
+	 * 用 nestloop 参数替换任何外层关系变量。
 	 *
-	 * This also makes a copy of the clause, so it's safe to modify it
-	 * in-place below.
+	 * 这也会制作子句的一份副本，因此在下面原地修改它是安全的。
 	 */
 	clause = replace_nestloop_params(root, clause);
 
@@ -5078,7 +4840,7 @@ fix_indexqual_clause(PlannerInfo *root, IndexOptInfo *index, int indexcol,
 	{
 		OpExpr	   *op = (OpExpr *) clause;
 
-		/* Replace the indexkey expression with an index Var. */
+		/* 用索引 Var 替换索引键表达式。 */
 		linitial(op->args) = fix_indexqual_operand(linitial(op->args),
 												   index,
 												   indexcol);
@@ -5089,7 +4851,7 @@ fix_indexqual_clause(PlannerInfo *root, IndexOptInfo *index, int indexcol,
 		ListCell   *lca,
 				   *lcai;
 
-		/* Replace the indexkey expressions with index Vars. */
+		/* 用索引 Var 替换索引键表达式。 */
 		Assert(list_length(rc->largs) == list_length(indexcolnos));
 		forboth(lca, rc->largs, lcai, indexcolnos)
 		{
@@ -5102,7 +4864,7 @@ fix_indexqual_clause(PlannerInfo *root, IndexOptInfo *index, int indexcol,
 	{
 		ScalarArrayOpExpr *saop = (ScalarArrayOpExpr *) clause;
 
-		/* Replace the indexkey expression with an index Var. */
+		/* 用索引 Var 替换索引键表达式。 */
 		linitial(saop->args) = fix_indexqual_operand(linitial(saop->args),
 													 index,
 													 indexcol);
@@ -5111,7 +4873,7 @@ fix_indexqual_clause(PlannerInfo *root, IndexOptInfo *index, int indexcol,
 	{
 		NullTest   *nt = (NullTest *) clause;
 
-		/* Replace the indexkey expression with an index Var. */
+		/* 用索引 Var 替换索引键表达式。 */
 		nt->arg = (Expr *) fix_indexqual_operand((Node *) nt->arg,
 												 index,
 												 indexcol);
@@ -5125,14 +4887,13 @@ fix_indexqual_clause(PlannerInfo *root, IndexOptInfo *index, int indexcol,
 
 /*
  * fix_indexqual_operand
- *	  Convert an indexqual expression to a Var referencing the index column.
+ * 	  将 indexqual 表达式转换为引用索引列的 Var。
  *
- * We represent index keys by Var nodes having varno == INDEX_VAR and varattno
- * equal to the index's attribute number (index column position).
+ * 使用 varno == INDEX_VAR 且 varattno 等于索引属性号（索引列位置）的 Var
+ * 节点来表示索引键。
  *
- * Most of the code here is just for sanity cross-checking that the given
- * expression actually matches the index column it's claimed to.  It should
- * match the logic in match_index_to_operand().
+ * 此处的大部分代码仅用于理智性交叉检查，确认给定表达式确实与其声称对应的
+ * 索引列匹配。它应与 match_index_to_operand() 中的逻辑保持一致。
  */
 static Node *
 fix_indexqual_operand(Node *node, IndexOptInfo *index, int indexcol)
@@ -5144,19 +4905,19 @@ fix_indexqual_operand(Node *node, IndexOptInfo *index, int indexcol)
 	Assert(indexcol >= 0 && indexcol < index->ncolumns);
 
 	/*
-	 * Remove any PlaceHolderVar wrapping of the indexkey
+	 * 移除索引键外层的任何 PlaceHolderVar 包装
 	 */
 	node = strip_noop_phvs(node);
 
 	/*
-	 * Remove any binary-compatible relabeling of the indexkey
+	 * 移除索引键上任何二进制兼容的重标记（relabeling）
 	 */
 	while (IsA(node, RelabelType))
 		node = (Node *) ((RelabelType *) node)->arg;
 
 	if (index->indexkeys[indexcol] != 0)
 	{
-		/* It's a simple index column */
+		/* 这是一个简单的索引列 */
 		if (IsA(node, Var) &&
 			((Var *) node)->varno == index->rel->relid &&
 			((Var *) node)->varattno == index->indexkeys[indexcol])
@@ -5170,7 +4931,7 @@ fix_indexqual_operand(Node *node, IndexOptInfo *index, int indexcol)
 			elog(ERROR, "index key does not match expected index column");
 	}
 
-	/* It's an index expression, so find and cross-check the expression */
+	/* 这是一个索引表达式，因此查找并交叉检查该表达式 */
 	indexpr_item = list_head(index->indexprs);
 	for (pos = 0; pos < index->ncolumns; pos++)
 	{
@@ -5202,17 +4963,15 @@ fix_indexqual_operand(Node *node, IndexOptInfo *index, int indexcol)
 
 	/* Oops... */
 	elog(ERROR, "index key does not match expected index column");
-	return NULL;				/* keep compiler quiet */
+	return NULL;				/* 避免编译器告警 */
 }
 
 /*
  * get_switched_clauses
- *	  Given a list of merge or hash joinclauses (as RestrictInfo nodes),
- *	  extract the bare clauses, and rearrange the elements within the
- *	  clauses, if needed, so the outer join variable is on the left and
- *	  the inner is on the right.  The original clause data structure is not
- *	  touched; a modified list is returned.  We do, however, set the transient
- *	  outer_is_left field in each RestrictInfo to show which side was which.
+ * 	  给定一组归并或哈希连接子句（以 RestrictInfo 节点形式），提取裸子句，
+ * 	  并在需要时重新排列子句内部的元素，使外侧连接变量位于左侧，内侧位于
+ * 	  右侧。不修改原始子句数据结构；返回修改后的列表。不过，我们会设置每个
+ * 	  RestrictInfo 中的瞬态字段 outer_is_left 以标明哪一侧是哪一侧。
  */
 static List *
 get_switched_clauses(List *clauses, Relids outerrelids)
@@ -5229,9 +4988,8 @@ get_switched_clauses(List *clauses, Relids outerrelids)
 		if (bms_is_subset(restrictinfo->right_relids, outerrelids))
 		{
 			/*
-			 * Duplicate just enough of the structure to allow commuting the
-			 * clause without changing the original list.  Could use
-			 * copyObject, but a complete deep copy is overkill.
+			 * 仅复制足以允许在不更改原始列表的情况下对子句执行交换操作的结构。虽然
+			 * 可以使用 copyObject，但完整的深拷贝过于昂贵。
 			 */
 			OpExpr	   *temp = makeNode(OpExpr);
 
@@ -5243,7 +5001,7 @@ get_switched_clauses(List *clauses, Relids outerrelids)
 			temp->inputcollid = clause->inputcollid;
 			temp->args = list_copy(clause->args);
 			temp->location = clause->location;
-			/* Commute it --- note this modifies the temp node in-place. */
+			/* 交换它 --- 注意这会原地修改 temp 节点。 */
 			CommuteOpExpr(temp);
 			t_list = lappend(t_list, temp);
 			restrictinfo->outer_is_left = false;
@@ -5260,36 +5018,27 @@ get_switched_clauses(List *clauses, Relids outerrelids)
 
 /*
  * order_qual_clauses
- *		Given a list of qual clauses that will all be evaluated at the same
- *		plan node, sort the list into the order we want to check the quals
- *		in at runtime.
+ * 		给定一组将在同一个计划节点求值的 qual 子句，按我们希望在运行时
+ * 		检查这些 qual 的顺序对列表进行排序。
  *
- * When security barrier quals are used in the query, we may have quals with
- * different security levels in the list.  Quals of lower security_level
- * must go before quals of higher security_level, except that we can grant
- * exceptions to move up quals that are leakproof.  When security level
- * doesn't force the decision, we prefer to order clauses by estimated
- * execution cost, cheapest first.
+ * 当查询中使用安全屏障 qual 时，列表中可能存在不同安全级别的 qual。
+ * 低 security_level 的 qual 必须排在高 security_level 的 qual 之前，但可以
+ * 对防泄漏（leakproof）的 qual 破例提前。当安全级别不强制决定顺序时，
+ * 我们倾向于按估算执行代价排序，代价最低者优先。
  *
- * Ideally the order should be driven by a combination of execution cost and
- * selectivity, but it's not immediately clear how to account for both,
- * and given the uncertainty of the estimates the reliability of the decisions
- * would be doubtful anyway.  So we just order by security level then
- * estimated per-tuple cost, being careful not to change the order when
- * (as is often the case) the estimates are identical.
+ * 理想情况下，顺序应由执行代价和选择率的组合决定，但目前尚不清楚如何同时
+ * 考虑两者，而且鉴于估算的不确定性，决策的可靠性无论如何也存疑。因此我们
+ * 仅按安全级别然后按估算每元组代价排序，并注意当估算相同时（通常如此）
+ * 不改变原有顺序。
  *
- * Although this will work on either bare clauses or RestrictInfos, it's
- * much faster to apply it to RestrictInfos, since it can re-use cost
- * information that is cached in RestrictInfos.  XXX in the bare-clause
- * case, we are also not able to apply security considerations.  That is
- * all right for the moment, because the bare-clause case doesn't occur
- * anywhere that barrier quals could be present, but it would be better to
- * get rid of it.
+ * 尽管此函数既适用于裸子句也适用于 RestrictInfo，但应用于 RestrictInfo
+ * 要快得多，因为它可以重用缓存在 RestrictInfo 中的代价信息。XXX 在裸子句
+ * 情况下，我们也无法应用安全考量。目前这没有问题，因为裸子句情况不会出现
+ * 在可能存在屏障 qual 的任何地方，但最好消除这种用法。
  *
- * Note: some callers pass lists that contain entries that will later be
- * removed; this is the easiest way to let this routine see RestrictInfos
- * instead of bare clauses.  This is another reason why trying to consider
- * selectivity in the ordering would likely do the wrong thing.
+ * 注意：某些调用方传入的列表包含稍后将被移除的条目；这是让本例程看到
+ * RestrictInfo 而非裸子句的最简单方法。这也是试图在排序中考虑选择率可能
+ * 会适得其反的另一个原因。
  */
 static List *
 order_qual_clauses(PlannerInfo *root, List *clauses)
@@ -5306,13 +5055,13 @@ order_qual_clauses(PlannerInfo *root, List *clauses)
 	int			i;
 	List	   *result;
 
-	/* No need to work hard for 0 or 1 clause */
+	/* 对 0 或 1 个子句无需费力 */
 	if (nitems <= 1)
 		return clauses;
 
 	/*
-	 * Collect the items and costs into an array.  This is to avoid repeated
-	 * cost_qual_eval work if the inputs aren't RestrictInfos.
+	 * 将条目和代价收集到一个数组中。如果输入不是 RestrictInfo，这可以避免
+	 * 重复执行 cost_qual_eval 工作。
 	 */
 	items = (QualItem *) palloc(nitems * sizeof(QualItem));
 	i = 0;
@@ -5329,14 +5078,11 @@ order_qual_clauses(PlannerInfo *root, List *clauses)
 			RestrictInfo *rinfo = (RestrictInfo *) clause;
 
 			/*
-			 * If a clause is leakproof, it doesn't have to be constrained by
-			 * its nominal security level.  If it's also reasonably cheap
-			 * (here defined as 10X cpu_operator_cost), pretend it has
-			 * security_level 0, which will allow it to go in front of
-			 * more-expensive quals of lower security levels.  Of course, that
-			 * will also force it to go in front of cheaper quals of its own
-			 * security level, which is not so great, but we can alleviate
-			 * that risk by applying the cost limit cutoff.
+			 * 如果子句是防泄漏的，则无需受其名义安全级别的约束。如果它也相当廉价
+			 * （此处定义为 10 倍 cpu_operator_cost），则假装它的 security_level
+			 * 为 0，从而允许它排在安全级别较低但代价更高的 qual 之前。当然，这也会
+			 * 迫使它排在自身安全级别中更廉价的 qual 之前，这不太理想，但我们可以通过
+			 * 应用代价上限截断来缓解这种风险。
 			 */
 			if (rinfo->leakproof && items[i].cost < 10 * cpu_operator_cost)
 				items[i].security_level = 0;
@@ -5349,16 +5095,15 @@ order_qual_clauses(PlannerInfo *root, List *clauses)
 	}
 
 	/*
-	 * Sort.  We don't use qsort() because it's not guaranteed stable for
-	 * equal keys.  The expected number of entries is small enough that a
-	 * simple insertion sort should be good enough.
+	 * 排序。不使用 qsort()，因为它不保证对相等键保持稳定。预期条目数量足够
+	 * 小，因此简单的插入排序应该足够好。
 	 */
 	for (i = 1; i < nitems; i++)
 	{
 		QualItem	newitem = items[i];
 		int			j;
 
-		/* insert newitem into the already-sorted subarray */
+		/* 将 newitem 插入已排序的子数组 */
 		for (j = i; j > 0; j--)
 		{
 			QualItem   *olditem = &items[j - 1];
@@ -5372,7 +5117,7 @@ order_qual_clauses(PlannerInfo *root, List *clauses)
 		items[j] = newitem;
 	}
 
-	/* Convert back to a list */
+	/* 转换回列表 */
 	result = NIL;
 	for (i = 0; i < nitems; i++)
 		result = lappend(result, items[i].clause);
@@ -5381,9 +5126,9 @@ order_qual_clauses(PlannerInfo *root, List *clauses)
 }
 
 /*
- * Copy cost and size info from a Path node to the Plan node created from it.
- * The executor usually won't use this info, but it's needed by EXPLAIN.
- * Also copy the parallel-related flags, which the executor *will* use.
+ * 将代价和大小信息从 Path 节点复制到由它创建的 Plan 节点。执行器通常不会
+ * 使用这些信息，但 EXPLAIN 需要它们。同时复制与并行相关的标志，执行器
+ * *确实*会使用这些标志。
  */
 static void
 copy_generic_path_info(Plan *dest, Path *src)
@@ -5398,8 +5143,8 @@ copy_generic_path_info(Plan *dest, Path *src)
 }
 
 /*
- * Copy cost and size info from a lower plan node to an inserted node.
- * (Most callers alter the info after copying it.)
+ * 将代价和大小信息从下层计划节点复制到插入的节点。（大多数调用方会在
+ * 复制后修改这些信息。）
  */
 static void
 copy_plan_costsize(Plan *dest, Plan *src)
@@ -5409,26 +5154,25 @@ copy_plan_costsize(Plan *dest, Plan *src)
 	dest->total_cost = src->total_cost;
 	dest->plan_rows = src->plan_rows;
 	dest->plan_width = src->plan_width;
-	/* Assume the inserted node is not parallel-aware. */
+	/* 假设插入的节点不是并行感知的。 */
 	dest->parallel_aware = false;
-	/* Assume the inserted node is parallel-safe, if child plan is. */
+	/* 如果子计划是并行安全的，则假设插入的节点也是并行安全的。 */
 	dest->parallel_safe = src->parallel_safe;
 }
 
 /*
- * Some places in this file build Sort nodes that don't have a directly
- * corresponding Path node.  The cost of the sort is, or should have been,
- * included in the cost of the Path node we're working from, but since it's
- * not split out, we have to re-figure it using cost_sort().  This is just
- * to label the Sort node nicely for EXPLAIN.
+ * 本文件中的某些位置会构建没有直接对应 Path 节点的 Sort 节点。排序的代价
+ * 已经或应当已经包含在我们所基于的 Path 节点的代价中，但由于未单独拆分
+ * 出来，必须使用 cost_sort() 重新计算。这只是为了给 EXPLAIN 漂亮地标记
+ * Sort 节点。
  *
- * limit_tuples is as for cost_sort (in particular, pass -1 if no limit)
+ * limit_tuples 与 cost_sort 中的含义相同（特别是如果没有限制则传入 -1）
  */
 static void
 label_sort_with_costsize(PlannerInfo *root, Sort *plan, double limit_tuples)
 {
 	Plan	   *lefttree = plan->plan.lefttree;
-	Path		sort_path;		/* dummy for result of cost_sort */
+	Path		sort_path;		/* 用于接收 cost_sort 结果的哑变量 */
 
 	Assert(IsA(plan, Sort));
 
@@ -5449,15 +5193,14 @@ label_sort_with_costsize(PlannerInfo *root, Sort *plan, double limit_tuples)
 }
 
 /*
- * Same as label_sort_with_costsize, but labels the IncrementalSort node
- * instead.
+ * 与 label_sort_with_costsize 相同，但改为标记 IncrementalSort 节点。
  */
 static void
 label_incrementalsort_with_costsize(PlannerInfo *root, IncrementalSort *plan,
 									List *pathkeys, double limit_tuples)
 {
 	Plan	   *lefttree = plan->sort.plan.lefttree;
-	Path		sort_path;		/* dummy for result of cost_incremental_sort */
+	Path		sort_path;		/* 用于接收 cost_incremental_sort 结果的哑变量 */
 
 	Assert(IsA(plan, IncrementalSort));
 
@@ -5481,8 +5224,7 @@ label_incrementalsort_with_costsize(PlannerInfo *root, IncrementalSort *plan,
 
 /*
  * bitmap_subplan_mark_shared
- *	 Set isshared flag in bitmap subplan so that it will be created in
- *	 shared memory.
+ * 	 设置位图子计划中的 isshared 标志，使其在共享内存中创建。
  */
 static void
 bitmap_subplan_mark_shared(Plan *plan)
@@ -5502,16 +5244,13 @@ bitmap_subplan_mark_shared(Plan *plan)
 
 /*****************************************************************************
  *
- *	PLAN NODE BUILDING ROUTINES
+ * 	计划节点构建例程
  *
- * In general, these functions are not passed the original Path and therefore
- * leave it to the caller to fill in the cost/width fields from the Path,
- * typically by calling copy_generic_path_info().  This convention is
- * somewhat historical, but it does support a few places above where we build
- * a plan node without having an exactly corresponding Path node.  Under no
- * circumstances should one of these functions do its own cost calculations,
- * as that would be redundant with calculations done while building Paths.
- *
+ * 通常，这些函数不会收到原始 Path，因此由调用方负责从 Path 填充代价/宽度
+ * 字段，通常通过调用 copy_generic_path_info() 完成。这种约定有点历史原因，
+ * 但它确实支持上方少数几处在没有精确对应 Path 节点时构建计划节点的情况。
+ * 在任何情况下，这些函数都不得自行执行代价计算，因为那会与构建 Path 时
+ * 完成的计算重复。
  *****************************************************************************/
 
 static SeqScan *
@@ -5619,8 +5358,8 @@ make_bitmap_indexscan(Index scanrelid,
 	BitmapIndexScan *node = makeNode(BitmapIndexScan);
 	Plan	   *plan = &node->scan.plan;
 
-	plan->targetlist = NIL;		/* not used */
-	plan->qual = NIL;			/* not used */
+	plan->targetlist = NIL;		/* 未使用 */
+	plan->qual = NIL;			/* 未使用 */
 	plan->lefttree = NULL;
 	plan->righttree = NULL;
 	node->scan.scanrelid = scanrelid;
@@ -5798,7 +5537,7 @@ make_namedtuplestorescan(List *qptlist,
 	NamedTuplestoreScan *node = makeNode(NamedTuplestoreScan);
 	Plan	   *plan = &node->scan.plan;
 
-	/* cost should be inserted by caller */
+	/* 代价应由调用方填入 */
 	plan->targetlist = qptlist;
 	plan->qual = qpqual;
 	plan->lefttree = NULL;
@@ -5841,28 +5580,28 @@ make_foreignscan(List *qptlist,
 	ForeignScan *node = makeNode(ForeignScan);
 	Plan	   *plan = &node->scan.plan;
 
-	/* cost will be filled in by create_foreignscan_plan */
+	/* 代价将由 create_foreignscan_plan 填入 */
 	plan->targetlist = qptlist;
 	plan->qual = qpqual;
 	plan->lefttree = outer_plan;
 	plan->righttree = NULL;
 	node->scan.scanrelid = scanrelid;
 
-	/* these may be overridden by the FDW's PlanDirectModify callback. */
+	/* 这些字段可能会被 FDW 的 PlanDirectModify 回调覆盖。 */
 	node->operation = CMD_SELECT;
 	node->resultRelation = 0;
 
-	/* checkAsUser, fs_server will be filled in by create_foreignscan_plan */
+	/* checkAsUser、fs_server 将由 create_foreignscan_plan 填入 */
 	node->checkAsUser = InvalidOid;
 	node->fs_server = InvalidOid;
 	node->fdw_exprs = fdw_exprs;
 	node->fdw_private = fdw_private;
 	node->fdw_scan_tlist = fdw_scan_tlist;
 	node->fdw_recheck_quals = fdw_recheck_quals;
-	/* fs_relids, fs_base_relids will be filled by create_foreignscan_plan */
+	/* fs_relids、fs_base_relids 将由 create_foreignscan_plan 填入 */
 	node->fs_relids = NULL;
 	node->fs_base_relids = NULL;
-	/* fsSystemCol will be filled in by create_foreignscan_plan */
+	/* fsSystemCol 将由 create_foreignscan_plan 填入 */
 	node->fsSystemCol = false;
 
 	return node;
@@ -5887,8 +5626,8 @@ make_recursive_union(List *tlist,
 	node->wtParam = wtParam;
 
 	/*
-	 * convert SortGroupClause list into arrays of attr indexes and equality
-	 * operators, as wanted by executor
+	 * 按执行器的要求，将 SortGroupClause 列表转换为属性索引数组和相等操作符
+	 * 数组
 	 */
 	node->numCols = numCols;
 	if (numCols > 0)
@@ -6069,10 +5808,10 @@ make_mergejoin(List *tlist,
 }
 
 /*
- * make_sort --- basic routine to build a Sort plan node
+ * make_sort --- 构建 Sort 计划节点的基本例程
  *
- * Caller must have built the sortColIdx, sortOperators, collations, and
- * nullsFirst arrays already.
+ * 调用方必须已构建 sortColIdx、sortOperators、collations 和 nullsFirst
+ * 数组。
  */
 static Sort *
 make_sort(Plan *lefttree, int numCols,
@@ -6100,10 +5839,10 @@ make_sort(Plan *lefttree, int numCols,
 }
 
 /*
- * make_incrementalsort --- basic routine to build an IncrementalSort plan node
+ * make_incrementalsort --- 构建 IncrementalSort 计划节点的基本例程
  *
- * Caller must have built the sortColIdx, sortOperators, collations, and
- * nullsFirst arrays already.
+ * 调用方必须已构建 sortColIdx、sortOperators、collations 和 nullsFirst
+ * 数组。
  */
 static IncrementalSort *
 make_incrementalsort(Plan *lefttree, int numCols, int nPresortedCols,
@@ -6132,44 +5871,36 @@ make_incrementalsort(Plan *lefttree, int numCols, int nPresortedCols,
 
 /*
  * prepare_sort_from_pathkeys
- *	  Prepare to sort according to given pathkeys
+ * 	  准备根据给定的 pathkeys 进行排序
  *
- * This is used to set up for Sort, MergeAppend, and Gather Merge nodes.  It
- * calculates the executor's representation of the sort key information, and
- * adjusts the plan targetlist if needed to add resjunk sort columns.
+ * 此函数用于为 Sort、MergeAppend 和 GatherMerge 节点做准备。它计算执行器
+ * 所需的排序键信息表示，并在需要时调整计划目标列表以添加 resjunk 排序列。
  *
- * Input parameters:
- *	  'lefttree' is the plan node which yields input tuples
- *	  'pathkeys' is the list of pathkeys by which the result is to be sorted
- *	  'relids' identifies the child relation being sorted, if any
- *	  'reqColIdx' is NULL or an array of required sort key column numbers
- *	  'adjust_tlist_in_place' is true if lefttree must be modified in-place
+ * 输入参数：
+ * 	  'lefttree' 是产生输入元组的计划节点
+ * 	  'pathkeys' 是结果所要遵循的排序 pathkey 列表
+ * 	  'relids' 标识正在排序的子关系（如果有）
+ * 	  'reqColIdx' 为 NULL 或所需排序键列号数组
+ * 	  'adjust_tlist_in_place' 为 true 表示必须原地修改 lefttree
  *
- * We must convert the pathkey information into arrays of sort key column
- * numbers, sort operator OIDs, collation OIDs, and nulls-first flags,
- * which is the representation the executor wants.  These are returned into
- * the output parameters *p_numsortkeys etc.
+ * 必须将 pathkey 信息转换为排序键列号、排序操作符 OID、排序规则 OID 和
+ * nulls-first 标志的数组，这就是执行器所需的表示形式。这些结果返回到输出
+ * 参数 *p_numsortkeys 等中。
  *
- * When looking for matches to an EquivalenceClass's members, we will only
- * consider child EC members if they belong to given 'relids'.  This protects
- * against possible incorrect matches to child expressions that contain no
- * Vars.
+ * 在查找 EquivalenceClass 成员的匹配项时，仅当子 EC 成员属于给定 'relids'
+ * 时才予考虑。这可防止可能错误匹配到不包含 Var 的子表达式。
  *
- * If reqColIdx isn't NULL then it contains sort key column numbers that
- * we should match.  This is used when making child plans for a MergeAppend;
- * it's an error if we can't match the columns.
+ * 如果 reqColIdx 不为 NULL，则它包含我们应匹配的排序键列号。这在为
+ * MergeAppend 构建子计划时使用；如果无法匹配这些列，则是错误。
  *
- * If the pathkeys include expressions that aren't simple Vars, we will
- * usually need to add resjunk items to the input plan's targetlist to
- * compute these expressions, since a Sort or MergeAppend node itself won't
- * do any such calculations.  If the input plan type isn't one that can do
- * projections, this means adding a Result node just to do the projection.
- * However, the caller can pass adjust_tlist_in_place = true to force the
- * lefttree tlist to be modified in-place regardless of whether the node type
- * can project --- we use this for fixing the tlist of MergeAppend itself.
+ * 如果 pathkeys 包含不是简单 Var 的表达式，通常需要向输入计划的目标列表
+ * 添加 resjunk 项以计算这些表达式，因为 Sort 或 MergeAppend 节点本身不会
+ * 执行任何此类计算。如果输入计划类型不支持投影，这意味着需要添加一个
+ * Result 节点来专门执行投影。不过，调用方可以传入
+ * adjust_tlist_in_place = true，以强制原地修改 lefttree 的 tlist，无论
+ * 该节点类型是否支持投影 --- 我们用它来修正 MergeAppend 自身的 tlist。
  *
- * Returns the node which is to be the input to the Sort (either lefttree,
- * or a Result stacked atop lefttree).
+ * 返回将作为 Sort 输入的节点（lefttree，或堆叠在 lefttree 上的 Result）。
  */
 static Plan *
 prepare_sort_from_pathkeys(Plan *lefttree, List *pathkeys,
@@ -6191,7 +5922,7 @@ prepare_sort_from_pathkeys(Plan *lefttree, List *pathkeys,
 	bool	   *nullsFirst;
 
 	/*
-	 * We will need at most list_length(pathkeys) sort columns; possibly less
+	 * 最多需要 list_length(pathkeys) 个排序列；可能更少
 	 */
 	numsortkeys = list_length(pathkeys);
 	sortColIdx = (AttrNumber *) palloc(numsortkeys * sizeof(AttrNumber));
@@ -6214,11 +5945,10 @@ prepare_sort_from_pathkeys(Plan *lefttree, List *pathkeys,
 		if (ec->ec_has_volatile)
 		{
 			/*
-			 * If the pathkey's EquivalenceClass is volatile, then it must
-			 * have come from an ORDER BY clause, and we have to match it to
-			 * that same targetlist entry.
+			 * 如果 pathkey 的 EquivalenceClass 是易变的，那么它必定来自 ORDER BY
+			 * 子句，且必须将其匹配到同一个目标列表项。
 			 */
-			if (ec->ec_sortref == 0)	/* can't happen */
+			if (ec->ec_sortref == 0)	/* 不可能发生 */
 				elog(ERROR, "volatile EquivalenceClass has no sortref");
 			tle = get_sortgroupref_tle(ec->ec_sortref, tlist);
 			Assert(tle);
@@ -6228,13 +5958,10 @@ prepare_sort_from_pathkeys(Plan *lefttree, List *pathkeys,
 		else if (reqColIdx != NULL)
 		{
 			/*
-			 * If we are given a sort column number to match, only consider
-			 * the single TLE at that position.  It's possible that there is
-			 * no such TLE, in which case fall through and generate a resjunk
-			 * targetentry (we assume this must have happened in the parent
-			 * plan as well).  If there is a TLE but it doesn't match the
-			 * pathkey's EC, we do the same, which is probably the wrong thing
-			 * but we'll leave it to caller to complain about the mismatch.
+			 * 如果给定了要匹配的排序列号，则只考虑该位置上的单个 TLE。可能不存在
+			 * 这样的 TLE，此时继续向下执行并生成一个 resjunk TargetEntry（假设父计划
+			 * 中也发生了同样情况）。如果存在 TLE 但不匹配该 pathkey 的 EC，我们也做
+			 * 同样处理；这可能是错误的，但留给调用方去报告不匹配。
 			 */
 			tle = get_tle_by_resno(tlist, reqColIdx[numsortkeys]);
 			if (tle)
@@ -6242,7 +5969,7 @@ prepare_sort_from_pathkeys(Plan *lefttree, List *pathkeys,
 				em = find_ec_member_matching_expr(ec, tle->expr, relids);
 				if (em)
 				{
-					/* found expr at right place in tlist */
+					/* 在 tlist 的正确位置找到表达式 */
 					pk_datatype = em->em_datatype;
 				}
 				else
@@ -6252,17 +5979,13 @@ prepare_sort_from_pathkeys(Plan *lefttree, List *pathkeys,
 		else
 		{
 			/*
-			 * Otherwise, we can sort by any non-constant expression listed in
-			 * the pathkey's EquivalenceClass.  For now, we take the first
-			 * tlist item found in the EC. If there's no match, we'll generate
-			 * a resjunk entry using the first EC member that is an expression
-			 * in the input's vars.
+			 * 否则，可以按该 pathkey 的 EquivalenceClass 中列出的任何非常量表达式
+			 * 进行排序。目前取在 EC 中找到的第一个 tlist 项。如果没有匹配项，则使用
+			 * 输入 Var 中的第一个 EC 成员表达式生成一个 resjunk 项。
 			 *
-			 * XXX if we have a choice, is there any way of figuring out which
-			 * might be cheapest to execute?  (For example, int4lt is likely
-			 * much cheaper to execute than numericlt, but both might appear
-			 * in the same equivalence class...)  Not clear that we ever will
-			 * have an interesting choice in practice, so it may not matter.
+			 * XXX 如果有多个选择，有没有办法判断哪一个执行代价最低？（例如，int4lt
+			 * 的执行代价可能比 numericlt 低得多，但两者可能出现在同一个等价类中...）
+			 * 不清楚在实践中是否真的会遇到值得关注的选项，因此可能无关紧要。
 			 */
 			foreach(j, tlist)
 			{
@@ -6270,7 +5993,7 @@ prepare_sort_from_pathkeys(Plan *lefttree, List *pathkeys,
 				em = find_ec_member_matching_expr(ec, tle->expr, relids);
 				if (em)
 				{
-					/* found expr already in tlist */
+					/* 在 tlist 中已找到表达式 */
 					pk_datatype = em->em_datatype;
 					break;
 				}
@@ -6281,7 +6004,7 @@ prepare_sort_from_pathkeys(Plan *lefttree, List *pathkeys,
 		if (!tle)
 		{
 			/*
-			 * No matching tlist item; look for a computable expression.
+			 * 没有匹配的 tlist 项；查找可计算的表达式。
 			 */
 			em = find_computable_ec_member(NULL, ec, tlist, relids, false);
 			if (!em)
@@ -6289,45 +6012,44 @@ prepare_sort_from_pathkeys(Plan *lefttree, List *pathkeys,
 			pk_datatype = em->em_datatype;
 
 			/*
-			 * Do we need to insert a Result node?
+			 * 是否需要插入 Result 节点？
 			 */
 			if (!adjust_tlist_in_place &&
 				!is_projection_capable_plan(lefttree))
 			{
-				/* copy needed so we don't modify input's tlist below */
+				/* 需要副本，以免下文修改输入节点的 tlist */
 				tlist = copyObject(tlist);
 				lefttree = inject_projection_plan(lefttree, tlist,
 												  lefttree->parallel_safe);
 			}
 
-			/* Don't bother testing is_projection_capable_plan again */
+			/* 无需再次测试 is_projection_capable_plan */
 			adjust_tlist_in_place = true;
 
 			/*
-			 * Add resjunk entry to input's tlist
+			 * 向输入节点的 tlist 添加 resjunk 项
 			 */
 			tle = makeTargetEntry(copyObject(em->em_expr),
 								  list_length(tlist) + 1,
 								  NULL,
 								  true);
 			tlist = lappend(tlist, tle);
-			lefttree->targetlist = tlist;	/* just in case NIL before */
+			lefttree->targetlist = tlist;	/* 以防之前为 NIL */
 		}
 
 		/*
-		 * Look up the correct sort operator from the PathKey's slightly
-		 * abstracted representation.
+		 * 从 PathKey 略微抽象的表示中查找正确的排序操作符。
 		 */
 		sortop = get_opfamily_member_for_cmptype(pathkey->pk_opfamily,
 												 pk_datatype,
 												 pk_datatype,
 												 pathkey->pk_cmptype);
-		if (!OidIsValid(sortop))	/* should not happen */
+		if (!OidIsValid(sortop))	/* 不应发生 */
 			elog(ERROR, "missing operator %d(%u,%u) in opfamily %u",
 				 pathkey->pk_cmptype, pk_datatype, pk_datatype,
 				 pathkey->pk_opfamily);
 
-		/* Add the column to the sort arrays */
+		/* 将该列添加到排序数组 */
 		sortColIdx[numsortkeys] = tle->resno;
 		sortOperators[numsortkeys] = sortop;
 		collations[numsortkeys] = ec->ec_collation;
@@ -6335,7 +6057,7 @@ prepare_sort_from_pathkeys(Plan *lefttree, List *pathkeys,
 		numsortkeys++;
 	}
 
-	/* Return results */
+	/* 返回结果 */
 	*p_numsortkeys = numsortkeys;
 	*p_sortColIdx = sortColIdx;
 	*p_sortOperators = sortOperators;
@@ -6347,11 +6069,11 @@ prepare_sort_from_pathkeys(Plan *lefttree, List *pathkeys,
 
 /*
  * make_sort_from_pathkeys
- *	  Create sort plan to sort according to given pathkeys
+ * 	  创建排序计划以按给定 pathkeys 排序
  *
- *	  'lefttree' is the node which yields input tuples
- *	  'pathkeys' is the list of pathkeys by which the result is to be sorted
- *	  'relids' is the set of relations required by prepare_sort_from_pathkeys()
+ * 	  'lefttree' 是产生输入元组的节点
+ * 	  'pathkeys' 是结果所要遵循的排序 pathkey 列表
+ * 	  'relids' 是 prepare_sort_from_pathkeys() 所需的关系集合
  */
 static Sort *
 make_sort_from_pathkeys(Plan *lefttree, List *pathkeys, Relids relids)
@@ -6362,7 +6084,7 @@ make_sort_from_pathkeys(Plan *lefttree, List *pathkeys, Relids relids)
 	Oid		   *collations;
 	bool	   *nullsFirst;
 
-	/* Compute sort column info, and adjust lefttree as needed */
+	/* 计算排序列信息，并根据需要调整 lefttree */
 	lefttree = prepare_sort_from_pathkeys(lefttree, pathkeys,
 										  relids,
 										  NULL,
@@ -6373,7 +6095,7 @@ make_sort_from_pathkeys(Plan *lefttree, List *pathkeys, Relids relids)
 										  &collations,
 										  &nullsFirst);
 
-	/* Now build the Sort node */
+	/* 现在构建 Sort 节点 */
 	return make_sort(lefttree, numsortkeys,
 					 sortColIdx, sortOperators,
 					 collations, nullsFirst);
@@ -6381,12 +6103,12 @@ make_sort_from_pathkeys(Plan *lefttree, List *pathkeys, Relids relids)
 
 /*
  * make_incrementalsort_from_pathkeys
- *	  Create sort plan to sort according to given pathkeys
+ * 	  创建排序计划以按给定 pathkeys 排序
  *
- *	  'lefttree' is the node which yields input tuples
- *	  'pathkeys' is the list of pathkeys by which the result is to be sorted
- *	  'relids' is the set of relations required by prepare_sort_from_pathkeys()
- *	  'nPresortedCols' is the number of presorted columns in input tuples
+ * 	  'lefttree' 是产生输入元组的节点
+ * 	  'pathkeys' 是结果所要遵循的排序 pathkey 列表
+ * 	  'relids' 是 prepare_sort_from_pathkeys() 所需的关系集合
+ * 	  'nPresortedCols' 是输入元组中已预排序的列数
  */
 static IncrementalSort *
 make_incrementalsort_from_pathkeys(Plan *lefttree, List *pathkeys,
@@ -6398,7 +6120,7 @@ make_incrementalsort_from_pathkeys(Plan *lefttree, List *pathkeys,
 	Oid		   *collations;
 	bool	   *nullsFirst;
 
-	/* Compute sort column info, and adjust lefttree as needed */
+	/* 计算排序列信息，并根据需要调整 lefttree */
 	lefttree = prepare_sort_from_pathkeys(lefttree, pathkeys,
 										  relids,
 										  NULL,
@@ -6409,7 +6131,7 @@ make_incrementalsort_from_pathkeys(Plan *lefttree, List *pathkeys,
 										  &collations,
 										  &nullsFirst);
 
-	/* Now build the Sort node */
+	/* 现在构建 Sort 节点 */
 	return make_incrementalsort(lefttree, numsortkeys, nPresortedCols,
 								sortColIdx, sortOperators,
 								collations, nullsFirst);
@@ -6417,10 +6139,10 @@ make_incrementalsort_from_pathkeys(Plan *lefttree, List *pathkeys,
 
 /*
  * make_sort_from_sortclauses
- *	  Create sort plan to sort according to given sortclauses
+ * 	  创建排序计划以按给定 sortclauses 排序
  *
- *	  'sortcls' is a list of SortGroupClauses
- *	  'lefttree' is the node which yields input tuples
+ * 	  'sortcls' 是 SortGroupClause 列表
+ * 	  'lefttree' 是产生输入元组的节点
  */
 Sort *
 make_sort_from_sortclauses(List *sortcls, Plan *lefttree)
@@ -6433,7 +6155,7 @@ make_sort_from_sortclauses(List *sortcls, Plan *lefttree)
 	Oid		   *collations;
 	bool	   *nullsFirst;
 
-	/* Convert list-ish representation to arrays wanted by executor */
+	/* 将列表形式的表示转换为执行器所需的数组 */
 	numsortkeys = list_length(sortcls);
 	sortColIdx = (AttrNumber *) palloc(numsortkeys * sizeof(AttrNumber));
 	sortOperators = (Oid *) palloc(numsortkeys * sizeof(Oid));
@@ -6460,16 +6182,15 @@ make_sort_from_sortclauses(List *sortcls, Plan *lefttree)
 
 /*
  * make_sort_from_groupcols
- *	  Create sort plan to sort based on grouping columns
+ * 	  创建排序计划以按分组列排序
  *
- * 'groupcls' is the list of SortGroupClauses
- * 'grpColIdx' gives the column numbers to use
+ * 'groupcls' 是 SortGroupClause 列表
+ * 'grpColIdx' 给出要使用的列号
  *
- * This might look like it could be merged with make_sort_from_sortclauses,
- * but presently we *must* use the grpColIdx[] array to locate sort columns,
- * because the child plan's tlist is not marked with ressortgroupref info
- * appropriate to the grouping node.  So, only the sort ordering info
- * is used from the SortGroupClause entries.
+ * 这看起来似乎可以与 make_sort_from_sortclauses 合并，但目前我们*必须*使用
+ * grpColIdx[] 数组来定位排序列，因为子计划的 tlist 并未标记适用于分组节点
+ * 的 ressortgroupref 信息。因此，仅从 SortGroupClause 条目中使用排序顺序
+ * 信息。
  */
 static Sort *
 make_sort_from_groupcols(List *groupcls,
@@ -6484,7 +6205,7 @@ make_sort_from_groupcols(List *groupcls,
 	Oid		   *collations;
 	bool	   *nullsFirst;
 
-	/* Convert list-ish representation to arrays wanted by executor */
+	/* 将列表形式的表示转换为执行器所需的数组 */
 	numsortkeys = list_length(groupcls);
 	sortColIdx = (AttrNumber *) palloc(numsortkeys * sizeof(AttrNumber));
 	sortOperators = (Oid *) palloc(numsortkeys * sizeof(Oid));
@@ -6527,39 +6248,37 @@ make_material(Plan *lefttree)
 }
 
 /*
- * materialize_finished_plan: stick a Material node atop a completed plan
+ * materialize_finished_plan：在已完成的计划顶部粘贴一个 Material 节点
  *
- * There are a couple of places where we want to attach a Material node
- * after completion of create_plan(), without any MaterialPath path.
- * Those places should probably be refactored someday to do this on the
- * Path representation, but it's not worth the trouble yet.
+ * 有几处地方我们想在 create_plan() 完成后附加一个 Material 节点，而没有
+ * 对应的 MaterialPath 路径。那些地方也许某天应重构为在 Path 表示上执行此
+ * 操作，但目前还不值得费这个劲。
  */
 Plan *
 materialize_finished_plan(Plan *subplan)
 {
 	Plan	   *matplan;
-	Path		matpath;		/* dummy for cost_material */
+	Path		matpath;		/* 用于 cost_material 的哑变量 */
 	Cost		initplan_cost;
 	bool		unsafe_initplans;
 
 	matplan = (Plan *) make_material(subplan);
 
 	/*
-	 * XXX horrid kluge: if there are any initPlans attached to the subplan,
-	 * move them up to the Material node, which is now effectively the top
-	 * plan node in its query level.  This prevents failure in
-	 * SS_finalize_plan(), which see for comments.
+	 * XXX 糟糕的权宜之计：如果子计划上附加了任何 InitPlan，则将它们上移到
+	 * Material 节点，因为该节点现在实际上是其查询层级的顶层计划节点。这可防止
+	 * 在 SS_finalize_plan() 中失败，原因见该函数的注释。
 	 */
 	matplan->initPlan = subplan->initPlan;
 	subplan->initPlan = NIL;
 
-	/* Move the initplans' cost delta, as well */
+	/* 同时移动 InitPlan 的代价增量 */
 	SS_compute_initplan_cost(matplan->initPlan,
 							 &initplan_cost, &unsafe_initplans);
 	subplan->startup_cost -= initplan_cost;
 	subplan->total_cost -= initplan_cost;
 
-	/* Set cost data */
+	/* 设置代价数据 */
 	cost_material(&matpath,
 				  enable_material,
 				  subplan->disabled_nodes,
@@ -6626,7 +6345,7 @@ make_agg(List *tlist, List *qual,
 	node->grpCollations = grpCollations;
 	node->numGroups = numGroups;
 	node->transitionSpace = transitionSpace;
-	node->aggParams = NULL;		/* SS_finalize_plan() will fill this */
+	node->aggParams = NULL;		/* SS_finalize_plan() 将填充此字段 */
 	node->groupingSets = groupingSets;
 	node->chain = chain;
 
@@ -6661,7 +6380,7 @@ make_windowagg(List *tlist, WindowClause *wc,
 	node->startOffset = wc->startOffset;
 	node->endOffset = wc->endOffset;
 	node->runCondition = runCondition;
-	/* a duplicate of the above for EXPLAIN */
+	/* 上述字段用于 EXPLAIN 的副本 */
 	node->runConditionOrig = runCondition;
 	node->startInRangeFunc = wc->startInRangeFunc;
 	node->endInRangeFunc = wc->endInRangeFunc;
@@ -6704,10 +6423,9 @@ make_group(List *tlist,
 }
 
 /*
- * pathkeys is a list of PathKeys, identifying the sort columns and semantics.
- * The input plan must already be sorted accordingly.
+ * pathkeys 是 PathKey 列表，标识排序列和语义。输入计划必须已据此排序。
  *
- * relids identifies the child relation being unique-ified, if any.
+ * relids 标识正在去重的子关系（如果有）。
  */
 static Unique *
 make_unique_from_pathkeys(Plan *lefttree, List *pathkeys, int numCols,
@@ -6727,9 +6445,8 @@ make_unique_from_pathkeys(Plan *lefttree, List *pathkeys, int numCols,
 	plan->righttree = NULL;
 
 	/*
-	 * Convert pathkeys list into arrays of attr indexes and equality
-	 * operators, as wanted by executor.  This has a lot in common with
-	 * prepare_sort_from_pathkeys ... maybe unify sometime?
+	 * 按执行器的要求，将 pathkeys 列表转换为属性索引数组和相等操作符数组。这与
+	 * prepare_sort_from_pathkeys 有很多共同之处... 也许某天可以统一？
 	 */
 	Assert(numCols >= 0 && numCols <= list_length(pathkeys));
 	uniqColIdx = palloc_array(AttrNumber, numCols);
@@ -6746,18 +6463,17 @@ make_unique_from_pathkeys(Plan *lefttree, List *pathkeys, int numCols,
 		Oid			eqop;
 		ListCell   *j;
 
-		/* Ignore pathkeys beyond the specified number of columns */
+		/* 忽略超出指定列数的 pathkey */
 		if (keyno >= numCols)
 			break;
 
 		if (ec->ec_has_volatile)
 		{
 			/*
-			 * If the pathkey's EquivalenceClass is volatile, then it must
-			 * have come from an ORDER BY clause, and we have to match it to
-			 * that same targetlist entry.
+			 * 如果 pathkey 的 EquivalenceClass 是易变的，那么它必定来自 ORDER BY
+			 * 子句，且必须将其匹配到同一个目标列表项。
 			 */
-			if (ec->ec_sortref == 0)	/* can't happen */
+			if (ec->ec_sortref == 0)	/* 不可能发生 */
 				elog(ERROR, "volatile EquivalenceClass has no sortref");
 			tle = get_sortgroupref_tle(ec->ec_sortref, plan->targetlist);
 			Assert(tle);
@@ -6767,9 +6483,8 @@ make_unique_from_pathkeys(Plan *lefttree, List *pathkeys, int numCols,
 		else
 		{
 			/*
-			 * Otherwise, we can use any non-constant expression listed in the
-			 * pathkey's EquivalenceClass.  For now, we take the first tlist
-			 * item found in the EC.
+			 * 否则，可以使用该 pathkey 的 EquivalenceClass 中列出的任何非常量表达式。
+			 * 目前取在 EC 中找到的第一个 tlist 项。
 			 */
 			foreach(j, plan->targetlist)
 			{
@@ -6777,7 +6492,7 @@ make_unique_from_pathkeys(Plan *lefttree, List *pathkeys, int numCols,
 				em = find_ec_member_matching_expr(ec, tle->expr, relids);
 				if (em)
 				{
-					/* found expr already in tlist */
+					/* 在 tlist 中已找到表达式 */
 					pk_datatype = em->em_datatype;
 					break;
 				}
@@ -6789,14 +6504,13 @@ make_unique_from_pathkeys(Plan *lefttree, List *pathkeys, int numCols,
 			elog(ERROR, "could not find pathkey item to sort");
 
 		/*
-		 * Look up the correct equality operator from the PathKey's slightly
-		 * abstracted representation.
+		 * 从 PathKey 略微抽象的表示中查找正确的相等操作符。
 		 */
 		eqop = get_opfamily_member_for_cmptype(pathkey->pk_opfamily,
 											   pk_datatype,
 											   pk_datatype,
 											   COMPARE_EQ);
-		if (!OidIsValid(eqop))	/* should not happen */
+		if (!OidIsValid(eqop))	/* 不应发生 */
 			elog(ERROR, "missing operator %d(%u,%u) in opfamily %u",
 				 COMPARE_EQ, pk_datatype, pk_datatype,
 				 pathkey->pk_opfamily);
@@ -6841,9 +6555,8 @@ make_gather(List *qptlist,
 }
 
 /*
- * groupList is a list of SortGroupClauses, identifying the targetlist
- * items that should be considered by the SetOp filter.  The input plans must
- * already be sorted accordingly, if we're doing SETOP_SORTED mode.
+ * groupList 是 SortGroupClause 列表，标识应由 SetOp 过滤器考虑的目标列表
+ * 项。如果使用 SETOP_SORTED 模式，输入计划必须已据此排序。
  */
 static SetOp *
 make_setop(SetOpCmd cmd, SetOpStrategy strategy,
@@ -6866,8 +6579,8 @@ make_setop(SetOpCmd cmd, SetOpStrategy strategy,
 	plan->righttree = righttree;
 
 	/*
-	 * convert SortGroupClause list into arrays of attr indexes and comparison
-	 * operators, as wanted by executor
+	 * 按执行器的要求，将 SortGroupClause 列表转换为属性索引数组和比较操作符
+	 * 数组
 	 */
 	cmpColIdx = palloc_array(AttrNumber, numCols);
 	cmpOperators = palloc_array(Oid, numCols);
@@ -6904,7 +6617,7 @@ make_setop(SetOpCmd cmd, SetOpStrategy strategy,
 
 /*
  * make_lockrows
- *	  Build a LockRows plan node
+ * 	  构建 LockRows 计划节点
  */
 static LockRows *
 make_lockrows(Plan *lefttree, List *rowMarks, int epqParam)
@@ -6925,7 +6638,7 @@ make_lockrows(Plan *lefttree, List *rowMarks, int epqParam)
 
 /*
  * make_limit
- *	  Build a Limit plan node
+ * 	  构建 Limit 计划节点
  */
 Limit *
 make_limit(Plan *lefttree, Node *limitOffset, Node *limitCount,
@@ -6953,8 +6666,8 @@ make_limit(Plan *lefttree, Node *limitOffset, Node *limitCount,
 
 /*
  * make_gating_result
- *	  Build a Result plan node that performs projection of a subplan, and/or
- *	  applies a one time filter (resconstantqual)
+ * 	  构建一个 Result 计划节点，用于执行子计划的投影和/或应用一次性过滤
+ * 	  条件（resconstantqual）
  */
 static Result *
 make_gating_result(List *tlist,
@@ -6979,13 +6692,12 @@ make_gating_result(List *tlist,
 
 /*
  * make_one_row_result
- *	  Build a Result plan node that returns a single row (or possibly no rows,
- *	  if the one-time filtered defined by resconstantqual returns false)
+ * 	  构建一个 Result 计划节点，用于返回单行（或者如果由 resconstantqual
+ * 	  定义的一次性过滤条件返回 false，则可能不返回任何行）
  *
- * 'rel' should be this path's RelOptInfo. In essence, we're saying that this
- * Result node generates all the tuples for that RelOptInfo. Note that the same
- * consideration can never arise in make_gating_result(), because in that case
- * the tuples are always coming from some subordinate node.
+ * 'rel' 应为此路径的 RelOptInfo。本质上，我们是说这个 Result 节点生成该
+ * RelOptInfo 的所有元组。注意，在 make_gating_result() 中绝不会出现同样的
+ * 考量，因为在那种情况下，元组总是来自某个下级节点。
  */
 static Result *
 make_one_row_result(List *tlist,
@@ -7009,7 +6721,7 @@ make_one_row_result(List *tlist,
 
 /*
  * make_project_set
- *	  Build a ProjectSet plan node
+ * 	  构建 ProjectSet 计划节点
  */
 static ProjectSet *
 make_project_set(List *tlist,
@@ -7028,7 +6740,7 @@ make_project_set(List *tlist,
 
 /*
  * make_modifytable
- *	  Build a ModifyTable plan node
+ * 	  构建 ModifyTable 计划节点
  */
 static ModifyTable *
 make_modifytable(PlannerInfo *root, Plan *subplan,
@@ -7063,7 +6775,7 @@ make_modifytable(PlannerInfo *root, Plan *subplan,
 	node->plan.lefttree = subplan;
 	node->plan.righttree = NULL;
 	node->plan.qual = NIL;
-	/* setrefs.c will fill in the targetlist, if needed */
+	/* 如需要，setrefs.c 将填充目标列表 */
 	node->plan.targetlist = NIL;
 
 	node->operation = operation;
@@ -7086,14 +6798,13 @@ make_modifytable(PlannerInfo *root, Plan *subplan,
 	{
 		node->onConflictAction = onconflict->action;
 
-		/* Lock strength for ON CONFLICT DO SELECT [FOR UPDATE/SHARE] */
+		/* ON CONFLICT DO SELECT [FOR UPDATE/SHARE] 的锁强度 */
 		node->onConflictLockStrength = onconflict->lockStrength;
 
 		/*
-		 * Here we convert the ON CONFLICT UPDATE tlist, if any, to the
-		 * executor's convention of having consecutive resno's.  The actual
-		 * target column numbers are saved in node->onConflictCols.  (This
-		 * could be done earlier, but there seems no need to.)
+		 * 此处将 ON CONFLICT UPDATE 的 tlist（如果有）转换为具有连续 resno 的
+		 * 执行器约定。实际的目标列号保存在 node->onConflictCols 中。（这本可以
+		 * 更早完成，但似乎没有必要。）
 		 */
 		node->onConflictSet = onconflict->onConflictSet;
 		node->onConflictCols =
@@ -7101,10 +6812,8 @@ make_modifytable(PlannerInfo *root, Plan *subplan,
 		node->onConflictWhere = onconflict->onConflictWhere;
 
 		/*
-		 * If a set of unique index inference elements was provided (an
-		 * INSERT...ON CONFLICT "inference specification"), then infer
-		 * appropriate unique indexes (or throw an error if none are
-		 * available).
+		 * 如果提供了一组唯一索引推断元素（INSERT...ON CONFLICT "推断规范"），
+		 * 则推断合适的唯一索引（如果没有可用索引则抛出错误）。
 		 */
 		node->arbiterIndexes = infer_arbiter_indexes(root);
 
@@ -7122,8 +6831,8 @@ make_modifytable(PlannerInfo *root, Plan *subplan,
 	node->epqParam = epqParam;
 
 	/*
-	 * For each result relation that is a foreign table, allow the FDW to
-	 * construct private plan data, and accumulate it all into a list.
+	 * 对于每个作为外部表的结果关系，允许 FDW 构建私有计划数据，并将它们全部
+	 * 累积到一个列表中。
 	 */
 	fdw_private_list = NIL;
 	direct_modify_plans = NULL;
@@ -7136,11 +6845,9 @@ make_modifytable(PlannerInfo *root, Plan *subplan,
 		bool		direct_modify;
 
 		/*
-		 * If possible, we want to get the FdwRoutine from our RelOptInfo for
-		 * the table.  But sometimes we don't have a RelOptInfo and must get
-		 * it the hard way.  (In INSERT, the target relation is not scanned,
-		 * so it's not a baserel; and there are also corner cases for
-		 * updatable views where the target rel isn't a baserel.)
+		 * 如果可能，我们希望从该表的 RelOptInfo 获取 FdwRoutine。但有时没有
+		 * RelOptInfo，必须费些周折来获取。（在 INSERT 中，目标关系不会被扫描，
+		 * 因此不是基关系；此外对于可更新视图也存在目标关系不是基关系的边缘情况。）
 		 */
 		if (rti < root->simple_rel_array_size &&
 			root->simple_rel_array[rti] != NULL)
@@ -7156,10 +6863,10 @@ make_modifytable(PlannerInfo *root, Plan *subplan,
 			if (rte->rtekind == RTE_RELATION &&
 				rte->relkind == RELKIND_FOREIGN_TABLE)
 			{
-				/* Check if the access to foreign tables is restricted */
+				/* 检查对外部表的访问是否受限 */
 				if (unlikely((restrict_nonsystem_relation_kind & RESTRICT_RELKIND_FOREIGN_TABLE) != 0))
 				{
-					/* there must not be built-in foreign tables */
+					/* 不得存在内置外部表 */
 					Assert(rte->relid >= FirstNormalObjectId);
 					ereport(ERROR,
 							(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
@@ -7173,11 +6880,9 @@ make_modifytable(PlannerInfo *root, Plan *subplan,
 		}
 
 		/*
-		 * MERGE is not currently supported for foreign tables.  We already
-		 * checked that when the table mentioned in the query is foreign; but
-		 * we can still get here if a partitioned table has a foreign table as
-		 * partition.  Disallow that now, to avoid an uglier error message
-		 * later.
+		 * 当前不支持对外部表执行 MERGE。当查询中提及的表本身是外部表时我们已检查
+		 * 过这一点；但如果分区表包含外部表作为分区，仍可能到达此处。现在就禁止它，
+		 * 以免稍后出现更难看的错误消息。
 		 */
 		if (operation == CMD_MERGE && fdwroutine != NULL)
 		{
@@ -7191,12 +6896,10 @@ make_modifytable(PlannerInfo *root, Plan *subplan,
 		}
 
 		/*
-		 * Try to modify the foreign table directly if (1) the FDW provides
-		 * callback functions needed for that and (2) there are no local
-		 * structures that need to be run for each modified row: row-level
-		 * triggers on the foreign table, stored generated columns, WITH CHECK
-		 * OPTIONs from parent views, Vars returning OLD/NEW in the RETURNING
-		 * list, or transition tables on the named relation.
+		 * 如果满足以下条件，则尝试直接修改外部表：(1) FDW 提供了所需的回调
+		 * 函数，且 (2) 不存在需要对每个修改行执行的本地结构：外部表上的行级
+		 * 触发器、存储生成列、来自父视图的 WITH CHECK OPTION、RETURNING 列表中
+		 * 返回 OLD/NEW 的 Var，或命名关系上的过渡表。
 		 */
 		direct_modify = false;
 		if (fdwroutine != NULL &&
@@ -7209,8 +6912,8 @@ make_modifytable(PlannerInfo *root, Plan *subplan,
 			!has_stored_generated_columns(root, rti))
 		{
 			/*
-			 * returning_old_or_new and transition_tables are the same for all
-			 * result relations, respectively
+			 * 对于所有结果关系，returning_old_or_new 和 transition_tables 分别是
+			 * 相同的
 			 */
 			if (!returning_old_or_new_valid)
 			{
@@ -7253,12 +6956,12 @@ make_modifytable(PlannerInfo *root, Plan *subplan,
 
 /*
  * is_projection_capable_path
- *		Check whether a given Path node is able to do projection.
+ * 		检查给定 Path 节点是否能够执行投影。
  */
 bool
 is_projection_capable_path(Path *path)
 {
-	/* Most plan types can project, so just list the ones that can't */
+	/* 大多数计划类型都能执行投影，因此只需列出不能执行的类型 */
 	switch (path->pathtype)
 	{
 		case T_Hash:
@@ -7281,18 +6984,15 @@ is_projection_capable_path(Path *path)
 		case T_Append:
 
 			/*
-			 * Append can't project, but if an AppendPath is being used to
-			 * represent a dummy path, what will actually be generated is a
-			 * Result which can project.
+			 * Append 不能执行投影，但如果用 AppendPath 表示哑路径，实际生成的将是
+			 * 可以执行投影的 Result。
 			 */
 			return IS_DUMMY_APPEND(path);
 		case T_ProjectSet:
 
 			/*
-			 * Although ProjectSet certainly projects, say "no" because we
-			 * don't want the planner to randomly replace its tlist with
-			 * something else; the SRFs have to stay at top level.  This might
-			 * get relaxed later.
+			 * 尽管 ProjectSet 肯定能执行投影，这里仍返回 "no"，因为不希望规划器随意
+			 * 将其 tlist 替换为其他内容；SRF 必须留在顶层。此限制以后可能会放宽。
 			 */
 			return false;
 		default:
@@ -7303,12 +7003,12 @@ is_projection_capable_path(Path *path)
 
 /*
  * is_projection_capable_plan
- *		Check whether a given Plan node is able to do projection.
+ * 		检查给定 Plan 节点是否能够执行投影。
  */
 bool
 is_projection_capable_plan(Plan *plan)
 {
-	/* Most plan types can project, so just list the ones that can't */
+	/* 大多数计划类型都能执行投影，因此只需列出不能执行的类型 */
 	switch (nodeTag(plan))
 	{
 		case T_Hash:
@@ -7331,10 +7031,8 @@ is_projection_capable_plan(Plan *plan)
 		case T_ProjectSet:
 
 			/*
-			 * Although ProjectSet certainly projects, say "no" because we
-			 * don't want the planner to randomly replace its tlist with
-			 * something else; the SRFs have to stay at top level.  This might
-			 * get relaxed later.
+			 * 尽管 ProjectSet 肯定能执行投影，这里仍返回 "no"，因为不希望规划器随意
+			 * 将其 tlist 替换为其他内容；SRF 必须留在顶层。此限制以后可能会放宽。
 			 */
 			return false;
 		default:

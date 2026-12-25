@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * nodeMergeAppend.c
- *	  routines to handle MergeAppend nodes.
+ * 	  处理 MergeAppend 节点的例程。
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -13,28 +13,26 @@
  *-------------------------------------------------------------------------
  */
 /*
- * INTERFACE ROUTINES
- *		ExecInitMergeAppend		- initialize the MergeAppend node
- *		ExecMergeAppend			- retrieve the next tuple from the node
- *		ExecEndMergeAppend		- shut down the MergeAppend node
- *		ExecReScanMergeAppend	- rescan the MergeAppend node
+ * 接口例程
+ * 		ExecInitMergeAppend		- 初始化 MergeAppend 节点
+ * 		ExecMergeAppend			- 从节点获取下一个元组
+ * 		ExecEndMergeAppend		- 关闭 MergeAppend 节点
+ * 		ExecReScanMergeAppend	- 重新扫描 MergeAppend 节点
  *
- *	 NOTES
- *		A MergeAppend node contains a list of one or more subplans.
- *		These are each expected to deliver tuples that are sorted according
- *		to a common sort key.  The MergeAppend node merges these streams
- *		to produce output sorted the same way.
+ * 	 说明
+ * 		一个 MergeAppend 节点包含一个或多个子计划的列表。预期每个子计划都
+ * 		按共同的排序键输出已排序的元组。MergeAppend 节点归并这些流，以生成
+ * 		按相同方式排序的输出。
  *
- *		MergeAppend nodes don't make use of their left and right
- *		subtrees, rather they maintain a list of subplans so
- *		a typical MergeAppend node looks like this in the plan tree:
+ * 		MergeAppend 节点不使用其左子树和右子树，而是维护一个子计划列表，
+ * 		因此典型的 MergeAppend 节点在计划树中看起来像这样：
  *
- *				   ...
- *				   /
- *				MergeAppend---+------+------+--- nil
- *				/	\		  |		 |		|
- *			  nil	nil		 ...    ...    ...
- *								 subplans
+ * 				   ...
+ * 				   /
+ * 				MergeAppend---+------+------+--- nil
+ * 				/	\		  |		 |		|
+ * 			  nil	nil		 ...    ...    ...
+ * 								 子计划
  */
 
 #include "postgres.h"
@@ -47,9 +45,8 @@
 #include "utils/sortsupport.h"
 
 /*
- * We have one slot for each item in the heap array.  We use SlotNumber
- * to store slot indexes.  This doesn't actually provide any formal
- * type-safety, but it makes the code more self-documenting.
+ * 我们为堆数组中的每一项配备一个槽。我们使用 SlotNumber 来存储槽索引。
+ * 这实际上并不提供任何形式上的类型安全，但它使代码更具自文档性。
  */
 typedef int32 SlotNumber;
 
@@ -58,9 +55,9 @@ static int	heap_compare_slots(Datum a, Datum b, void *arg);
 
 
 /* ----------------------------------------------------------------
- *		ExecInitMergeAppend
+ * 		ExecInitMergeAppend
  *
- *		Begin all of the subscans of the MergeAppend node.
+ * 		启动 MergeAppend 节点的所有子扫描。
  * ----------------------------------------------------------------
  */
 MergeAppendState *
@@ -74,25 +71,24 @@ ExecInitMergeAppend(MergeAppend *node, EState *estate, int eflags)
 	int			i,
 				j;
 
-	/* check for unsupported flags */
+	/* 检查不支持的标志 */
 	Assert(!(eflags & (EXEC_FLAG_BACKWARD | EXEC_FLAG_MARK)));
 
 	/*
-	 * create new MergeAppendState for our node
+	 * 为我们的节点创建新的 MergeAppendState
 	 */
 	mergestate->ps.plan = (Plan *) node;
 	mergestate->ps.state = estate;
 	mergestate->ps.ExecProcNode = ExecMergeAppend;
 
-	/* If run-time partition pruning is enabled, then set that up now */
+	/* 如果启用了运行时分区剪枝，则现在进行设置 */
 	if (node->part_prune_index >= 0)
 	{
 		PartitionPruneState *prunestate;
 
 		/*
-		 * Set up pruning data structure.  This also initializes the set of
-		 * subplans to initialize (validsubplans) by taking into account the
-		 * result of performing initial pruning if any.
+		 * 设置剪枝数据结构。这还会结合初始剪枝（如有）的结果，初始化待初始化的
+		 * 子计划集合（validsubplans）。
 		 */
 		prunestate = ExecInitPartitionExecPruning(&mergestate->ps,
 												  list_length(node->mergeplans),
@@ -103,9 +99,8 @@ ExecInitMergeAppend(MergeAppend *node, EState *estate, int eflags)
 		nplans = bms_num_members(validsubplans);
 
 		/*
-		 * When no run-time pruning is required and there's at least one
-		 * subplan, we can fill ms_valid_subplans immediately, preventing
-		 * later calls to ExecFindMatchingSubPlans.
+		 * 当不需要运行时剪枝且至少有一个子计划时，我们可以立即填充
+		 * ms_valid_subplans，从而避免后续调用 ExecFindMatchingSubPlans。
 		 */
 		if (!prunestate->do_exec_prune && nplans > 0)
 			mergestate->ms_valid_subplans = bms_add_range(NULL, 0, nplans - 1);
@@ -115,8 +110,8 @@ ExecInitMergeAppend(MergeAppend *node, EState *estate, int eflags)
 		nplans = list_length(node->mergeplans);
 
 		/*
-		 * When run-time partition pruning is not enabled we can just mark all
-		 * subplans as valid; they must also all be initialized.
+		 * 当未启用运行时分区剪枝时，我们可以直接将所有子计划标记为有效；它们也
+		 * 必须全部被初始化。
 		 */
 		Assert(nplans > 0);
 		mergestate->ms_valid_subplans = validsubplans =
@@ -133,8 +128,8 @@ ExecInitMergeAppend(MergeAppend *node, EState *estate, int eflags)
 											  mergestate);
 
 	/*
-	 * call ExecInitNode on each of the valid plans to be executed and save
-	 * the results into the mergeplanstates array.
+	 * 对每个要执行的有效计划调用 ExecInitNode，并将结果保存到
+	 * mergeplanstates 数组中。
 	 */
 	j = 0;
 	i = -1;
@@ -146,13 +141,11 @@ ExecInitMergeAppend(MergeAppend *node, EState *estate, int eflags)
 	}
 
 	/*
-	 * Initialize MergeAppend's result tuple type and slot.  If the child
-	 * plans all produce the same fixed slot type, we can use that slot type;
-	 * otherwise make a virtual slot.  (Note that the result slot itself is
-	 * used only to return a null tuple at end of execution; real tuples are
-	 * returned to the caller in the children's own result slots.  What we are
-	 * doing here is allowing the parent plan node to optimize if the
-	 * MergeAppend will return only one kind of slot.)
+	 * 初始化 MergeAppend 的结果元组类型和槽。如果所有子计划都产生相同的固定
+	 * 槽类型，我们可以使用该槽类型；否则创建一个虚拟槽。（注意，结果槽本身
+	 * 仅用于在执行结束时返回空元组；真正的元组通过子节点自己的结果槽返回给
+	 * 调用方。我们这里所做的是：如果 MergeAppend 只返回一种槽，则允许父计划
+	 * 节点据此进行优化。）
 	 */
 	mergeops = ExecGetCommonSlotOps(mergeplanstates, j);
 	if (mergeops != NULL)
@@ -162,18 +155,18 @@ ExecInitMergeAppend(MergeAppend *node, EState *estate, int eflags)
 	else
 	{
 		ExecInitResultTupleSlotTL(&mergestate->ps, &TTSOpsVirtual);
-		/* show that the output slot type is not fixed */
+		/* 表明输出槽类型不是固定的 */
 		mergestate->ps.resultopsset = true;
 		mergestate->ps.resultopsfixed = false;
 	}
 
 	/*
-	 * Miscellaneous initialization
+	 * 杂项初始化
 	 */
 	mergestate->ps.ps_ProjInfo = NULL;
 
 	/*
-	 * initialize sort-key information
+	 * 初始化排序键信息
 	 */
 	mergestate->ms_nkeys = node->numCols;
 	mergestate->ms_sortkeys = palloc0_array(SortSupportData, node->numCols);
@@ -188,11 +181,9 @@ ExecInitMergeAppend(MergeAppend *node, EState *estate, int eflags)
 		sortKey->ssup_attno = node->sortColIdx[i];
 
 		/*
-		 * It isn't feasible to perform abbreviated key conversion, since
-		 * tuples are pulled into mergestate's binary heap as needed.  It
-		 * would likely be counter-productive to convert tuples into an
-		 * abbreviated representation as they're pulled up, so opt out of that
-		 * additional optimization entirely.
+		 * 执行缩写键（abbreviated key）转换并不可行，因为元组是按需拉入
+		 * mergestate 的二叉堆中的。在元组被向上拉取时将其转换为缩写表示很可能会
+		 * 适得其反，因此完全放弃这一额外优化。
 		 */
 		sortKey->abbreviate = false;
 
@@ -200,7 +191,7 @@ ExecInitMergeAppend(MergeAppend *node, EState *estate, int eflags)
 	}
 
 	/*
-	 * initialize to show we have not run the subplans yet
+	 * 初始化以表明我们尚未运行子计划
 	 */
 	mergestate->ms_initialized = false;
 
@@ -208,9 +199,9 @@ ExecInitMergeAppend(MergeAppend *node, EState *estate, int eflags)
 }
 
 /* ----------------------------------------------------------------
- *	   ExecMergeAppend
+ * 	   ExecMergeAppend
  *
- *		Handles iteration over multiple subplans.
+ * 		处理对多个子计划的迭代。
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -224,22 +215,20 @@ ExecMergeAppend(PlanState *pstate)
 
 	if (!node->ms_initialized)
 	{
-		/* Nothing to do if all subplans were pruned */
+		/* 如果所有子计划都已被剪枝，则无事可做 */
 		if (node->ms_nplans == 0)
 			return ExecClearTuple(node->ps.ps_ResultTupleSlot);
 
 		/*
-		 * If we've yet to determine the valid subplans then do so now.  If
-		 * run-time pruning is disabled then the valid subplans will always be
-		 * set to all subplans.
+		 * 如果我们尚未确定有效子计划，则现在确定。如果禁用了运行时剪枝，有效
+		 * 子计划将始终设为全部子计划。
 		 */
 		if (node->ms_valid_subplans == NULL)
 			node->ms_valid_subplans =
 				ExecFindMatchingSubPlans(node->ms_prune_state, false, NULL);
 
 		/*
-		 * First time through: pull the first tuple from each valid subplan,
-		 * and set up the heap.
+		 * 首次进入：从每个有效子计划中拉取第一个元组，并建立堆。
 		 */
 		i = -1;
 		while ((i = bms_next_member(node->ms_valid_subplans, i)) >= 0)
@@ -254,12 +243,10 @@ ExecMergeAppend(PlanState *pstate)
 	else
 	{
 		/*
-		 * Otherwise, pull the next tuple from whichever subplan we returned
-		 * from last time, and reinsert the subplan index into the heap,
-		 * because it might now compare differently against the existing
-		 * elements of the heap.  (We could perhaps simplify the logic a bit
-		 * by doing this before returning from the prior call, but it's better
-		 * to not pull tuples until necessary.)
+		 * 否则，从上次返回元组的子计划中拉取下一个元组，并将该子计划索引重新
+		 * 插入堆中，因为它现在与堆中现有元素的比较结果可能不同了。（我们也许
+		 * 可以通过在上一次调用返回前做这件事来稍微简化逻辑，但最好在需要之前
+		 * 不要提前拉取元组。）
 		 */
 		i = DatumGetInt32(binaryheap_first(node->ms_heap));
 		node->ms_slots[i] = ExecProcNode(node->mergeplans[i]);
@@ -271,7 +258,7 @@ ExecMergeAppend(PlanState *pstate)
 
 	if (binaryheap_empty(node->ms_heap))
 	{
-		/* All the subplans are exhausted, and so is the heap */
+		/* 所有子计划都已耗尽，堆也已空 */
 		result = ExecClearTuple(node->ps.ps_ResultTupleSlot);
 	}
 	else
@@ -284,7 +271,7 @@ ExecMergeAppend(PlanState *pstate)
 }
 
 /*
- * Compare the tuples in the two given slots.
+ * 比较两个给定槽中的元组。
  */
 static int32
 heap_compare_slots(Datum a, Datum b, void *arg)
@@ -326,11 +313,11 @@ heap_compare_slots(Datum a, Datum b, void *arg)
 }
 
 /* ----------------------------------------------------------------
- *		ExecEndMergeAppend
+ * 		ExecEndMergeAppend
  *
- *		Shuts down the subscans of the MergeAppend node.
+ * 		关闭 MergeAppend 节点的子扫描。
  *
- *		Returns nothing of interest.
+ * 		不返回任何有意义的值。
  * ----------------------------------------------------------------
  */
 void
@@ -341,13 +328,13 @@ ExecEndMergeAppend(MergeAppendState *node)
 	int			i;
 
 	/*
-	 * get information from the node
+	 * 从节点获取信息
 	 */
 	mergeplans = node->mergeplans;
 	nplans = node->ms_nplans;
 
 	/*
-	 * shut down each of the subscans
+	 * 关闭每一个子扫描
 	 */
 	for (i = 0; i < nplans; i++)
 		ExecEndNode(mergeplans[i]);
@@ -359,9 +346,8 @@ ExecReScanMergeAppend(MergeAppendState *node)
 	int			i;
 
 	/*
-	 * If any PARAM_EXEC Params used in pruning expressions have changed, then
-	 * we'd better unset the valid subplans so that they are reselected for
-	 * the new parameter values.
+	 * 如果剪枝表达式中使用的任何 PARAM_EXEC 参数发生了变化，那么我们最好
+	 * 取消设置有效子计划，以便针对新的参数值重新选择它们。
 	 */
 	if (node->ms_prune_state &&
 		bms_overlap(node->ps.chgParam,
@@ -376,15 +362,13 @@ ExecReScanMergeAppend(MergeAppendState *node)
 		PlanState  *subnode = node->mergeplans[i];
 
 		/*
-		 * ExecReScan doesn't know about my subplans, so I have to do
-		 * changed-parameter signaling myself.
+		 * ExecReScan 不了解我的子计划，因此我必须自己发出参数变更信号。
 		 */
 		if (node->ps.chgParam != NULL)
 			UpdateChangedParamSet(subnode, node->ps.chgParam);
 
 		/*
-		 * If chgParam of subnode is not null then plan will be re-scanned by
-		 * first ExecProcNode.
+		 * 如果子节点的 chgParam 不为空，则首次 ExecProcNode 会重新扫描该计划。
 		 */
 		if (subnode->chgParam == NULL)
 			ExecReScan(subnode);

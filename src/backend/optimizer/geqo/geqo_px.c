@@ -1,18 +1,18 @@
 /*------------------------------------------------------------------------
-*
-* geqo_px.c
-*
-*	 position crossover [PX] routines;
-*	 PX operator according to Syswerda
-*	 (The Genetic Algorithms Handbook, L Davis, ed)
-*
-* src/backend/optimizer/geqo/geqo_px.c
-*
-*-------------------------------------------------------------------------
+ *
+ * geqo_px.c
+ *
+ * 	 位置交叉（PX）例程；
+ * 	 依据 Syswerda 提出的 PX 算子
+ * 	 (The Genetic Algorithms Handbook, L Davis 编)
+ *
+ * src/backend/optimizer/geqo/geqo_px.c
+ *
+ * -------------------------------------------------------------------------
 */
 
 /*
- * contributed by:
+ * 贡献者：
  * =*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=
  * *  Martin Utesch				 * Institute of Automatic Control	   *
  * =							 = University of Mining and Technology =
@@ -20,17 +20,17 @@
  * =*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=
  */
 
-/* the px algorithm is adopted from Genitor : */
+/* px 算法借鉴自 Genitor： */
 /*************************************************************/
 /*															 */
-/*	Copyright (c) 1990										 */
-/*	Darrell L. Whitley										 */
-/*	Computer Science Department								 */
-/*	Colorado State University								 */
+/* Copyright (c) 1990 */
+/* Darrell L. Whitley */
+/* Computer Science Department */
+/* Colorado State University */
 /*															 */
-/*	Permission is hereby granted to copy all or any part of  */
-/*	this program for free distribution.   The author's name  */
-/*	and this copyright notice must be included in any copy.  */
+/* 许可声明：Permission is hereby granted to copy all or any part of */
+/* 许可声明：this program for free distribution.   The author's name */
+/* 许可声明：and this copyright notice must be included in any copy. */
 /*															 */
 /*************************************************************/
 
@@ -45,7 +45,7 @@
 /*
  * px
  *
- *	 position crossover
+ * 	 位置交叉
  */
 void
 px(PlannerInfo *root, Gene *tour1, Gene *tour2, Gene *offspring, int num_gene,
@@ -57,52 +57,52 @@ px(PlannerInfo *root, Gene *tour1, Gene *tour2, Gene *offspring, int num_gene,
 				tour2_index,
 				offspring_index;
 
-	/* initialize city table */
+	/* 初始化城市表 */
 	for (i = 1; i <= num_gene; i++)
 		city_table[i].used = 0;
 
-	/* choose random positions that will be inherited directly from parent */
+	/* 选择将直接从父代继承的随机位置 */
 	num_positions = geqo_randint(root, 2 * num_gene / 3, num_gene / 3);
 
-	/* choose random position */
+	/* 选择随机位置 */
 	for (i = 0; i < num_positions; i++)
 	{
 		pos = geqo_randint(root, num_gene - 1, 0);
 
-		offspring[pos] = tour1[pos];	/* transfer cities to child */
-		city_table[(int) tour1[pos]].used = 1;	/* mark city used */
+		offspring[pos] = tour1[pos];	/* 将城市传递给子代 */
+		city_table[(int) tour1[pos]].used = 1;	/* 标记城市已使用 */
 	}
 
 	tour2_index = 0;
 	offspring_index = 0;
 
 
-	/* px main part */
+	/* px 主体部分 */
 
 	while (offspring_index < num_gene)
 	{
 
-		/* next position in offspring filled */
+		/* 子代中的下一个位置已填充 */
 		if (!city_table[(int) tour1[offspring_index]].used)
 		{
 
-			/* next city in tour1 not used */
+			/* tour1 中的下一个城市未使用 */
 			if (!city_table[(int) tour2[tour2_index]].used)
 			{
 
-				/* inherit from tour1 */
+				/* 从 tour1 继承 */
 				offspring[offspring_index] = tour2[tour2_index];
 
 				tour2_index++;
 				offspring_index++;
 			}
 			else
-			{					/* next city in tour2 has been used */
+			{					/* tour2 中的下一个城市已使用 */
 				tour2_index++;
 			}
 		}
 		else
-		{						/* next position in offspring is filled */
+		{						/* 子代中的下一个位置已填充 */
 			offspring_index++;
 		}
 	}

@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * extendplan.c
- *	  Extend core planner objects with additional private state
+ * 	  使用额外的私有状态扩展核心规划器对象
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994-5, Regents of the University of California
@@ -30,22 +30,20 @@ static int	PlannerExtensionNamesAssigned = 0;
 static int	PlannerExtensionNamesAllocated = 0;
 
 /*
- * Map the name of a planner extension to an integer ID.
+ * 将规划器扩展的名称映射为整数 ID。
  *
- * Within the lifetime of a particular backend, the same name will be mapped
- * to the same ID every time. IDs are not stable across backends. Use the ID
- * that you get from this function to call the remaining functions in this
- * file.
+ * 在特定后端的生命周期内，同一名称每次都会映射到同一个 ID。ID 在不同后端
+ * 之间不稳定。使用从此函数获取的 ID 来调用本文件中的其余函数。
  */
 int
 GetPlannerExtensionId(const char *extension_name)
 {
-	/* Search for an existing extension by this name; if found, return ID. */
+	/* 按此名称搜索现有扩展；如果找到，则返回 ID。 */
 	for (int i = 0; i < PlannerExtensionNamesAssigned; ++i)
 		if (strcmp(PlannerExtensionNameArray[i], extension_name) == 0)
 			return i;
 
-	/* If there is no array yet, create one. */
+	/* 如果尚无数组，则创建一个。 */
 	if (PlannerExtensionNameArray == NULL)
 	{
 		PlannerExtensionNamesAllocated = 16;
@@ -55,7 +53,7 @@ GetPlannerExtensionId(const char *extension_name)
 							   * sizeof(char *));
 	}
 
-	/* If there's an array but it's currently full, expand it. */
+	/* 如果已有数组但当前已满，则扩展它。 */
 	if (PlannerExtensionNamesAssigned >= PlannerExtensionNamesAllocated)
 	{
 		int			i = pg_nextpower2_32(PlannerExtensionNamesAssigned + 1);
@@ -65,13 +63,13 @@ GetPlannerExtensionId(const char *extension_name)
 		PlannerExtensionNamesAllocated = i;
 	}
 
-	/* Assign and return new ID. */
+	/* 分配并返回新 ID。 */
 	PlannerExtensionNameArray[PlannerExtensionNamesAssigned] = extension_name;
 	return PlannerExtensionNamesAssigned++;
 }
 
 /*
- * Store extension-specific state into a PlannerGlobal.
+ * 将扩展特定状态存入 PlannerGlobal。
  */
 void
 SetPlannerGlobalExtensionState(PlannerGlobal *glob, int extension_id,
@@ -79,7 +77,7 @@ SetPlannerGlobalExtensionState(PlannerGlobal *glob, int extension_id,
 {
 	Assert(extension_id >= 0);
 
-	/* If there is no array yet, create one. */
+	/* 如果尚无数组，则创建一个。 */
 	if (glob->extension_state == NULL)
 	{
 		MemoryContext planner_cxt;
@@ -92,7 +90,7 @@ SetPlannerGlobalExtensionState(PlannerGlobal *glob, int extension_id,
 		glob->extension_state = MemoryContextAllocZero(planner_cxt, sz);
 	}
 
-	/* If there's an array but it's currently full, expand it. */
+	/* 如果已有数组但当前已满，则扩展它。 */
 	if (extension_id >= glob->extension_state_allocated)
 	{
 		int			i;
@@ -107,7 +105,7 @@ SetPlannerGlobalExtensionState(PlannerGlobal *glob, int extension_id,
 }
 
 /*
- * Store extension-specific state into a PlannerInfo.
+ * 将扩展特定状态存入 PlannerInfo。
  */
 void
 SetPlannerInfoExtensionState(PlannerInfo *root, int extension_id,
@@ -115,7 +113,7 @@ SetPlannerInfoExtensionState(PlannerInfo *root, int extension_id,
 {
 	Assert(extension_id >= 0);
 
-	/* If there is no array yet, create one. */
+	/* 如果尚无数组，则创建一个。 */
 	if (root->extension_state == NULL)
 	{
 		Size		sz;
@@ -126,7 +124,7 @@ SetPlannerInfoExtensionState(PlannerInfo *root, int extension_id,
 		root->extension_state = MemoryContextAllocZero(root->planner_cxt, sz);
 	}
 
-	/* If there's an array but it's currently full, expand it. */
+	/* 如果已有数组但当前已满，则扩展它。 */
 	if (extension_id >= root->extension_state_allocated)
 	{
 		int			i;
@@ -141,7 +139,7 @@ SetPlannerInfoExtensionState(PlannerInfo *root, int extension_id,
 }
 
 /*
- * Store extension-specific state into a RelOptInfo.
+ * 将扩展特定状态存入 RelOptInfo。
  */
 void
 SetRelOptInfoExtensionState(RelOptInfo *rel, int extension_id,
@@ -149,7 +147,7 @@ SetRelOptInfoExtensionState(RelOptInfo *rel, int extension_id,
 {
 	Assert(extension_id >= 0);
 
-	/* If there is no array yet, create one. */
+	/* 如果尚无数组，则创建一个。 */
 	if (rel->extension_state == NULL)
 	{
 		MemoryContext planner_cxt;
@@ -162,7 +160,7 @@ SetRelOptInfoExtensionState(RelOptInfo *rel, int extension_id,
 		rel->extension_state = MemoryContextAllocZero(planner_cxt, sz);
 	}
 
-	/* If there's an array but it's currently full, expand it. */
+	/* 如果已有数组但当前已满，则扩展它。 */
 	if (extension_id >= rel->extension_state_allocated)
 	{
 		int			i;

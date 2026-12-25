@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * joininfo.c
- *	  joininfo list manipulation routines
+ * 	  joininfo 列表操作例程
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -24,16 +24,13 @@
 
 /*
  * have_relevant_joinclause
- *		Detect whether there is a joinclause that involves
- *		the two given relations.
+ * 		检测是否存在涉及给定的两个关系的连接子句。
  *
- * Note: the joinclause does not have to be evaluable with only these two
- * relations.  This is intentional.  For example consider
- *		SELECT * FROM a, b, c WHERE a.x = (b.y + c.z)
- * If a is much larger than the other tables, it may be worthwhile to
- * cross-join b and c and then use an inner indexscan on a.x.  Therefore
- * we should consider this joinclause as reason to join b to c, even though
- * it can't be applied at that join step.
+ * 注意：连接子句不必仅凭这两个关系即可求值。这是有意为之。例如，考虑
+ * 		SELECT * FROM a, b, c WHERE a.x = (b.y + c.z)
+ * 如果 a 比其他表大得多，可能值得先对 b 和 c 做交叉连接，再对 a.x 使用
+ * 内侧索引扫描。因此应将此连接子句视为连接 b 与 c 的理由，即使在该连接
+ * 步骤中还无法应用它。
  */
 bool
 have_relevant_joinclause(PlannerInfo *root,
@@ -45,8 +42,7 @@ have_relevant_joinclause(PlannerInfo *root,
 	ListCell   *l;
 
 	/*
-	 * We could scan either relation's joininfo list; may as well use the
-	 * shorter one.
+	 * 可以扫描任一关系的 joininfo 列表；不妨使用较短的那个。
 	 */
 	if (list_length(rel1->joininfo) <= list_length(rel2->joininfo))
 	{
@@ -71,8 +67,8 @@ have_relevant_joinclause(PlannerInfo *root,
 	}
 
 	/*
-	 * We also need to check the EquivalenceClass data structure, which might
-	 * contain relationships not emitted into the joininfo lists.
+	 * 还需要检查 EquivalenceClass 数据结构，它可能包含未输出到 joininfo 列表
+	 * 中的关系。
 	 */
 	if (!result && rel1->has_eclass_joins && rel2->has_eclass_joins)
 		result = have_relevant_eclass_joinclause(root, rel1, rel2);
@@ -83,16 +79,13 @@ have_relevant_joinclause(PlannerInfo *root,
 
 /*
  * add_join_clause_to_rels
- *	  Add 'restrictinfo' to the joininfo list of each relation it requires.
+ * 	  将 'restrictinfo' 添加到它所需的每个关系的 joininfo 列表中。
  *
- * Note that the same copy of the restrictinfo node is linked to by all the
- * lists it is in.  This allows us to exploit caching of information about
- * the restriction clause (but we must be careful that the information does
- * not depend on context).
+ * 注意，它所在的全部列表都链接到同一份 restrictinfo 节点副本。这使我们能够
+ * 利用有关约束子句的缓存信息（但必须小心该信息不依赖于上下文）。
  *
- * 'restrictinfo' describes the join clause
- * 'join_relids' is the set of relations participating in the join clause
- *				 (some of these could be outer joins)
+ * 'restrictinfo' 描述连接子句
+ * 'join_relids' 是参与该连接子句的关系集合（其中某些可能是外连接）
  */
 void
 add_join_clause_to_rels(PlannerInfo *root,
@@ -101,19 +94,16 @@ add_join_clause_to_rels(PlannerInfo *root,
 {
 	int			cur_relid;
 
-	/* Don't add the clause if it is always true */
+	/* 如果子句恒为真，则不要添加它 */
 	if (restriction_is_always_true(root, restrictinfo))
 		return;
 
 	/*
-	 * Substitute the origin qual with constant-FALSE if it is provably always
-	 * false.
+	 * 如果可证明原始 qual 恒为假，则用常量 FALSE 替换它。
 	 *
-	 * Note that we need to keep the same rinfo_serial, since it is in
-	 * practice the same condition.  We also need to reset the
-	 * last_rinfo_serial counter, which is essential to ensure that the
-	 * RestrictInfos for the "same" qual condition get identical serial
-	 * numbers (see deconstruct_distribute_oj_quals).
+	 * 注意，需要保留相同的 rinfo_serial，因为它实际上是同一个条件。还需要重置
+	 * last_rinfo_serial 计数器，这对于确保代表"相同" qual 条件的
+	 * RestrictInfo 获得相同的序列号至关重要（见 deconstruct_distribute_oj_quals）。
 	 */
 	if (restriction_is_always_false(root, restrictinfo))
 	{
@@ -139,7 +129,7 @@ add_join_clause_to_rels(PlannerInfo *root,
 	{
 		RelOptInfo *rel = find_base_rel_ignore_join(root, cur_relid);
 
-		/* We only need to add the clause to baserels */
+		/* 只需将该子句添加到基关系中 */
 		if (rel == NULL)
 			continue;
 		rel->joininfo = lappend(rel->joininfo, restrictinfo);

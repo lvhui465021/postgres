@@ -1,8 +1,7 @@
 /*------------------------------------------------------------------------
  *
  * geqo_main.c
- *	  solution to the query optimization problem
- *	  by means of a Genetic Algorithm (GA)
+ * 	  利用遗传算法（GA）求解查询优化问题
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -13,7 +12,7 @@
  */
 
 /*
- * contributed by:
+ * 贡献者：
  * =*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=
  * *  Martin Utesch				 * Institute of Automatic Control	   *
  * =							 = University of Mining and Technology =
@@ -21,7 +20,7 @@
  * =*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=*=
  */
 
-/* -- parts of this are adapted from D. Whitley's Genitor algorithm -- */
+/* -- 本实现的部分内容改编自 D. Whitley 的 Genitor 算法 -- */
 
 #include "postgres.h"
 
@@ -40,7 +39,7 @@
 
 
 /*
- * Configuration options
+ * 配置选项
  */
 int			Geqo_effort;
 int			Geqo_pool_size;
@@ -48,13 +47,13 @@ int			Geqo_generations;
 double		Geqo_selection_bias;
 double		Geqo_seed;
 
-/* GEQO is treated as an in-core planner extension */
+/* GEQO 视作内核内置的规划器扩展 */
 int			Geqo_planner_extension_id = -1;
 
 static int	gimme_pool_size(int nr_rel);
 static int	gimme_number_generations(int pool_size);
 
-/* complain if no recombination mechanism is #define'd */
+/* 若未通过 #define 指定任何重组机制，则报错 */
 #if !defined(ERX) && \
 	!defined(PMX) && \
 	!defined(CX)  && \
@@ -67,8 +66,8 @@ static int	gimme_number_generations(int pool_size);
 
 /*
  * geqo
- *	  solution of the query optimization problem
- *	  similar to a constrained Traveling Salesman Problem (TSP)
+ * 	  求解查询优化问题，
+ * 	  类似于带约束的旅行商问题（TSP）
  */
 
 RelOptInfo *
@@ -90,11 +89,11 @@ geqo(PlannerInfo *root, int number_of_rels, List *initial_rels)
 	RelOptInfo *best_rel;
 
 #if defined(ERX)
-	Edge	   *edge_table;		/* list of edges */
+	Edge	   *edge_table;		/* 边列表 */
 	int			edge_failures = 0;
 #endif
 #if defined(CX) || defined(PX) || defined(OX1) || defined(OX2)
-	City	   *city_table;		/* list of cities */
+	City	   *city_table;		/* 城市列表 */
 #endif
 #if defined(CX)
 	int			cycle_diffs = 0;
@@ -104,33 +103,33 @@ geqo(PlannerInfo *root, int number_of_rels, List *initial_rels)
 	if (Geqo_planner_extension_id < 0)
 		Geqo_planner_extension_id = GetPlannerExtensionId("geqo");
 
-/* set up private information */
+/* 设置私有信息 */
 	SetPlannerInfoExtensionState(root, Geqo_planner_extension_id, &private);
 	private.initial_rels = initial_rels;
 
-/* inform core planner that we may replan */
+/* 通知核心规划器可能会重新规划 */
 	root->assumeReplanning = true;
 
-/* initialize private number generator */
+/* 初始化私有随机数生成器 */
 	geqo_set_seed(root, Geqo_seed);
 
-/* set GA parameters */
+/* 设置 GA 参数 */
 	pool_size = gimme_pool_size(number_of_rels);
 	number_generations = gimme_number_generations(pool_size);
 #ifdef GEQO_DEBUG
 	status_interval = 10;
 #endif
 
-/* allocate genetic pool memory */
+/* 分配基因池内存 */
 	pool = alloc_pool(root, pool_size, number_of_rels);
 
-/* random initialization of the pool */
+/* 随机初始化基因池 */
 	random_init_pool(root, pool);
 
-/* sort the pool according to cheapest path as fitness */
-	sort_pool(root, pool);		/* we have to do it only one time, since all
-								 * kids replace the worst individuals in
-								 * future (-> geqo_pool.c:spread_chromo ) */
+/* 以最便宜路径作为适应度对基因池排序 */
+	sort_pool(root, pool);		/* 只需执行一次排序，因为之后所有子代
+ * 都会替换最差的个体
+ * （-> geqo_pool.c:spread_chromo） */
 
 #ifdef GEQO_DEBUG
 	elog(DEBUG1, "GEQO selected %d pool entries, best %.2f, worst %.2f",
@@ -139,7 +138,7 @@ geqo(PlannerInfo *root, int number_of_rels, List *initial_rels)
 		 pool->data[pool_size - 1].worth);
 #endif
 
-/* allocate chromosome momma and daddy memory */
+/* 分配母代与父代染色体（momma 和 daddy）内存 */
 	momma = alloc_chromo(root, pool->string_length);
 	daddy = alloc_chromo(root, pool->string_length);
 
@@ -147,89 +146,89 @@ geqo(PlannerInfo *root, int number_of_rels, List *initial_rels)
 #ifdef GEQO_DEBUG
 	elog(DEBUG2, "using edge recombination crossover [ERX]");
 #endif
-/* allocate edge table memory */
+/* 分配边表内存 */
 	edge_table = alloc_edge_table(root, pool->string_length);
 #elif defined(PMX)
 #ifdef GEQO_DEBUG
 	elog(DEBUG2, "using partially matched crossover [PMX]");
 #endif
-/* allocate chromosome kid memory */
+/* 分配子代染色体（kid）内存 */
 	kid = alloc_chromo(root, pool->string_length);
 #elif defined(CX)
 #ifdef GEQO_DEBUG
 	elog(DEBUG2, "using cycle crossover [CX]");
 #endif
-/* allocate city table memory */
+/* 分配城市表内存 */
 	kid = alloc_chromo(root, pool->string_length);
 	city_table = alloc_city_table(root, pool->string_length);
 #elif defined(PX)
 #ifdef GEQO_DEBUG
 	elog(DEBUG2, "using position crossover [PX]");
 #endif
-/* allocate city table memory */
+/* 分配城市表内存 */
 	kid = alloc_chromo(root, pool->string_length);
 	city_table = alloc_city_table(root, pool->string_length);
 #elif defined(OX1)
 #ifdef GEQO_DEBUG
 	elog(DEBUG2, "using order crossover [OX1]");
 #endif
-/* allocate city table memory */
+/* 分配城市表内存 */
 	kid = alloc_chromo(root, pool->string_length);
 	city_table = alloc_city_table(root, pool->string_length);
 #elif defined(OX2)
 #ifdef GEQO_DEBUG
 	elog(DEBUG2, "using order crossover [OX2]");
 #endif
-/* allocate city table memory */
+/* 分配城市表内存 */
 	kid = alloc_chromo(root, pool->string_length);
 	city_table = alloc_city_table(root, pool->string_length);
 #endif
 
 
-/* my pain main part: */
-/* iterative optimization */
+/* 核心主体部分： */
+/* 迭代优化 */
 
 	for (generation = 0; generation < number_generations; generation++)
 	{
-		/* SELECTION: using linear bias function */
+		/* 选择（SELECTION）：使用线性偏置函数 */
 		geqo_selection(root, momma, daddy, pool, Geqo_selection_bias);
 
 #if defined (ERX)
-		/* EDGE RECOMBINATION CROSSOVER */
+		/* 边重组交叉（EDGE RECOMBINATION CROSSOVER） */
 		gimme_edge_table(root, momma->string, daddy->string, pool->string_length, edge_table);
 
 		kid = momma;
 
-		/* are there any edge failures ? */
+		/* 是否存在边失败？ */
 		edge_failures += gimme_tour(root, edge_table, kid->string, pool->string_length);
 #elif defined(PMX)
-		/* PARTIALLY MATCHED CROSSOVER */
+		/* 部分匹配交叉（PARTIALLY MATCHED CROSSOVER） */
 		pmx(root, momma->string, daddy->string, kid->string, pool->string_length);
 #elif defined(CX)
-		/* CYCLE CROSSOVER */
+		/* 循环交叉（CYCLE CROSSOVER） */
 		cycle_diffs = cx(root, momma->string, daddy->string, kid->string, pool->string_length, city_table);
-		/* mutate the child */
+		/* 对子代进行变异 */
 		if (cycle_diffs == 0)
 		{
 			mutations++;
 			geqo_mutation(root, kid->string, pool->string_length);
 		}
 #elif defined(PX)
-		/* POSITION CROSSOVER */
+		/* 位置交叉（POSITION CROSSOVER） */
 		px(root, momma->string, daddy->string, kid->string, pool->string_length, city_table);
 #elif defined(OX1)
-		/* ORDER CROSSOVER */
+		/* 顺序交叉（ORDER CROSSOVER） */
 		ox1(root, momma->string, daddy->string, kid->string, pool->string_length, city_table);
 #elif defined(OX2)
-		/* ORDER CROSSOVER */
+		/* 顺序交叉（ORDER CROSSOVER） */
 		ox2(root, momma->string, daddy->string, kid->string, pool->string_length, city_table);
 #endif
 
 
-		/* EVALUATE FITNESS */
+		/* 评估适应度 */
 		kid->worth = geqo_eval(root, kid->string, pool->string_length);
 
-		/* push the kid into the wilderness of life according to its worth */
+		/* 根据适应度将子代放入种群参与竞争 */
 		spread_chromo(root, kid, pool);
 
 
@@ -249,7 +248,7 @@ geqo(PlannerInfo *root, int number_of_rels, List *initial_rels)
 	else
 		elog(LOG, "[GEQO] no edge failures detected");
 #else
-	/* suppress variable-set-but-not-used warnings from some compilers */
+	/* 消除部分编译器的 "变量已赋值但未使用" 警告 */
 	(void) edge_failures;
 #endif
 #endif
@@ -273,8 +272,8 @@ geqo(PlannerInfo *root, int number_of_rels, List *initial_rels)
 
 
 	/*
-	 * got the cheapest query tree processed by geqo; first element of the
-	 * population indicates the best query tree
+	 * 已获得 GEQO 处理出的最便宜查询树；种群的第一个元素
+	 * 即表示最优查询树
 	 */
 	best_tour = (Gene *) pool->data[0].string;
 
@@ -283,12 +282,12 @@ geqo(PlannerInfo *root, int number_of_rels, List *initial_rels)
 	if (best_rel == NULL)
 		elog(ERROR, "geqo failed to make a valid plan");
 
-	/* DBG: show the query plan */
+	/* 调试：显示查询计划 */
 #ifdef NOT_USED
 	print_plan(best_plan, root);
 #endif
 
-	/* ... free memory stuff */
+	/* ... 释放内存等收尾工作 */
 	free_chromo(root, momma);
 	free_chromo(root, daddy);
 
@@ -312,7 +311,7 @@ geqo(PlannerInfo *root, int number_of_rels, List *initial_rels)
 
 	free_pool(root, pool);
 
-	/* ... clear root pointer to our private storage */
+	/* ... 清空 root 中指向私有存储区的指针 */
 	SetPlannerInfoExtensionState(root, Geqo_planner_extension_id, NULL);
 
 	return best_rel;
@@ -320,10 +319,10 @@ geqo(PlannerInfo *root, int number_of_rels, List *initial_rels)
 
 
 /*
- * Return either configured pool size or a good default
+ * 返回已配置的基因池大小或合适的默认值
  *
- * The default is based on query size (no. of relations) = 2^(QS+1),
- * but constrained to a range based on the effort value.
+ * 默认值基于查询规模（关系数量）计算，即 2^(QS+1)，
+ * 但受限于基于 effort 值确定的上下界范围。
  */
 static int
 gimme_pool_size(int nr_rel)
@@ -332,17 +331,17 @@ gimme_pool_size(int nr_rel)
 	int			minsize;
 	int			maxsize;
 
-	/* Legal pool size *must* be at least 2, so ignore attempt to select 1 */
+	/* 合法的基因池大小必须至少为 2，因此忽略设为 1 的尝试 */
 	if (Geqo_pool_size >= 2)
 		return Geqo_pool_size;
 
 	size = pow(2.0, nr_rel + 1.0);
 
-	maxsize = 50 * Geqo_effort; /* 50 to 500 individuals */
+	maxsize = 50 * Geqo_effort; /* 50 到 500 个个体 */
 	if (size > maxsize)
 		return maxsize;
 
-	minsize = 10 * Geqo_effort; /* 10 to 100 individuals */
+	minsize = 10 * Geqo_effort; /* 10 到 100 个个体 */
 	if (size < minsize)
 		return minsize;
 
@@ -351,11 +350,10 @@ gimme_pool_size(int nr_rel)
 
 
 /*
- * Return either configured number of generations or a good default
+ * 返回已配置的迭代代数或合适的默认值
  *
- * The default is the same as the pool size, which allows us to be
- * sure that less-fit individuals get pushed out of the breeding
- * population before the run finishes.
+ * 默认值与基因池大小相同，这可确保适应度较低的个体
+ * 在运行结束前从繁殖种群中淘汰。
  */
 static int
 gimme_number_generations(int pool_size)

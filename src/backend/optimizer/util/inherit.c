@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * inherit.c
- *	  Routines to process child relations in inheritance trees
+ * 	  用于处理继承树中子关系的例程
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -62,27 +62,24 @@ static void expand_appendrel_subquery(PlannerInfo *root, RelOptInfo *rel,
 
 /*
  * expand_inherited_rtentry
- *		Expand a rangetable entry that has the "inh" bit set.
+ * 		展开设置了 "inh" 位的范围表项。
  *
- * "inh" is only allowed in two cases: RELATION and SUBQUERY RTEs.
+ * "inh" 仅在两种情形下允许：RELATION 和 SUBQUERY RTE。
  *
- * "inh" on a plain RELATION RTE means that it is a partitioned table or the
- * parent of a traditional-inheritance set.  In this case we must add entries
- * for all the interesting child tables to the query's rangetable, and build
- * additional planner data structures for them, including RelOptInfos,
- * AppendRelInfos, and possibly PlanRowMarks.
+ * 普通 RELATION RTE 上的 "inh" 表示它是分区表或传统继承集合的父表。
+ * 在这种情况下，我们必须将所有相关子表的表项添加到查询的范围表中，并为它们
+ * 构建额外的规划器数据结构，包括 RelOptInfo、AppendRelInfo 以及可能的
+ * PlanRowMark。
  *
- * Note that the original RTE is considered to represent the whole inheritance
- * set.  In the case of traditional inheritance, the first of the generated
- * RTEs is an RTE for the same table, but with inh = false, to represent the
- * parent table in its role as a simple member of the inheritance set.  For
- * partitioning, we don't need a second RTE because the partitioned table
- * itself has no data and need not be scanned.
+ * 注意，原始 RTE 被视为代表整个继承集合。在传统继承情况下，生成的第一个
+ * RTE 是针对同一张表的 RTE，但其 inh = false，以代表父表作为继承集合简单
+ * 成员的角色。对于分区，我们不需要第二个 RTE，因为分区表本身没有数据，
+ * 无需扫描。
  *
- * "inh" on a SUBQUERY RTE means that it's the parent of a UNION ALL group,
- * which is treated as an appendrel similarly to inheritance cases; however,
- * we already made RTEs and AppendRelInfos for the subqueries.  We only need
- * to build RelOptInfos for them, which is done by expand_appendrel_subquery.
+ * SUBQUERY RTE 上的 "inh" 表示它是 UNION ALL 分组的父节点，它与继承情形
+ * 类似，被视为一个追加关系（appendrel）；不过我们之前已经为子查询创建了
+ * RTE 和 AppendRelInfo。我们只需为它们构建 RelOptInfo，这由
+ * expand_appendrel_subquery 完成。
  */
 void
 expand_inherited_rtentry(PlannerInfo *root, RelOptInfo *rel,
@@ -95,7 +92,7 @@ expand_inherited_rtentry(PlannerInfo *root, RelOptInfo *rel,
 	bool		old_isParent = false;
 	int			old_allMarkTypes = 0;
 
-	Assert(rte->inh);			/* else caller error */
+	Assert(rte->inh);			/* 否则为调用者错误 */
 
 	if (rte->rtekind == RTE_SUBQUERY)
 	{
@@ -108,36 +105,33 @@ expand_inherited_rtentry(PlannerInfo *root, RelOptInfo *rel,
 	parentOID = rte->relid;
 
 	/*
-	 * We used to check has_subclass() here, but there's no longer any need
-	 * to, because subquery_planner already did.
+	 * 我们过去在这里检查 has_subclass()，但现在已没有必要，因为 subquery_planner
+	 * 已经检查过了。
 	 */
 
 	/*
-	 * The rewriter should already have obtained an appropriate lock on each
-	 * relation named in the query, so we can open the parent relation without
-	 * locking it.  However, for each child relation we add to the query, we
-	 * must obtain an appropriate lock, because this will be the first use of
-	 * those relations in the parse/rewrite/plan pipeline.  Child rels should
-	 * use the same lockmode as their parent.
+	 * 重写器应该已经对查询中提及的每个关系获取了适当的锁，因此我们可以不加锁地
+	 * 打开父关系。但是，对于我们添加到查询中的每个子关系，我们必须获取适当的锁，
+	 * 因为这将是在解析/重写/规划流水线中首次使用这些关系。子关系应使用与其父关系
+	 * 相同的锁模式。
 	 */
 	oldrelation = table_open(parentOID, NoLock);
 	lockmode = rte->rellockmode;
 
 	/*
-	 * If parent relation is selected FOR UPDATE/SHARE, we need to mark its
-	 * PlanRowMark as isParent = true, and generate a new PlanRowMark for each
-	 * child.
+	 * 如果父关系被 FOR UPDATE/SHARE 选中，我们需要将其 PlanRowMark 标记为
+	 * isParent = true，并为每个子关系生成一个新的 PlanRowMark。
 	 */
 	oldrc = get_plan_rowmark(root->rowMarks, rti);
 	if (oldrc)
 	{
 		old_isParent = oldrc->isParent;
 		oldrc->isParent = true;
-		/* Save initial value of allMarkTypes before children add to it */
+		/* 在子关系添加前保存 allMarkTypes 的初始值 */
 		old_allMarkTypes = oldrc->allMarkTypes;
 	}
 
-	/* Scan the inheritance set and expand it */
+	/* 扫描继承集合并展开它 */
 	if (oldrelation->rd_rel->relkind == RELKIND_PARTITIONED_TABLE)
 	{
 		RTEPermissionInfo *perminfo;
@@ -145,13 +139,12 @@ expand_inherited_rtentry(PlannerInfo *root, RelOptInfo *rel,
 		perminfo = getRTEPermissionInfo(root->parse->rteperminfos, rte);
 
 		/*
-		 * Partitioned table, so set up for partitioning.
+		 * 分区表，因此按分区方式进行设置。
 		 */
 		Assert(rte->relkind == RELKIND_PARTITIONED_TABLE);
 
 		/*
-		 * Recursively expand and lock the partitions.  While at it, also
-		 * extract the partition key columns of all the partitioned tables.
+		 * 递归展开并锁定分区。同时，一并提取所有分区表的分区键列。
 		 */
 		expand_partitioned_rtentry(root, rel, rte, rti,
 								   oldrelation,
@@ -161,33 +154,28 @@ expand_inherited_rtentry(PlannerInfo *root, RelOptInfo *rel,
 	else
 	{
 		/*
-		 * Ordinary table, so process traditional-inheritance children.  (Note
-		 * that partitioned tables are not allowed to have inheritance
-		 * children, so it's not possible for both cases to apply.)
+		 * 普通表，因此处理传统继承的子表。（注意，分区表不允许拥有继承子表，
+		 * 因此不可能两种情况同时适用。）
 		 */
 		List	   *inhOIDs;
 		ListCell   *l;
 
-		/* Scan for all members of inheritance set, acquire needed locks */
+		/* 扫描继承集合的所有成员，获取所需锁 */
 		inhOIDs = find_all_inheritors(parentOID, lockmode, NULL);
 
 		/*
-		 * We used to special-case the situation where the table no longer has
-		 * any children, by clearing rte->inh and exiting.  That no longer
-		 * works, because this function doesn't get run until after decisions
-		 * have been made that depend on rte->inh.  We have to treat such
-		 * situations as normal inheritance.  The table itself should always
-		 * have been found, though.
+		 * 我们过去对表不再有任何子表的情形做特殊处理，即清除 rte->inh 并退出。
+		 * 这不再可行，因为此函数直到依赖 rte->inh 的决策完成之后才会运行。
+		 * 我们必须将此类情况作为普通继承来处理。不过，表本身应该始终能找到。
 		 */
 		Assert(inhOIDs != NIL);
 		Assert(linitial_oid(inhOIDs) == parentOID);
 
-		/* Expand simple_rel_array and friends to hold child objects. */
+		/* 扩展 simple_rel_array 及相关数组以容纳子对象。 */
 		expand_planner_arrays(root, list_length(inhOIDs));
 
 		/*
-		 * Expand inheritance children in the order the OIDs were returned by
-		 * find_all_inheritors.
+		 * 按 find_all_inheritors 返回 OID 的顺序展开继承子表。
 		 */
 		foreach(l, inhOIDs)
 		{
@@ -196,17 +184,15 @@ expand_inherited_rtentry(PlannerInfo *root, RelOptInfo *rel,
 			RangeTblEntry *childrte;
 			Index		childRTindex;
 
-			/* Open rel if needed; we already have required locks */
+			/* 如有需要则打开关系；我们已持有必需的锁 */
 			if (childOID != parentOID)
 				newrelation = table_open(childOID, NoLock);
 			else
 				newrelation = oldrelation;
 
 			/*
-			 * It is possible that the parent table has children that are temp
-			 * tables of other backends.  We cannot safely access such tables
-			 * (because of buffering issues), and the best thing to do seems
-			 * to be to silently ignore them.
+			 * 父表可能拥有属于其他后端临时表的子表。我们无法安全地访问此类表
+			 * （由于缓冲区问题），最好的做法似乎是静默忽略它们。
 			 */
 			if (childOID != parentOID && RELATION_IS_OTHER_TEMP(newrelation))
 			{
@@ -214,30 +200,27 @@ expand_inherited_rtentry(PlannerInfo *root, RelOptInfo *rel,
 				continue;
 			}
 
-			/* Create RTE and AppendRelInfo, plus PlanRowMark if needed. */
+			/* 创建 RTE 和 AppendRelInfo，并在需要时创建 PlanRowMark。 */
 			expand_single_inheritance_child(root, rte, rti, oldrelation,
 											oldrc, newrelation,
 											&childrte, &childRTindex);
 
-			/* Create the otherrel RelOptInfo too. */
+			/* 同时创建 otherrel 的 RelOptInfo。 */
 			(void) build_simple_rel(root, childRTindex, rel);
 
-			/* Close child relations, but keep locks */
+			/* 关闭子关系，但保持锁 */
 			if (childOID != parentOID)
 				table_close(newrelation, NoLock);
 		}
 	}
 
 	/*
-	 * Some children might require different mark types, which would've been
-	 * reported into oldrc.  If so, add relevant entries to the top-level
-	 * targetlist and update parent rel's reltarget.  This should match what
-	 * preprocess_targetlist() would have added if the mark types had been
-	 * requested originally.
+	 * 部分子表可能需要不同的标记类型，这应该已经报告到 oldrc 中。若是如此，
+	 * 向顶层目标列表添加相关项，并更新父关系的 reltarget。这应当与最初请求
+	 * 这些标记类型时 preprocess_targetlist() 所添加的内容相匹配。
 	 *
-	 * (Someday it might be useful to fold these resjunk columns into the
-	 * row-identity-column management used for UPDATE/DELETE.  Today is not
-	 * that day, however.)
+	 * （有朝一日，将这些 resjunk 列折叠到用于 UPDATE/DELETE 的行标识列管理中
+	 * 可能会有用。不过不是今天。）
 	 */
 	if (oldrc)
 	{
@@ -247,11 +230,11 @@ expand_inherited_rtentry(PlannerInfo *root, RelOptInfo *rel,
 		char		resname[32];
 		List	   *newvars = NIL;
 
-		/* Add TID junk Var if needed, unless we had it already */
+		/* 如有需要则添加 TID junk Var，除非我们已拥有它 */
 		if (new_allMarkTypes & ~(1 << ROW_MARK_COPY) &&
 			!(old_allMarkTypes & ~(1 << ROW_MARK_COPY)))
 		{
-			/* Need to fetch TID */
+			/* 需要获取 TID */
 			var = makeVar(oldrc->rti,
 						  SelfItemPointerAttributeNumber,
 						  TIDOID,
@@ -267,7 +250,7 @@ expand_inherited_rtentry(PlannerInfo *root, RelOptInfo *rel,
 			newvars = lappend(newvars, var);
 		}
 
-		/* Add whole-row junk Var if needed, unless we had it already */
+		/* 如有需要则添加整行 junk Var，除非我们已拥有它 */
 		if ((new_allMarkTypes & (1 << ROW_MARK_COPY)) &&
 			!(old_allMarkTypes & (1 << ROW_MARK_COPY)))
 		{
@@ -284,7 +267,7 @@ expand_inherited_rtentry(PlannerInfo *root, RelOptInfo *rel,
 			newvars = lappend(newvars, var);
 		}
 
-		/* Add tableoid junk Var, unless we had it already */
+		/* 添加 tableoid junk Var，除非我们已拥有它 */
 		if (!old_isParent)
 		{
 			var = makeVar(oldrc->rti,
@@ -303,8 +286,8 @@ expand_inherited_rtentry(PlannerInfo *root, RelOptInfo *rel,
 		}
 
 		/*
-		 * Add the newly added Vars to parent's reltarget.  We needn't worry
-		 * about the children's reltargets, they'll be made later.
+		 * 将新添加的 Var 加入父关系的 reltarget。我们不必担心子关系的 reltarget，
+		 * 它们稍后会生成。
 		 */
 		add_vars_to_targetlist(root, newvars, bms_make_singleton(0));
 	}
@@ -314,7 +297,7 @@ expand_inherited_rtentry(PlannerInfo *root, RelOptInfo *rel,
 
 /*
  * expand_partitioned_rtentry
- *		Recursively expand an RTE for a partitioned table.
+ * 		递归展开分区表的 RTE。
  */
 static void
 expand_partitioned_rtentry(PlannerInfo *root, RelOptInfo *relinfo,
@@ -334,39 +317,35 @@ expand_partitioned_rtentry(PlannerInfo *root, RelOptInfo *relinfo,
 	partdesc = PartitionDirectoryLookup(root->glob->partition_directory,
 										parentrel);
 
-	/* A partitioned table should always have a partition descriptor. */
+	/* 分区表应当始终有分区描述符。 */
 	Assert(partdesc);
 
-	/* Nothing further to do here if there are no partitions. */
+	/* 如果没有分区，则此处无需进一步操作。 */
 	if (partdesc->nparts == 0)
 		return;
 
 	/*
-	 * Perform partition pruning using restriction clauses assigned to parent
-	 * relation.  live_parts will contain PartitionDesc indexes of partitions
-	 * that survive pruning.  Below, we will initialize child objects for the
-	 * surviving partitions.
+	 * 使用分配给父关系的约束子句执行分区剪枝。live_parts 将包含通过剪枝留存
+	 * 分区的 PartitionDesc 下标。下面，我们将为留存分区初始化子对象。
 	 */
 	relinfo->live_parts = prune_append_rel_partitions(relinfo);
 
-	/* Expand simple_rel_array and friends to hold child objects. */
+	/* 扩展 simple_rel_array 及相关数组以容纳子对象。 */
 	num_live_parts = bms_num_members(relinfo->live_parts);
 	if (num_live_parts > 0)
 		expand_planner_arrays(root, num_live_parts);
 
 	/*
-	 * We also store partition RelOptInfo pointers in the parent relation.
-	 * Since we're palloc0'ing, slots corresponding to pruned partitions will
-	 * contain NULL.
+	 * 我们还在父关系中存储分区 RelOptInfo 指针。由于我们使用 palloc0 分配，
+	 * 被剪枝分区对应的槽将包含 NULL。
 	 */
 	Assert(relinfo->part_rels == NULL);
 	relinfo->part_rels = (RelOptInfo **)
 		palloc0(relinfo->nparts * sizeof(RelOptInfo *));
 
 	/*
-	 * Create a child RTE for each live partition.  Note that unlike
-	 * traditional inheritance, we don't need a child RTE for the partitioned
-	 * table itself, because it's not going to be scanned.
+	 * 为每个存活分区创建一个子 RTE。注意与传统继承不同，我们不需要为分区表
+	 * 自身创建子 RTE，因为它不会被扫描。
 	 */
 	i = -1;
 	while ((i = bms_next_member(relinfo->live_parts, i)) >= 0)
@@ -378,9 +357,8 @@ expand_partitioned_rtentry(PlannerInfo *root, RelOptInfo *relinfo,
 		RelOptInfo *childrelinfo;
 
 		/*
-		 * Open rel, acquiring required locks.  If a partition was recently
-		 * detached and subsequently dropped, then opening it will fail.  In
-		 * this case, behave as though the partition had been pruned.
+		 * 打开关系并获取所需锁。如果某个分区最近被解绑并随后被删除，打开它就会失败。
+		 * 在这种情况下，表现得如同该分区已被剪枝一样。
 		 */
 		childrel = try_table_open(childOID, lockmode);
 		if (childrel == NULL)
@@ -390,25 +368,23 @@ expand_partitioned_rtentry(PlannerInfo *root, RelOptInfo *relinfo,
 		}
 
 		/*
-		 * Temporary partitions belonging to other sessions should have been
-		 * disallowed at definition, but for paranoia's sake, let's double
-		 * check.
+		 * 属于其他会话的临时分区应该已在定义时被禁止，但谨慎起见还是再检查一次。
 		 */
 		if (RELATION_IS_OTHER_TEMP(childrel))
 			elog(ERROR, "temporary relation from another session found as partition");
 
-		/* Create RTE and AppendRelInfo, plus PlanRowMark if needed. */
+		/* 创建 RTE 和 AppendRelInfo，并在需要时创建 PlanRowMark。 */
 		expand_single_inheritance_child(root, parentrte, parentRTindex,
 										parentrel, top_parentrc, childrel,
 										&childrte, &childRTindex);
 
-		/* Create the otherrel RelOptInfo too. */
+		/* 同时创建 otherrel 的 RelOptInfo。 */
 		childrelinfo = build_simple_rel(root, childRTindex, relinfo);
 		relinfo->part_rels[i] = childrelinfo;
 		relinfo->all_partrels = bms_add_members(relinfo->all_partrels,
 												childrelinfo->relids);
 
-		/* If this child is itself partitioned, recurse */
+		/* 如果此子分区本身也是分区表，则递归 */
 		if (childrel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE)
 		{
 			AppendRelInfo *appinfo = root->append_rel_array[childRTindex];
@@ -424,30 +400,27 @@ expand_partitioned_rtentry(PlannerInfo *root, RelOptInfo *relinfo,
 									   top_parentrc, lockmode);
 		}
 
-		/* Close child relation, but keep locks */
+		/* 关闭子关系，但保持锁 */
 		table_close(childrel, NoLock);
 	}
 }
 
 /*
  * expand_single_inheritance_child
- *		Build a RangeTblEntry and an AppendRelInfo, plus maybe a PlanRowMark.
+ * 		构建 RangeTblEntry 和 AppendRelInfo，并可能构建 PlanRowMark。
  *
- * We now expand the partition hierarchy level by level, creating a
- * corresponding hierarchy of AppendRelInfos and RelOptInfos, where each
- * partitioned descendant acts as a parent of its immediate partitions.
- * (This is a difference from what older versions of PostgreSQL did and what
- * is still done in the case of table inheritance for unpartitioned tables,
- * where the hierarchy is flattened during RTE expansion.)
+ * 我们现在逐层展开分区层次结构，创建相应的 AppendRelInfo 和 RelOptInfo
+ * 层次结构，其中每个分区后代都充当其直接分区的父节点。（这与旧版本
+ * PostgreSQL 的做法以及非分区表的传统继承不同；后者在 RTE 展开期间会
+ * 扁平化整个层次结构。）
  *
- * PlanRowMarks still carry the top-parent's RTI, and the top-parent's
- * allMarkTypes field still accumulates values from all descendents.
+ * PlanRowMark 仍然携带顶层父节点的 RTI，顶层父节点的 allMarkTypes 字段
+ * 也仍然累积来自所有后代的值。
  *
- * "parentrte" and "parentRTindex" are immediate parent's RTE and
- * RTI. "top_parentrc" is top parent's PlanRowMark.
+ * "parentrte" 和 "parentRTindex" 是直接父节点的 RTE 和 RTI。
+ * "top_parentrc" 是顶层父节点的 PlanRowMark。
  *
- * The child RangeTblEntry and its RTI are returned in "childrte_p" and
- * "childRTindex_p" resp.
+ * 子 RangeTblEntry 及其 RTI 分别返回在 "childrte_p" 和 "childRTindex_p" 中。
  */
 static void
 expand_single_inheritance_child(PlannerInfo *root, RangeTblEntry *parentrte,
@@ -467,24 +440,20 @@ expand_single_inheritance_child(PlannerInfo *root, RangeTblEntry *parentrte,
 	List	   *child_colnames;
 
 	/*
-	 * Build an RTE for the child, and attach to query's rangetable list. We
-	 * copy most scalar fields of the parent's RTE, but replace relation OID,
-	 * relkind, and inh for the child.  Set the child's securityQuals to
-	 * empty, because we only want to apply the parent's RLS conditions
-	 * regardless of what RLS properties individual children may have. (This
-	 * is an intentional choice to make inherited RLS work like regular
-	 * permissions checks.) The parent securityQuals will be propagated to
-	 * children along with other base restriction clauses, so we don't need to
-	 * do it here.  Other infrastructure of the parent RTE has to be
-	 * translated to match the child table's column ordering, which we do
-	 * below, so a "flat" copy is sufficient to start with.
+	 * 为子表构建 RTE 并添加到查询的范围表列表中。我们拷贝父 RTE 的大多数标量
+	 * 字段，但将关系 OID、relkind 和 inh 替换为子表的值。将子表的 securityQuals
+	 * 设为空，因为无论各个子表自身具有何种行级安全（RLS）属性，我们只想应用
+	 * 父表的 RLS 条件。（这是一个有意的选择，使继承的 RLS 像常规权限检查一样
+	 * 工作。）父表的 securityQuals 将与其他基约束子句一起传播到子表，因此此处
+	 * 无需处理。父 RTE 的其他基础设施必须转换为匹配子表的列顺序，这在下面完成，
+	 * 因此先做一个"扁平"拷贝就足够了。
 	 */
 	childrte = makeNode(RangeTblEntry);
 	memcpy(childrte, parentrte, sizeof(RangeTblEntry));
-	Assert(parentrte->rtekind == RTE_RELATION); /* else this is dubious */
+	Assert(parentrte->rtekind == RTE_RELATION); /* 否则此处值得怀疑 */
 	childrte->relid = childOID;
 	childrte->relkind = childrel->rd_rel->relkind;
-	/* A partitioned child will need to be expanded further. */
+	/* 作为分区表的子表需要进一步展开。 */
 	if (childrte->relkind == RELKIND_PARTITIONED_TABLE)
 	{
 		Assert(childOID != parentOID);
@@ -494,39 +463,36 @@ expand_single_inheritance_child(PlannerInfo *root, RangeTblEntry *parentrte,
 		childrte->inh = false;
 	childrte->securityQuals = NIL;
 
-	/* No permission checking for child RTEs. */
+	/* 不对子 RTE 进行权限检查。 */
 	childrte->perminfoindex = 0;
 
-	/* Link not-yet-fully-filled child RTE into data structures */
+	/* 将尚未完全填好的子 RTE 链接到数据结构中 */
 	parse->rtable = lappend(parse->rtable, childrte);
 	childRTindex = list_length(parse->rtable);
 	*childrte_p = childrte;
 	*childRTindex_p = childRTindex;
 
 	/*
-	 * Retrieve column not-null constraint information for the child relation
-	 * if its relation OID is different from the parent's.
+	 * 如果子关系的关系 OID 与父关系不同，则检索子关系的列非空约束信息。
 	 */
 	if (childOID != parentOID)
 		get_relation_notnullatts(root, childrel);
 
 	/*
-	 * Build an AppendRelInfo struct for each parent/child pair.
+	 * 为每对父子关系构建一个 AppendRelInfo 结构体。
 	 */
 	appinfo = make_append_rel_info(parentrel, childrel,
 								   parentRTindex, childRTindex);
 	root->append_rel_list = lappend(root->append_rel_list, appinfo);
 
-	/* tablesample is probably null, but copy it */
+	/* tablesample 大概为空，但还是拷贝它 */
 	childrte->tablesample = copyObject(parentrte->tablesample);
 
 	/*
-	 * Construct an alias clause for the child, which we can also use as eref.
-	 * This is important so that EXPLAIN will print the right column aliases
-	 * for child-table columns.  (Since ruleutils.c doesn't have any easy way
-	 * to reassociate parent and child columns, we must get the child column
-	 * aliases right to start with.  Note that setting childrte->alias forces
-	 * ruleutils.c to use these column names, which it otherwise would not.)
+	 * 为子表构造一个 alias 子句，我们也可以将其用作 eref。这很重要，这样
+	 * EXPLAIN 才会为子表列打印正确的列别名。（由于 ruleutils.c 没有简单的方法
+	 * 重新关联父列和子列，我们必须从一开始就把子列别名设对。注意，设置
+	 * childrte->alias 会强制 ruleutils.c 使用这些列名，否则它不会这么做。）
 	 */
 	child_tupdesc = RelationGetDescr(childrel);
 	parent_colnames = parentrte->eref->colnames;
@@ -538,35 +504,34 @@ expand_single_inheritance_child(PlannerInfo *root, RangeTblEntry *parentrte,
 
 		if (att->attisdropped)
 		{
-			/* Always insert an empty string for a dropped column */
+			/* 对于已删除列始终插入空字符串 */
 			attname = "";
 		}
 		else if (appinfo->parent_colnos[cattno] > 0 &&
 				 appinfo->parent_colnos[cattno] <= list_length(parent_colnames))
 		{
-			/* Duplicate the query-assigned name for the parent column */
+			/* 复制查询为父列分配的名称 */
 			attname = strVal(list_nth(parent_colnames,
 									  appinfo->parent_colnos[cattno] - 1));
 		}
 		else
 		{
-			/* New column, just use its real name */
+			/* 新增列，直接使用其真实名称 */
 			attname = NameStr(att->attname);
 		}
 		child_colnames = lappend(child_colnames, makeString(pstrdup(attname)));
 	}
 
 	/*
-	 * We just duplicate the parent's table alias name for each child.  If the
-	 * plan gets printed, ruleutils.c has to sort out unique table aliases to
-	 * use, which it can handle.
+	 * 我们只是为每个子表复制父表的表别名。如果计划被打印出来，ruleutils.c
+	 * 必须整理出要使用的唯一表别名，它能处理这一点。
 	 */
 	childrte->alias = childrte->eref = makeAlias(parentrte->eref->aliasname,
 												 child_colnames);
 
 	/*
-	 * Store the RTE and appinfo in the respective PlannerInfo arrays, which
-	 * the caller must already have allocated space for.
+	 * 将 RTE 和 appinfo 存入各自的 PlannerInfo 数组中；调用者必须已经为此
+	 * 分配了空间。
 	 */
 	Assert(childRTindex < root->simple_rel_array_size);
 	Assert(root->simple_rte_array[childRTindex] == NULL);
@@ -575,7 +540,7 @@ expand_single_inheritance_child(PlannerInfo *root, RangeTblEntry *parentrte,
 	root->append_rel_array[childRTindex] = appinfo;
 
 	/*
-	 * Build a PlanRowMark if parent is marked FOR UPDATE/SHARE.
+	 * 如果父表标记为 FOR UPDATE/SHARE，则构建一个 PlanRowMark。
 	 */
 	if (top_parentrc)
 	{
@@ -584,7 +549,7 @@ expand_single_inheritance_child(PlannerInfo *root, RangeTblEntry *parentrte,
 		childrc->rti = childRTindex;
 		childrc->prti = top_parentrc->rti;
 		childrc->rowmarkId = top_parentrc->rowmarkId;
-		/* Reselect rowmark type, because relkind might not match parent */
+		/* 重新选择 rowmark 类型，因为 relkind 可能与父表不匹配 */
 		childrc->markType = select_rowmark_type(childrte,
 												top_parentrc->strength);
 		childrc->allMarkTypes = (1 << childrc->markType);
@@ -592,31 +557,29 @@ expand_single_inheritance_child(PlannerInfo *root, RangeTblEntry *parentrte,
 		childrc->waitPolicy = top_parentrc->waitPolicy;
 
 		/*
-		 * We mark RowMarks for partitioned child tables as parent RowMarks so
-		 * that the executor ignores them (except their existence means that
-		 * the child tables will be locked using the appropriate mode).
+		 * 我们将分区子表的 RowMark 标记为父 RowMark，以便执行器忽略它们（除了
+		 * 它们的存在意味着子表将使用适当的模式加锁）。
 		 */
 		childrc->isParent = (childrte->relkind == RELKIND_PARTITIONED_TABLE);
 
-		/* Include child's rowmark type in top parent's allMarkTypes */
+		/* 将子表的 rowmark 类型纳入顶层父表的 allMarkTypes */
 		top_parentrc->allMarkTypes |= childrc->allMarkTypes;
 
 		root->rowMarks = lappend(root->rowMarks, childrc);
 	}
 
 	/*
-	 * If we are creating a child of the query target relation (only possible
-	 * in UPDATE/DELETE/MERGE), add it to all_result_relids, as well as
-	 * leaf_result_relids if appropriate, and make sure that we generate
-	 * required row-identity data.
+	 * 如果正在创建查询目标关系的子关系（仅在 UPDATE/DELETE/MERGE 中可能），
+	 * 将其添加到 all_result_relids，并在合适时添加到 leaf_result_relids，
+	 * 同时确保生成所需的行标识数据。
 	 */
 	if (bms_is_member(parentRTindex, root->all_result_relids))
 	{
-		/* OK, record the child as a result rel too. */
+		/* 好的，也将该子关系记录为结果关系。 */
 		root->all_result_relids = bms_add_member(root->all_result_relids,
 												 childRTindex);
 
-		/* Non-leaf partitions don't need any row identity info. */
+		/* 非叶子分区不需要任何行标识信息。 */
 		if (childrte->relkind != RELKIND_PARTITIONED_TABLE)
 		{
 			Var		   *rrvar;
@@ -625,10 +588,8 @@ expand_single_inheritance_child(PlannerInfo *root, RangeTblEntry *parentrte,
 													  childRTindex);
 
 			/*
-			 * If we have any child target relations, assume they all need to
-			 * generate a junk "tableoid" column.  (If only one child survives
-			 * pruning, we wouldn't really need this, but it's not worth
-			 * thrashing about to avoid it.)
+			 * 如果存在任何子目标关系，假设它们全都需要生成一个 junk "tableoid" 列。
+			 * （如果剪枝后只剩一个子关系，其实不需要它，但为了避免而折腾不值得。）
 			 */
 			rrvar = makeVar(childRTindex,
 							TableOidAttributeNumber,
@@ -638,7 +599,7 @@ expand_single_inheritance_child(PlannerInfo *root, RangeTblEntry *parentrte,
 							0);
 			add_row_identity_var(root, rrvar, childRTindex, "tableoid");
 
-			/* Register any row-identity columns needed by this child. */
+			/* 注册此子关系所需的任何行标识列。 */
 			add_row_identity_columns(root, childRTindex,
 									 childrte, childrel);
 		}
@@ -647,8 +608,7 @@ expand_single_inheritance_child(PlannerInfo *root, RangeTblEntry *parentrte,
 
 /*
  * get_rel_all_updated_cols
- * 		Returns the set of columns of a given "simple" relation that are
- * 		updated by this query.
+ * 		返回给定"简单"关系中由此查询更新的列集合。
  */
 Bitmapset *
 get_rel_all_updated_cols(PlannerInfo *root, RelOptInfo *rel)
@@ -663,9 +623,8 @@ get_rel_all_updated_cols(PlannerInfo *root, RelOptInfo *rel)
 	Assert(IS_SIMPLE_REL(rel));
 
 	/*
-	 * We obtain updatedCols for the query's result relation.  Then, if
-	 * necessary, we map it to the column numbers of the relation for which
-	 * they were requested.
+	 * 我们获取查询结果关系的 updatedCols。然后如有必要，将其映射到请求它
+	 * 的那个关系的列号。
 	 */
 	relid = root->parse->resultRelation;
 	rte = planner_rt_fetch(relid, root);
@@ -684,8 +643,8 @@ get_rel_all_updated_cols(PlannerInfo *root, RelOptInfo *rel)
 	}
 
 	/*
-	 * Now we must check to see if there are any generated columns that depend
-	 * on the updatedCols, and add them to the result.
+	 * 现在我们必须检查是否存在依赖 updatedCols 的任何生成列，并将它们添加到
+	 * 结果中。
 	 */
 	extraUpdatedCols = get_dependent_generated_columns(root, rel->relid,
 													   updatedCols);
@@ -695,14 +654,11 @@ get_rel_all_updated_cols(PlannerInfo *root, RelOptInfo *rel)
 
 /*
  * translate_col_privs
- *	  Translate a bitmapset representing per-column privileges from the
- *	  parent rel's attribute numbering to the child's.
+ * 	  将表示逐列权限的位图集从父关系的属性编号转换为子关系的属性编号。
  *
- * The only surprise here is that we don't translate a parent whole-row
- * reference into a child whole-row reference.  That would mean requiring
- * permissions on all child columns, which is overly strict, since the
- * query is really only going to reference the inherited columns.  Instead
- * we set the per-column bits for all inherited columns.
+ * 这里唯一令人意外的地方是，我们不会将父整行引用转换为子整行引用。那将意味着
+ * 要求拥有所有子列的权限，这过于严格了，因为查询实际上只会引用继承的列。
+ * 相反，我们为所有继承的列设置逐列位。
  */
 static Bitmapset *
 translate_col_privs(const Bitmapset *parent_privs,
@@ -713,7 +669,7 @@ translate_col_privs(const Bitmapset *parent_privs,
 	int			attno;
 	ListCell   *lc;
 
-	/* System attributes have the same numbers in all tables */
+	/* 系统属性在所有表中具有相同编号 */
 	for (attno = FirstLowInvalidHeapAttributeNumber + 1; attno < 0; attno++)
 	{
 		if (bms_is_member(attno - FirstLowInvalidHeapAttributeNumber,
@@ -722,18 +678,18 @@ translate_col_privs(const Bitmapset *parent_privs,
 										 attno - FirstLowInvalidHeapAttributeNumber);
 	}
 
-	/* Check if parent has whole-row reference */
+	/* 检查父关系是否具有整行引用 */
 	whole_row = bms_is_member(InvalidAttrNumber - FirstLowInvalidHeapAttributeNumber,
 							  parent_privs);
 
-	/* And now translate the regular user attributes, using the vars list */
+	/* 现在使用 vars 列表转换常规用户属性 */
 	attno = InvalidAttrNumber;
 	foreach(lc, translated_vars)
 	{
 		Var		   *var = lfirst_node(Var, lc);
 
 		attno++;
-		if (var == NULL)		/* ignore dropped columns */
+		if (var == NULL)		/* 忽略已删除列 */
 			continue;
 		if (whole_row ||
 			bms_is_member(attno - FirstLowInvalidHeapAttributeNumber,
@@ -747,12 +703,10 @@ translate_col_privs(const Bitmapset *parent_privs,
 
 /*
  * translate_col_privs_multilevel
- *		Recursively translates the column numbers contained in 'parent_cols'
- *		to the column numbers of a descendant relation given by 'rel'
+ * 		递归地将 "parent_cols" 中包含的列号转换为由 "rel" 给定的后代关系的列号
  *
- * Note that because this is based on translate_col_privs, it will expand
- * a whole-row reference into all inherited columns.  This is not an issue
- * for current usages, but beware.
+ * 注意由于此函数基于 translate_col_privs，它会将整行引用展开为所有继承的列。
+ * 这对当前用法不是问题，但需留心。
  */
 static Bitmapset *
 translate_col_privs_multilevel(PlannerInfo *root, RelOptInfo *rel,
@@ -761,11 +715,11 @@ translate_col_privs_multilevel(PlannerInfo *root, RelOptInfo *rel,
 {
 	AppendRelInfo *appinfo;
 
-	/* Fast path for easy case. */
+	/* 简单情形的快速路径。 */
 	if (parent_cols == NULL)
 		return NULL;
 
-	/* Recurse if immediate parent is not the top parent. */
+	/* 如果直接父节点不是顶层父节点，则递归。 */
 	if (rel->parent != parent_rel)
 	{
 		if (rel->parent)
@@ -776,7 +730,7 @@ translate_col_privs_multilevel(PlannerInfo *root, RelOptInfo *rel,
 			elog(ERROR, "rel with relid %u is not a child rel", rel->relid);
 	}
 
-	/* Now translate for this child. */
+	/* 现在为此子关系执行转换。 */
 	Assert(root->append_rel_array != NULL);
 	appinfo = root->append_rel_array[rel->relid];
 	Assert(appinfo != NULL);
@@ -786,12 +740,11 @@ translate_col_privs_multilevel(PlannerInfo *root, RelOptInfo *rel,
 
 /*
  * expand_appendrel_subquery
- *		Add "other rel" RelOptInfos for the children of an appendrel baserel
+ * 		为追加关系（appendrel）基关系的子关系添加 "other rel" RelOptInfo
  *
- * "rel" is a subquery relation that has the rte->inh flag set, meaning it
- * is a UNION ALL subquery that's been flattened into an appendrel, with
- * child subqueries listed in root->append_rel_list.  We need to build
- * a RelOptInfo for each child relation so that we can plan scans on them.
+ * "rel" 是一个设置了 rte->inh 标志的子查询关系，意味着它是已被扁平化为
+ * 追加关系的 UNION ALL 子查询，其子子查询列在 root->append_rel_list 中。
+ * 我们需要为每个子关系构建一个 RelOptInfo，以便我们可以对它们规划扫描。
  */
 static void
 expand_appendrel_subquery(PlannerInfo *root, RelOptInfo *rel,
@@ -806,19 +759,19 @@ expand_appendrel_subquery(PlannerInfo *root, RelOptInfo *rel,
 		RangeTblEntry *childrte;
 		RelOptInfo *childrel;
 
-		/* append_rel_list contains all append rels; ignore others */
+		/* append_rel_list 包含所有追加关系；忽略其他的 */
 		if (appinfo->parent_relid != rti)
 			continue;
 
-		/* find the child RTE, which should already exist */
+		/* 查找子 RTE，它应该已经存在 */
 		Assert(childRTindex < root->simple_rel_array_size);
 		childrte = root->simple_rte_array[childRTindex];
 		Assert(childrte != NULL);
 
-		/* Build the child RelOptInfo. */
+		/* 构建子关系的 RelOptInfo。 */
 		childrel = build_simple_rel(root, childRTindex, rel);
 
-		/* Child may itself be an inherited rel, either table or subquery. */
+		/* 子关系本身也可能是继承关系（表或子查询）。 */
 		if (childrte->inh)
 			expand_inherited_rtentry(root, childrel, childrte, childRTindex);
 	}
@@ -827,13 +780,12 @@ expand_appendrel_subquery(PlannerInfo *root, RelOptInfo *rel,
 
 /*
  * apply_child_basequals
- *		Populate childrel's base restriction quals from parent rel's quals,
- *		translating them using appinfo.
+ * 		从父关系的过滤条件填充 childrel 的基约束过滤条件，并使用 appinfo
+ * 		对其进行转换。
  *
- * If any of the resulting clauses evaluate to constant false or NULL, we
- * return false and don't apply any quals.  Caller should mark the relation as
- * a dummy rel in this case, since it doesn't need to be scanned.  Constant
- * true quals are ignored.
+ * 如果生成的任何子句求值为常量 false 或 NULL，则返回 false 且不应用任何
+ * 过滤条件。这种情况下调用者应将该关系标记为哑元关系（dummy rel），因为它
+ * 无需扫描。常量 true 的过滤条件会被忽略。
  */
 bool
 apply_child_basequals(PlannerInfo *root, RelOptInfo *parentrel,
@@ -845,12 +797,10 @@ apply_child_basequals(PlannerInfo *root, RelOptInfo *parentrel,
 	ListCell   *lc;
 
 	/*
-	 * The child rel's targetlist might contain non-Var expressions, which
-	 * means that substitution into the quals could produce opportunities for
-	 * const-simplification, and perhaps even pseudoconstant quals. Therefore,
-	 * transform each RestrictInfo separately to see if it reduces to a
-	 * constant or pseudoconstant.  (We must process them separately to keep
-	 * track of the security level of each qual.)
+	 * 子关系的目标列表可能包含非 Var 表达式，这意味着将其代换进过滤条件可能产生
+	 * 常量简化的机会，甚至可能产生伪常量过滤条件。因此，分别转换每个 RestrictInfo，
+	 * 以查看它是否化简为常量或伪常量。（我们必须分开处理它们，以跟踪每条过滤条件
+	 * 的安全级别。）
 	 */
 	childquals = NIL;
 	cq_min_security = UINT_MAX;
@@ -865,35 +815,35 @@ apply_child_basequals(PlannerInfo *root, RelOptInfo *parentrel,
 										   (Node *) rinfo->clause,
 										   1, &appinfo);
 		childqual = eval_const_expressions(root, childqual);
-		/* check for flat-out constant */
+		/* 检查是否为直接常量 */
 		if (childqual && IsA(childqual, Const))
 		{
 			if (((Const *) childqual)->constisnull ||
 				!DatumGetBool(((Const *) childqual)->constvalue))
 			{
-				/* Restriction reduces to constant FALSE or NULL */
+				/* 约束化简为常量 FALSE 或 NULL */
 				return false;
 			}
-			/* Restriction reduces to constant TRUE, so drop it */
+			/* 约束化简为常量 TRUE，因此丢弃它 */
 			continue;
 		}
-		/* might have gotten an AND clause, if so flatten it */
+		/* 可能得到了一个 AND 子句，若是如此则将其扁平化 */
 		foreach(lc2, make_ands_implicit((Expr *) childqual))
 		{
 			Node	   *onecq = (Node *) lfirst(lc2);
 			bool		pseudoconstant;
 			RestrictInfo *childrinfo;
 
-			/* check for pseudoconstant (no Vars or volatile functions) */
+			/* 检查是否为伪常量（无 Var 或易失函数） */
 			pseudoconstant =
 				!contain_vars_of_level(onecq, 0) &&
 				!contain_volatile_functions(onecq);
 			if (pseudoconstant)
 			{
-				/* tell createplan.c to check for gating quals */
+				/* 通知 createplan.c 检查门控过滤条件（gating quals） */
 				root->hasPseudoConstantQuals = true;
 			}
-			/* reconstitute RestrictInfo with appropriate properties */
+			/* 使用适当属性重建 RestrictInfo */
 			childrinfo = make_restrictinfo(root,
 										   (Expr *) onecq,
 										   rinfo->is_pushed_down,
@@ -904,21 +854,18 @@ apply_child_basequals(PlannerInfo *root, RelOptInfo *parentrel,
 										   NULL, NULL, NULL);
 
 			childquals = lappend(childquals, childrinfo);
-			/* track minimum security level among child quals */
+			/* 跟踪子过滤条件中的最低安全级别 */
 			cq_min_security = Min(cq_min_security, childrinfo->security_level);
 		}
 	}
 
 	/*
-	 * In addition to the quals inherited from the parent, we might have
-	 * securityQuals associated with this particular child node.  (Currently
-	 * this can only happen in appendrels originating from UNION ALL;
-	 * inheritance child tables don't have their own securityQuals, see
-	 * expand_single_inheritance_child().)  Pull any such securityQuals up
-	 * into the baserestrictinfo for the child.  This is similar to
-	 * process_security_barrier_quals() for the parent rel, except that we
-	 * can't make any general deductions from such quals, since they don't
-	 * hold for the whole appendrel.
+	 * 除了从父关系继承的过滤条件外，我们可能还有与此特定子节点关联的
+	 * securityQuals。（目前这只可能发生在源于 UNION ALL 的追加关系中；继承
+	 * 子表没有自己的 securityQuals，参见 expand_single_inheritance_child()。）
+	 * 将所有此类 securityQuals 上拉到该子关系的 baserestrictinfo 中。这类似于
+	 * 父关系的 process_security_barrier_quals()，只是我们不能从此类过滤条件
+	 * 做出任何一般性推论，因为它们不对整个追加关系成立。
 	 */
 	if (childRTE->securityQuals)
 	{
@@ -933,7 +880,7 @@ apply_child_basequals(PlannerInfo *root, RelOptInfo *parentrel,
 			{
 				Expr	   *qual = (Expr *) lfirst(lc2);
 
-				/* not likely that we'd see constants here, so no check */
+				/* 这里不太可能出现常量，因此不作检查 */
 				childquals = lappend(childquals,
 									 make_restrictinfo(root, qual,
 													   true,
@@ -949,7 +896,7 @@ apply_child_basequals(PlannerInfo *root, RelOptInfo *parentrel,
 	}
 
 	/*
-	 * OK, we've got all the baserestrictinfo quals for this child.
+	 * 好的，我们已经获得了此子关系的所有 baserestrictinfo 过滤条件。
 	 */
 	childrel->baserestrictinfo = childquals;
 	childrel->baserestrict_min_security = cq_min_security;

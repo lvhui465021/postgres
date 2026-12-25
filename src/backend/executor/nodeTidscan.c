@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * nodeTidscan.c
- *	  Routines to support direct tid scans of relations
+ * 	  支持对关系进行直接 TID 扫描的例程
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -13,12 +13,12 @@
  *-------------------------------------------------------------------------
  */
 /*
- * INTERFACE ROUTINES
+ * 接口例程
  *
- *		ExecTidScan			scans a relation using tids
- *		ExecInitTidScan		creates and initializes state info.
- *		ExecReScanTidScan	rescans the tid relation.
- *		ExecEndTidScan		releases all storage.
+ * 		ExecTidScan			使用 TID 扫描关系
+ * 		ExecInitTidScan		创建并初始化状态信息。
+ * 		ExecReScanTidScan	重新扫描 TID 关系。
+ * 		ExecEndTidScan		释放所有存储。
  */
 #include "postgres.h"
 
@@ -35,22 +35,19 @@
 
 
 /*
- * It's sufficient to check varattno to identify the CTID variable, as any
- * Var in the relation scan qual must be for our table.  (Even if it's a
- * parameterized scan referencing some other table's CTID, the other table's
- * Var would have become a Param by the time it gets here.)
+ * 只需检查 varattno 即可识别 CTID 变量，因为关系扫描过滤条件中的任何 Var 都必然属于我们的表。（即使是引用其他表 CTID 的参数化扫描，到这一步时其他表的 Var 也已经变成了 Param。）
  */
 #define IsCTIDVar(node)  \
 	((node) != NULL && \
 	 IsA((node), Var) && \
 	 ((Var *) (node))->varattno == SelfItemPointerAttributeNumber)
 
-/* one element in tss_tidexprs */
+/* tss_tidexprs 中的一个元素 */
 typedef struct TidExpr
 {
-	ExprState  *exprstate;		/* ExprState for a TID-yielding subexpr */
-	bool		isarray;		/* if true, it yields tid[] not just tid */
-	CurrentOfExpr *cexpr;		/* alternatively, we can have CURRENT OF */
+	ExprState  *exprstate;		/* 产出 TID 的子表达式对应的 ExprState */
+	bool		isarray;		/* 如果为 true，则它产出 tid[] 而非单个 tid */
+	CurrentOfExpr *cexpr;		/* 或者，也可以是 CURRENT OF */
 } TidExpr;
 
 static void TidExprListCreate(TidScanState *tidstate);
@@ -60,11 +57,9 @@ static TupleTableSlot *TidNext(TidScanState *node);
 
 
 /*
- * Extract the qual subexpressions that yield TIDs to search for,
- * and compile them into ExprStates if they're ordinary expressions.
+ * 提取产出待搜索 TID 的过滤条件子表达式，若为普通表达式则将其编译为 ExprState。
  *
- * CURRENT OF is a special case that we can't compile usefully;
- * just drop it into the TidExpr list as-is.
+ * CURRENT OF 是无法有效编译的特例；直接原样放入 TidExpr 列表即可。
  */
 static void
 TidExprListCreate(TidScanState *tidstate)
@@ -119,16 +114,15 @@ TidExprListCreate(TidScanState *tidstate)
 		tidstate->tss_tidexprs = lappend(tidstate->tss_tidexprs, tidexpr);
 	}
 
-	/* CurrentOfExpr could never appear OR'd with something else */
+	/* CurrentOfExpr 绝不可能与其他条件以 OR 相连出现 */
 	Assert(list_length(tidstate->tss_tidexprs) == 1 ||
 		   !tidstate->tss_isCurrentOf);
 }
 
 /*
- * Compute the list of TIDs to be visited, by evaluating the expressions
- * for them.
+ * 通过对表达式求值来计算待访问的 TID 列表。
  *
- * (The result is actually an array, not a list.)
+ * （结果实际上是数组，而非列表。）
  */
 static void
 TidListEval(TidScanState *tidstate)
@@ -141,9 +135,7 @@ TidListEval(TidScanState *tidstate)
 	ListCell   *l;
 
 	/*
-	 * Start scan on-demand - initializing a scan isn't free (e.g. heap stats
-	 * the size of the table), so it makes sense to delay that until needed -
-	 * the node might never get executed.
+	 * 按需启动扫描 —— 初始化扫描并非无开销（例如堆需要获取表的大小统计信息），因此推迟到需要时再执行是合理的 —— 该节点可能永远不会被执行。
 	 */
 	if (tidstate->ss.ss_currentScanDesc == NULL)
 		tidstate->ss.ss_currentScanDesc =
@@ -152,9 +144,7 @@ TidListEval(TidScanState *tidstate)
 	scan = tidstate->ss.ss_currentScanDesc;
 
 	/*
-	 * We initialize the array with enough slots for the case that all quals
-	 * are simple OpExprs or CurrentOfExprs.  If there are any
-	 * ScalarArrayOpExprs, we may have to enlarge the array.
+	 * 我们按所有过滤条件都是简单 OpExpr 或 CurrentOfExpr 的情况初始化数组，为其预留足够槽位。如果存在任何 ScalarArrayOpExpr，可能需要扩大该数组。
 	 */
 	numAllocTids = list_length(tidstate->tss_tidexprs);
 	tidList = (ItemPointerData *)
@@ -177,11 +167,7 @@ TidListEval(TidScanState *tidstate)
 				continue;
 
 			/*
-			 * We silently discard any TIDs that the AM considers invalid
-			 * (E.g. for heap, they could be out of range at the time of scan
-			 * start.  Since we hold at least AccessShareLock on the table, it
-			 * won't be possible for someone to truncate away the blocks we
-			 * intend to visit.).
+			 * 我们静默丢弃 AM 认为无效的任何 TID（例如对于堆，它们在扫描开始时可能已越界。由于我们在表上至少持有 AccessShareLock，其他人不可能截断掉我们打算访问的块。）。
 			 */
 			if (!table_tuple_tid_valid(scan, itemptr))
 				continue;
@@ -255,14 +241,11 @@ TidListEval(TidScanState *tidstate)
 	}
 
 	/*
-	 * Sort the array of TIDs into order, and eliminate duplicates.
-	 * Eliminating duplicates is necessary since we want OR semantics across
-	 * the list.  Sorting makes it easier to detect duplicates, and as a bonus
-	 * ensures that we will visit the heap in the most efficient way.
+	 * 将 TID 数组排序并去除重复项。去除重复项是必要的，因为我们希望整个列表具有 OR 语义。排序使检测重复项更加容易，同时还附带确保以最高效的方式访问堆。
 	 */
 	if (numTids > 1)
 	{
-		/* CurrentOfExpr could never appear OR'd with something else */
+		/* CurrentOfExpr 绝不可能与其他条件以 OR 相连出现 */
 		Assert(!tidstate->tss_isCurrentOf);
 
 		qsort(tidList, numTids, sizeof(ItemPointerData),
@@ -277,7 +260,7 @@ TidListEval(TidScanState *tidstate)
 }
 
 /*
- * qsort comparator for ItemPointerData items
+ * 用于 ItemPointerData 项的 qsort 比较函数
  */
 static int
 itemptr_comparator(const void *a, const void *b)
@@ -301,10 +284,9 @@ itemptr_comparator(const void *a, const void *b)
 }
 
 /* ----------------------------------------------------------------
- *		TidNext
+ * 		TidNext
  *
- *		Retrieve a tuple from the TidScan node's currentRelation
- *		using the tids in the TidScanState information.
+ * 		使用 TidScanState 信息中的 TID，从 TidScan 节点的 currentRelation 中检索一个元组。
  *
  * ----------------------------------------------------------------
  */
@@ -322,7 +304,7 @@ TidNext(TidScanState *node)
 	bool		bBackward;
 
 	/*
-	 * extract necessary information from tid scan node
+	 * 从 TID 扫描节点提取必要信息
 	 */
 	estate = node->ss.ps.state;
 	direction = estate->es_direction;
@@ -331,7 +313,7 @@ TidNext(TidScanState *node)
 	slot = node->ss.ss_ScanTupleSlot;
 
 	/*
-	 * First time through, compute the list of TIDs to be visited
+	 * 首次执行时，计算待访问的 TID 列表
 	 */
 	if (node->tss_TidList == NULL)
 		TidListEval(node);
@@ -341,14 +323,14 @@ TidNext(TidScanState *node)
 	numTids = node->tss_NumTids;
 
 	/*
-	 * Initialize or advance scan position, depending on direction.
+	 * 根据方向初始化或推进扫描位置。
 	 */
 	bBackward = ScanDirectionIsBackward(direction);
 	if (bBackward)
 	{
 		if (node->tss_TidPtr < 0)
 		{
-			/* initialize for backward scan */
+			/* 为反向扫描初始化 */
 			node->tss_TidPtr = numTids - 1;
 		}
 		else
@@ -358,7 +340,7 @@ TidNext(TidScanState *node)
 	{
 		if (node->tss_TidPtr < 0)
 		{
-			/* initialize for forward scan */
+			/* 为正向扫描初始化 */
 			node->tss_TidPtr = 0;
 		}
 		else
@@ -370,9 +352,7 @@ TidNext(TidScanState *node)
 		ItemPointerData tid = tidList[node->tss_TidPtr];
 
 		/*
-		 * For WHERE CURRENT OF, the tuple retrieved from the cursor might
-		 * since have been updated; if so, we should fetch the version that is
-		 * current according to our snapshot.
+		 * 对于 WHERE CURRENT OF，从游标检索到的元组此后可能已被更新；若是如此，我们应当获取按当前快照为最新的版本。
 		 */
 		if (node->tss_isCurrentOf)
 			table_tuple_get_latest_tid(scan, &tid);
@@ -380,7 +360,7 @@ TidNext(TidScanState *node)
 		if (table_tuple_fetch_row_version(heapRelation, &tid, snapshot, slot))
 			return slot;
 
-		/* Bad TID or failed snapshot qual; try next */
+		/* 无效的 TID 或快照过滤条件检查失败；尝试下一个 */
 		if (bBackward)
 			node->tss_TidPtr--;
 		else
@@ -390,21 +370,20 @@ TidNext(TidScanState *node)
 	}
 
 	/*
-	 * if we get here it means the tid scan failed so we are at the end of the
-	 * scan..
+	 * 如果执行到这里，说明 TID 扫描失败，即已到达扫描末尾。
 	 */
 	return ExecClearTuple(slot);
 }
 
 /*
- * TidRecheck -- access method routine to recheck a tuple in EvalPlanQual
+ * TidRecheck -- 在 EvalPlanQual 中重新检查元组的访问方法例程
  */
 static bool
 TidRecheck(TidScanState *node, TupleTableSlot *slot)
 {
 	ItemPointer match;
 
-	/* WHERE CURRENT OF always intends to resolve to the latest tuple */
+	/* WHERE CURRENT OF 始终意图解析到最新的元组 */
 	if (node->tss_isCurrentOf)
 		return true;
 
@@ -412,8 +391,7 @@ TidRecheck(TidScanState *node, TupleTableSlot *slot)
 		TidListEval(node);
 
 	/*
-	 * Binary search the TidList to see if this ctid is mentioned and return
-	 * true if it is.
+	 * 对 TidList 进行二分查找，查看是否提及了此 ctid，如果是则返回 true。
 	 */
 	match = (ItemPointer) bsearch(&slot->tts_tid, node->tss_TidList,
 								  node->tss_NumTids, sizeof(ItemPointerData),
@@ -423,21 +401,16 @@ TidRecheck(TidScanState *node, TupleTableSlot *slot)
 
 
 /* ----------------------------------------------------------------
- *		ExecTidScan(node)
+ * 		ExecTidScan(node)
  *
- *		Scans the relation using tids and returns
- *		   the next qualifying tuple in the direction specified.
- *		We call the ExecScan() routine and pass it the appropriate
- *		access method functions.
+ * 		使用 TID 扫描关系，并沿指定方向返回下一个满足条件的元组。我们调用 ExecScan() 例程，并向其传递合适的访问方法函数。
  *
- *		Conditions:
- *		  -- the "cursor" maintained by the AMI is positioned at the tuple
- *			 returned previously.
+ * 		前提条件：
+ * 		  -- 由 AMI 维护的 "游标" 定位在上一次返回的元组处。
  *
- *		Initial States:
- *		  -- the relation indicated is opened for scanning so that the
- *			 "cursor" is positioned before the first qualifying tuple.
- *		  -- tss_TidPtr is -1.
+ * 		初始状态：
+ * 		  -- 指定的关系已打开供扫描，以便 "游标" 定位在第一个满足条件的元组之前。
+ * 		  -- tss_TidPtr 为 -1。
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -451,7 +424,7 @@ ExecTidScan(PlanState *pstate)
 }
 
 /* ----------------------------------------------------------------
- *		ExecReScanTidScan(node)
+ * 		ExecReScanTidScan(node)
  * ----------------------------------------------------------------
  */
 void
@@ -463,7 +436,7 @@ ExecReScanTidScan(TidScanState *node)
 	node->tss_NumTids = 0;
 	node->tss_TidPtr = -1;
 
-	/* not really necessary, but seems good form */
+	/* 并非真正必要，但似乎是良好的编程习惯 */
 	if (node->ss.ss_currentScanDesc)
 		table_rescan(node->ss.ss_currentScanDesc, NULL);
 
@@ -471,10 +444,9 @@ ExecReScanTidScan(TidScanState *node)
 }
 
 /* ----------------------------------------------------------------
- *		ExecEndTidScan
+ * 		ExecEndTidScan
  *
- *		Releases any storage allocated through C routines.
- *		Returns nothing.
+ * 		释放通过 C 例程分配的所有存储。无返回值。
  * ----------------------------------------------------------------
  */
 void
@@ -485,14 +457,13 @@ ExecEndTidScan(TidScanState *node)
 }
 
 /* ----------------------------------------------------------------
- *		ExecInitTidScan
+ * 		ExecInitTidScan
  *
- *		Initializes the tid scan's state information, creates
- *		scan keys, and opens the base and tid relations.
+ * 		初始化 TID 扫描的状态信息，创建扫描键，并打开基关系和 TID 关系。
  *
- *		Parameters:
- *		  node: TidScan node produced by the planner.
- *		  estate: the execution state initialized in InitPlan.
+ * 		参数：
+ * 		  node：规划器生成的 TidScan 节点。
+ * 		  estate：在 InitPlan 中初始化的执行状态。
  * ----------------------------------------------------------------
  */
 TidScanState *
@@ -502,7 +473,7 @@ ExecInitTidScan(TidScan *node, EState *estate, int eflags)
 	Relation	currentRelation;
 
 	/*
-	 * create state structure
+	 * 创建状态结构体
 	 */
 	tidstate = makeNode(TidScanState);
 	tidstate->ss.ps.plan = (Plan *) node;
@@ -510,29 +481,29 @@ ExecInitTidScan(TidScan *node, EState *estate, int eflags)
 	tidstate->ss.ps.ExecProcNode = ExecTidScan;
 
 	/*
-	 * Miscellaneous initialization
+	 * 杂项初始化
 	 *
-	 * create expression context for node
+	 * 为节点创建表达式上下文
 	 */
 	ExecAssignExprContext(estate, &tidstate->ss.ps);
 
 	/*
-	 * mark tid list as not computed yet
+	 * 将 TID 列表标记为尚未计算
 	 */
 	tidstate->tss_TidList = NULL;
 	tidstate->tss_NumTids = 0;
 	tidstate->tss_TidPtr = -1;
 
 	/*
-	 * open the scan relation
+	 * 打开扫描关系
 	 */
 	currentRelation = ExecOpenScanRelation(estate, node->scan.scanrelid, eflags);
 
 	tidstate->ss.ss_currentRelation = currentRelation;
-	tidstate->ss.ss_currentScanDesc = NULL; /* no heap scan here */
+	tidstate->ss.ss_currentScanDesc = NULL; /* 此处没有堆扫描 */
 
 	/*
-	 * get the scan type from the relation descriptor.
+	 * 从关系描述符获取扫描类型。
 	 */
 	ExecInitScanTupleSlot(estate, &tidstate->ss,
 						  RelationGetDescr(currentRelation),
@@ -540,13 +511,13 @@ ExecInitTidScan(TidScan *node, EState *estate, int eflags)
 						  TTS_FLAG_OBEYS_NOT_NULL_CONSTRAINTS);
 
 	/*
-	 * Initialize result type and projection.
+	 * 初始化结果类型和投影。
 	 */
 	ExecInitResultTypeTL(&tidstate->ss.ps);
 	ExecAssignScanProjectionInfo(&tidstate->ss);
 
 	/*
-	 * initialize child expressions
+	 * 初始化子表达式
 	 */
 	tidstate->ss.ps.qual =
 		ExecInitQual(node->scan.plan.qual, (PlanState *) tidstate);
@@ -554,7 +525,7 @@ ExecInitTidScan(TidScan *node, EState *estate, int eflags)
 	TidExprListCreate(tidstate);
 
 	/*
-	 * all done.
+	 * 全部完成。
 	 */
 	return tidstate;
 }

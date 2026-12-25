@@ -1,26 +1,21 @@
 /*-------------------------------------------------------------------------
  *
  * nodeWindowAgg.c
- *	  routines to handle WindowAgg nodes.
+ * 	  处理 WindowAgg 节点的例程。
  *
- * A WindowAgg node evaluates "window functions" across suitable partitions
- * of the input tuple set.  Any one WindowAgg works for just a single window
- * specification, though it can evaluate multiple window functions sharing
- * identical window specifications.  The input tuples are required to be
- * delivered in sorted order, with the PARTITION BY columns (if any) as
- * major sort keys and the ORDER BY columns (if any) as minor sort keys.
- * (The planner generates a stack of WindowAggs with intervening Sort nodes
- * as needed, if a query involves more than one window specification.)
+ * WindowAgg 节点在输入元组集合的适当分区上求值"窗口函数"。任意一个
+ * WindowAgg 仅针对单个窗口规范工作，但它可以求值共享同一窗口规范的多个
+ * 窗口函数。输入元组必须按排序顺序送入，其中 PARTITION BY 列（如有）作为
+ * 主排序键，ORDER BY 列（如有）作为次排序键。（如果查询涉及多个窗口规范，
+ * 规划器会按需生成一堆 WindowAgg 节点，中间插入 Sort 节点。）
  *
- * Since window functions can require access to any or all of the rows in
- * the current partition, we accumulate rows of the partition into a
- * tuplestore.  The window functions are called using the WindowObject API
- * so that they can access those rows as needed.
+ * 由于窗口函数可能需要访问当前分区中的任意行或全部行，我们将分区的行累积
+ * 到一个 tuplestore 中。窗口函数通过 WindowObject API 调用，以便它们按需
+ * 访问这些行。
  *
- * We also support using plain aggregate functions as window functions.
- * For these, the regular Agg-node environment is emulated for each partition.
- * As required by the SQL spec, the output represents the value of the
- * aggregate function over all rows in the current row's window frame.
+ * 我们还支持将普通聚合函数用作窗口函数。对于这些函数，会为每个分区模拟
+ * 常规的 Agg 节点环境。按照 SQL 规范的要求，输出结果表示该聚合函数在当前
+ * 行的窗口帧中所有行上的值。
  *
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
@@ -59,97 +54,94 @@
 #include "windowapi.h"
 
 /*
- * All the window function APIs are called with this object, which is passed
- * to window functions as fcinfo->context.
+ * 所有窗口函数 API 都使用此对象调用，它作为 fcinfo->context 传递给窗口
+ * 函数。
  */
 typedef struct WindowObjectData
 {
 	NodeTag		type;
-	WindowAggState *winstate;	/* parent WindowAggState */
-	List	   *argstates;		/* ExprState trees for fn's arguments */
-	void	   *localmem;		/* WinGetPartitionLocalMemory's chunk */
-	int			markptr;		/* tuplestore mark pointer for this fn */
-	int			readptr;		/* tuplestore read pointer for this fn */
-	int64		markpos;		/* row that markptr is positioned on */
-	int64		seekpos;		/* row that readptr is positioned on */
-	uint8	  **notnull_info;	/* not null info for each func args */
-	int64	   *num_notnull_info;	/* track size (number of tuples in
-									 * partition) of the notnull_info array
-									 * for each func args */
-	bool	   *notnull_info_cacheable; /* can we cache notnull_info? */
+	WindowAggState *winstate;	/* 父 WindowAggState */
+	List	   *argstates;		/* 函数参数的 ExprState 树 */
+	void	   *localmem;		/* WinGetPartitionLocalMemory 的内存块 */
+	int			markptr;		/* 此函数的 tuplestore 标记指针 */
+	int			readptr;		/* 此函数的 tuplestore 读取指针 */
+	int64		markpos;		/* markptr 当前停留的行 */
+	int64		seekpos;		/* readptr 当前停留的行 */
+	uint8	  **notnull_info;	/* 每个函数参数的非空信息 */
+	int64	   *num_notnull_info;	/* 跟踪每个函数参数的 notnull_info
+ * 数组大小（分区中的元组数量） */
+	bool	   *notnull_info_cacheable; /* 能否缓存 notnull_info？ */
 
 	/*
-	 * Null treatment options. One of: NO_NULLTREATMENT, PARSER_IGNORE_NULLS,
-	 * PARSER_RESPECT_NULLS or IGNORE_NULLS.
+	 * 空值处理选项。取值为以下之一：NO_NULLTREATMENT、PARSER_IGNORE_NULLS、
+	 * PARSER_RESPECT_NULLS 或 IGNORE_NULLS。
 	 */
 	int			ignore_nulls;
 } WindowObjectData;
 
 /*
- * We have one WindowStatePerFunc struct for each window function and
- * window aggregate handled by this node.
+ * 对于本节点处理的每个窗口函数和窗口聚合，我们都有一个
+ * WindowStatePerFunc 结构。
  */
 typedef struct WindowStatePerFuncData
 {
-	/* Links to WindowFunc expr and state nodes this working state is for */
+	/* 指向此工作状态所对应的 WindowFunc 表达式节点和状态节点的链接 */
 	WindowFuncExprState *wfuncstate;
 	WindowFunc *wfunc;
 
-	int			numArguments;	/* number of arguments */
+	int			numArguments;	/* 参数个数 */
 
-	FmgrInfo	flinfo;			/* fmgr lookup data for window function */
+	FmgrInfo	flinfo;			/* 窗口函数的 fmgr 查找数据 */
 
-	Oid			winCollation;	/* collation derived for window function */
+	Oid			winCollation;	/* 为窗口函数推导出的排序规则 */
 
 	/*
-	 * We need the len and byval info for the result of each function in order
-	 * to know how to copy/delete values.
+	 * 我们需要每个函数结果的长度和按值传递信息，以便知道如何复制/删除值。
 	 */
 	int16		resulttypeLen;
 	bool		resulttypeByVal;
 
-	bool		plain_agg;		/* is it just a plain aggregate function? */
-	int			aggno;			/* if so, index of its WindowStatePerAggData */
+	bool		plain_agg;		/* 它是否只是一个普通聚合函数？ */
+	int			aggno;			/* 如果是，则为其 WindowStatePerAggData 的索引 */
 
-	WindowObject winobj;		/* object used in window function API */
+	WindowObject winobj;		/* 窗口函数 API 中使用的对象 */
 } WindowStatePerFuncData;
 
 /*
- * For plain aggregate window functions, we also have one of these.
+ * 对于普通聚合窗口函数，我们还有一个这样的结构。
  */
 typedef struct WindowStatePerAggData
 {
-	/* Oids of transition functions */
+	/* 状态转移函数的 OID */
 	Oid			transfn_oid;
-	Oid			invtransfn_oid; /* may be InvalidOid */
-	Oid			finalfn_oid;	/* may be InvalidOid */
+	Oid			invtransfn_oid; /* 可能为 InvalidOid */
+	Oid			finalfn_oid;	/* 可能为 InvalidOid */
 
 	/*
-	 * fmgr lookup data for transition functions --- only valid when
-	 * corresponding oid is not InvalidOid.  Note in particular that fn_strict
-	 * flags are kept here.
+	 * 状态转移函数的 fmgr 查找数据——仅当对应 OID 不是 InvalidOid 时有效。
+	 * 特别注意 fn_strict 标志保存在此处。
 	 */
 	FmgrInfo	transfn;
 	FmgrInfo	invtransfn;
 	FmgrInfo	finalfn;
 
-	int			numFinalArgs;	/* number of arguments to pass to finalfn */
+	int			numFinalArgs;	/* 传递给 finalfn 的参数个数 */
 
 	/*
-	 * initial value from pg_aggregate entry
+	 * 来自 pg_aggregate 项的初始值
 	 */
 	Datum		initValue;
 	bool		initValueIsNull;
 
 	/*
-	 * cached value for current frame boundaries
+	 * 当前帧边界的缓存值
 	 */
 	Datum		resultValue;
 	bool		resultValueIsNull;
 
 	/*
-	 * We need the len and byval info for the agg's input, result, and
-	 * transition data types in order to know how to copy/delete values.
+	 * 我们需要聚合函数的输入、结果和状态转移数据类型的长度和按值传递信息，
+	 * 以便知道如何复制/删除值。
 	 */
 	int16		inputtypeLen,
 				resulttypeLen,
@@ -158,19 +150,19 @@ typedef struct WindowStatePerAggData
 				resulttypeByVal,
 				transtypeByVal;
 
-	int			wfuncno;		/* index of associated WindowStatePerFuncData */
+	int			wfuncno;		/* 关联的 WindowStatePerFuncData 的索引 */
 
-	/* Context holding transition value and possibly other subsidiary data */
-	MemoryContext aggcontext;	/* may be private, or winstate->aggcontext */
+	/* 保存状态转移值及可能的其他辅助数据的内存上下文 */
+	MemoryContext aggcontext;	/* 可以是私有的，也可以是 winstate->aggcontext */
 
-	/* Current transition value */
-	Datum		transValue;		/* current transition value */
+	/* 当前状态转移值 */
+	Datum		transValue;		/* 当前状态转移值 */
 	bool		transValueIsNull;
 
-	int64		transValueCount;	/* number of currently-aggregated rows */
+	int64		transValueCount;	/* 当前已聚合的行数 */
 
-	/* Data local to eval_windowaggregates() */
-	bool		restart;		/* need to restart this agg in this cycle? */
+	/* eval_windowaggregates() 局部使用的数据 */
+	bool		restart;		/* 在此周期中是否需要重启此聚合？ */
 } WindowStatePerAggData;
 
 static void initialize_windowaggregate(WindowAggState *winstate,
@@ -229,25 +221,25 @@ static void put_notnull_info(WindowObject winobj,
 							 int64 pos, int argno, bool isnull);
 
 /*
- * Not null info bit array consists of 2-bit items
+ * 非空信息位数组由 2 位项组成
  */
-#define	NN_UNKNOWN	0x00		/* value not calculated yet */
+#define	NN_UNKNOWN	0x00		/* 值尚未计算 */
 #define	NN_NULL		0x01		/* NULL */
-#define	NN_NOTNULL	0x02		/* NOT NULL */
-#define	NN_MASK		0x03		/* mask for NOT NULL MAP */
-#define NN_BITS_PER_MEMBER	2	/* number of bits in not null map */
-/* number of items per variable */
+#define	NN_NOTNULL	0x02		/* 非空（NOT NULL） */
+#define	NN_MASK		0x03		/* NOT NULL MAP 的掩码 */
+#define NN_BITS_PER_MEMBER	2	/* 非空映射中的位数 */
+/* 每个变量中的项数 */
 #define NN_ITEM_PER_VAR	(BITS_PER_BYTE / NN_BITS_PER_MEMBER)
-/* convert map position to byte offset */
+/* 将映射位置转换为字节偏移量 */
 #define NN_POS_TO_BYTES(pos)	((pos) / NN_ITEM_PER_VAR)
-/* bytes offset to map position */
+/* 将字节偏移量转换为映射位置 */
 #define NN_BYTES_TO_POS(bytes)	((bytes) * NN_ITEM_PER_VAR)
-/* calculate shift bits */
+/* 计算移位位数 */
 #define	NN_SHIFT(pos)	((pos) % NN_ITEM_PER_VAR) * NN_BITS_PER_MEMBER
 
 /*
  * initialize_windowaggregate
- * parallel to initialize_aggregates in nodeAgg.c
+ * 对应于 nodeAgg.c 中的 initialize_aggregates
  */
 static void
 initialize_windowaggregate(WindowAggState *winstate,
@@ -257,9 +249,9 @@ initialize_windowaggregate(WindowAggState *winstate,
 	MemoryContext oldContext;
 
 	/*
-	 * If we're using a private aggcontext, we may reset it here.  But if the
-	 * context is shared, we don't know which other aggregates may still need
-	 * it, so we must leave it to the caller to reset at an appropriate time.
+	 * 如果使用的是私有 aggcontext，我们可以在此处重置它。但如果该上下文是
+	 * 共享的，我们不知道还有哪些其他聚合可能仍需要它，因此必须留给调用方在
+	 * 适当的时机重置。
 	 */
 	if (peraggstate->aggcontext != winstate->aggcontext)
 		MemoryContextReset(peraggstate->aggcontext);
@@ -282,7 +274,7 @@ initialize_windowaggregate(WindowAggState *winstate,
 
 /*
  * advance_windowaggregate
- * parallel to advance_aggregates in nodeAgg.c
+ * 对应于 nodeAgg.c 中的 advance_aggregates
  */
 static void
 advance_windowaggregate(WindowAggState *winstate,
@@ -301,7 +293,7 @@ advance_windowaggregate(WindowAggState *winstate,
 
 	oldContext = MemoryContextSwitchTo(econtext->ecxt_per_tuple_memory);
 
-	/* Skip anything FILTERed out */
+	/* 跳过任何被 FILTER 过滤掉的行 */
 	if (filter)
 	{
 		bool		isnull;
@@ -314,7 +306,7 @@ advance_windowaggregate(WindowAggState *winstate,
 		}
 	}
 
-	/* We start from 1, since the 0th arg will be the transition value */
+	/* 我们从 1 开始，因为第 0 个参数将是状态转移值 */
 	i = 1;
 	foreach(arg, wfuncstate->args)
 	{
@@ -328,9 +320,8 @@ advance_windowaggregate(WindowAggState *winstate,
 	if (peraggstate->transfn.fn_strict)
 	{
 		/*
-		 * For a strict transfn, nothing happens when there's a NULL input; we
-		 * just keep the prior transValue.  Note transValueCount doesn't
-		 * change either.
+		 * 对于严格（strict）的 transfn，当有 NULL 输入时什么也不会发生；我们
+		 * 只是保留之前的 transValue。注意 transValueCount 也不会改变。
 		 */
 		for (i = 1; i <= numArguments; i++)
 		{
@@ -342,13 +333,12 @@ advance_windowaggregate(WindowAggState *winstate,
 		}
 
 		/*
-		 * For strict transition functions with initial value NULL we use the
-		 * first non-NULL input as the initial state.  (We already checked
-		 * that the agg's input type is binary-compatible with its transtype,
-		 * so straight copy here is OK.)
+		 * 对于初始值为 NULL 的严格状态转移函数，我们使用第一个非 NULL 输入作为
+		 * 初始状态。（我们已经检查过聚合函数的输入类型与其状态转移类型二进制
+		 * 兼容，因此在此直接复制是没问题的。）
 		 *
-		 * We must copy the datum into aggcontext if it is pass-by-ref.  We do
-		 * not need to pfree the old transValue, since it's NULL.
+		 * 如果 datum 是按引用传递的，我们必须将其复制到 aggcontext 中。由于旧的
+		 * transValue 是 NULL，因此不需要 pfree 它。
 		 */
 		if (peraggstate->transValueCount == 0 && peraggstate->transValueIsNull)
 		{
@@ -365,12 +355,10 @@ advance_windowaggregate(WindowAggState *winstate,
 		if (peraggstate->transValueIsNull)
 		{
 			/*
-			 * Don't call a strict function with NULL inputs.  Note it is
-			 * possible to get here despite the above tests, if the transfn is
-			 * strict *and* returned a NULL on a prior cycle.  If that happens
-			 * we will propagate the NULL all the way to the end.  That can
-			 * only happen if there's no inverse transition function, though,
-			 * since we disallow transitions back to NULL when there is one.
+			 * 不要用 NULL 输入调用严格函数。注意，尽管有上面的测试，如果 transfn 是
+			 * 严格的*并且*在上一个周期返回了 NULL，仍有可能到达这里。如果发生这种
+			 * 情况，我们会将 NULL 一路传播到最后。不过，这只可能在没有逆状态转移函数
+			 * 时发生，因为有逆状态转移函数时我们禁止状态转移回 NULL。
 			 */
 			MemoryContextSwitchTo(oldContext);
 			Assert(!OidIsValid(peraggstate->invtransfn_oid));
@@ -379,8 +367,8 @@ advance_windowaggregate(WindowAggState *winstate,
 	}
 
 	/*
-	 * OK to call the transition function.  Set winstate->curaggcontext while
-	 * calling it, for possible use by AggCheckCallContext.
+	 * 可以调用状态转移函数。调用期间设置 winstate->curaggcontext，以便
+	 * AggCheckCallContext 可能使用。
 	 */
 	InitFunctionCallInfoData(*fcinfo, &(peraggstate->transfn),
 							 numArguments + 1,
@@ -393,8 +381,7 @@ advance_windowaggregate(WindowAggState *winstate,
 	winstate->curaggcontext = NULL;
 
 	/*
-	 * Moving-aggregate transition functions must not return null, see
-	 * advance_windowaggregate_base().
+	 * 移动聚合状态转移函数不得返回空值，见 advance_windowaggregate_base()。
 	 */
 	if (fcinfo->isnull && OidIsValid(peraggstate->invtransfn_oid))
 		ereport(ERROR,
@@ -402,20 +389,18 @@ advance_windowaggregate(WindowAggState *winstate,
 				 errmsg("moving-aggregate transition function must not return null")));
 
 	/*
-	 * We must track the number of rows included in transValue, since to
-	 * remove the last input, advance_windowaggregate_base() mustn't call the
-	 * inverse transition function, but simply reset transValue back to its
-	 * initial value.
+	 * 我们必须跟踪包含在 transValue 中的行数，因为要移除最后一个输入时，
+	 * advance_windowaggregate_base() 不能调用逆状态转移函数，而只能将
+	 * transValue 重置回其初始值。
 	 */
 	peraggstate->transValueCount++;
 
 	/*
-	 * If pass-by-ref datatype, must copy the new value into aggcontext and
-	 * free the prior transValue.  But if transfn returned a pointer to its
-	 * first input, we don't need to do anything.  Also, if transfn returned a
-	 * pointer to a R/W expanded object that is already a child of the
-	 * aggcontext, assume we can adopt that value without copying it.  (See
-	 * comments for ExecAggCopyTransValue, which this code duplicates.)
+	 * 如果是按引用传递的数据类型，必须将新值复制到 aggcontext 中并释放之前的
+	 * transValue。但如果 transfn 返回了指向其第一个输入的指针，我们就无需做
+	 * 任何事情。此外，如果 transfn 返回了指向已经是 aggcontext 子对象的读写
+	 * 扩展对象的指针，则假定我们可以直接采纳该值而无需复制。（参见
+	 * ExecAggCopyTransValue 的注释，此处代码与其重复。）
 	 */
 	if (!peraggstate->transtypeByVal &&
 		DatumGetPointer(newVal) != DatumGetPointer(peraggstate->transValue))
@@ -427,7 +412,7 @@ advance_windowaggregate(WindowAggState *winstate,
 											   false,
 											   peraggstate->transtypeLen) &&
 				MemoryContextGetParent(DatumGetEOHP(newVal)->eoh_context) == CurrentMemoryContext)
-				 /* do nothing */ ;
+				 /* 什么也不做 */ ;
 			else
 				newVal = datumCopy(newVal,
 								   peraggstate->transtypeByVal,
@@ -451,15 +436,13 @@ advance_windowaggregate(WindowAggState *winstate,
 
 /*
  * advance_windowaggregate_base
- * Remove the oldest tuple from an aggregation.
+ * 从聚合中移除最旧的元组。
  *
- * This is very much like advance_windowaggregate, except that we will call
- * the inverse transition function (which caller must have checked is
- * available).
+ * 这与 advance_windowaggregate 非常相似，只是我们将调用逆状态转移函数
+ * （调用方必须已检查其可用）。
  *
- * Returns true if we successfully removed the current row from this
- * aggregate, false if not (in the latter case, caller is responsible
- * for cleaning up by restarting the aggregation).
+ * 如果成功从该聚合中移除了当前行，则返回 true；否则返回 false（在后一种
+ * 情况下，调用方负责通过重启聚合来清理）。
  */
 static bool
 advance_windowaggregate_base(WindowAggState *winstate,
@@ -478,7 +461,7 @@ advance_windowaggregate_base(WindowAggState *winstate,
 
 	oldContext = MemoryContextSwitchTo(econtext->ecxt_per_tuple_memory);
 
-	/* Skip anything FILTERed out */
+	/* 跳过任何被 FILTER 过滤掉的行 */
 	if (filter)
 	{
 		bool		isnull;
@@ -491,7 +474,7 @@ advance_windowaggregate_base(WindowAggState *winstate,
 		}
 	}
 
-	/* We start from 1, since the 0th arg will be the transition value */
+	/* 我们从 1 开始，因为第 0 个参数将是状态转移值 */
 	i = 1;
 	foreach(arg, wfuncstate->args)
 	{
@@ -505,9 +488,8 @@ advance_windowaggregate_base(WindowAggState *winstate,
 	if (peraggstate->invtransfn.fn_strict)
 	{
 		/*
-		 * For a strict (inv)transfn, nothing happens when there's a NULL
-		 * input; we just keep the prior transValue.  Note transValueCount
-		 * doesn't change either.
+		 * 对于严格的 (inv)transfn，当有 NULL 输入时什么也不会发生；我们只是保留
+		 * 之前的 transValue。注意 transValueCount 也不会改变。
 		 */
 		for (i = 1; i <= numArguments; i++)
 		{
@@ -519,25 +501,22 @@ advance_windowaggregate_base(WindowAggState *winstate,
 		}
 	}
 
-	/* There should still be an added but not yet removed value */
+	/* 应当仍然有一个已添加但尚未移除的值 */
 	Assert(peraggstate->transValueCount > 0);
 
 	/*
-	 * In moving-aggregate mode, the state must never be NULL, except possibly
-	 * before any rows have been aggregated (which is surely not the case at
-	 * this point).  This restriction allows us to interpret a NULL result
-	 * from the inverse function as meaning "sorry, can't do an inverse
-	 * transition in this case".  We already checked this in
-	 * advance_windowaggregate, but just for safety, check again.
+	 * 在移动聚合模式下，状态绝不能为 NULL，除非可能是在尚未聚合任何行之前
+	 * （在这一点上肯定不是这种情况）。这一限制允许我们将逆函数返回的 NULL
+	 * 结果解释为"抱歉，这种情况下无法执行逆状态转移"。我们已经在
+	 * advance_windowaggregate 中检查过这一点，但为了安全起见，再次检查。
 	 */
 	if (peraggstate->transValueIsNull)
 		elog(ERROR, "aggregate transition value is NULL before inverse transition");
 
 	/*
-	 * We mustn't use the inverse transition function to remove the last
-	 * input.  Doing so would yield a non-NULL state, whereas we should be in
-	 * the initial state afterwards which may very well be NULL.  So instead,
-	 * we simply re-initialize the aggregate in this case.
+	 * 我们不得使用逆状态转移函数来移除最后一个输入。这样做会产生非 NULL 状态，
+	 * 而之后我们应该处于初始状态（该状态很可能是 NULL）。因此，在这种情况下，
+	 * 我们改为简单地重新初始化该聚合。
 	 */
 	if (peraggstate->transValueCount == 1)
 	{
@@ -549,9 +528,8 @@ advance_windowaggregate_base(WindowAggState *winstate,
 	}
 
 	/*
-	 * OK to call the inverse transition function.  Set
-	 * winstate->curaggcontext while calling it, for possible use by
-	 * AggCheckCallContext.
+	 * 可以调用逆状态转移函数。调用期间设置 winstate->curaggcontext，以便
+	 * AggCheckCallContext 可能使用。
 	 */
 	InitFunctionCallInfoData(*fcinfo, &(peraggstate->invtransfn),
 							 numArguments + 1,
@@ -564,7 +542,7 @@ advance_windowaggregate_base(WindowAggState *winstate,
 	winstate->curaggcontext = NULL;
 
 	/*
-	 * If the function returns NULL, report failure, forcing a restart.
+	 * 如果函数返回 NULL，则报告失败，强制重启。
 	 */
 	if (fcinfo->isnull)
 	{
@@ -572,19 +550,18 @@ advance_windowaggregate_base(WindowAggState *winstate,
 		return false;
 	}
 
-	/* Update number of rows included in transValue */
+	/* 更新包含在 transValue 中的行数 */
 	peraggstate->transValueCount--;
 
 	/*
-	 * If pass-by-ref datatype, must copy the new value into aggcontext and
-	 * free the prior transValue.  But if invtransfn returned a pointer to its
-	 * first input, we don't need to do anything.  Also, if invtransfn
-	 * returned a pointer to a R/W expanded object that is already a child of
-	 * the aggcontext, assume we can adopt that value without copying it. (See
-	 * comments for ExecAggCopyTransValue, which this code duplicates.)
+	 * 如果是按引用传递的数据类型，必须将新值复制到 aggcontext 中并释放之前的
+	 * transValue。但如果 invtransfn 返回了指向其第一个输入的指针，我们就无需
+	 * 做任何事情。此外，如果 invtransfn 返回了指向已经是 aggcontext 子对象的
+	 * 读写扩展对象的指针，则假定我们可以直接采纳该值而无需复制。（参见
+	 * ExecAggCopyTransValue 的注释，此处代码与其重复。）
 	 *
-	 * Note: the checks for null values here will never fire, but it seems
-	 * best to have this stanza look just like advance_windowaggregate.
+	 * 注意：这里的空值检查永远不会触发，但让这段代码看起来与
+	 * advance_windowaggregate 完全一致似乎最好。
 	 */
 	if (!peraggstate->transtypeByVal &&
 		DatumGetPointer(newVal) != DatumGetPointer(peraggstate->transValue))
@@ -596,7 +573,7 @@ advance_windowaggregate_base(WindowAggState *winstate,
 											   false,
 											   peraggstate->transtypeLen) &&
 				MemoryContextGetParent(DatumGetEOHP(newVal)->eoh_context) == CurrentMemoryContext)
-				 /* do nothing */ ;
+				 /* 什么也不做 */ ;
 			else
 				newVal = datumCopy(newVal,
 								   peraggstate->transtypeByVal,
@@ -622,7 +599,7 @@ advance_windowaggregate_base(WindowAggState *winstate,
 
 /*
  * finalize_windowaggregate
- * parallel to finalize_aggregate in nodeAgg.c
+ * 对应于 nodeAgg.c 中的 finalize_aggregate
  */
 static void
 finalize_windowaggregate(WindowAggState *winstate,
@@ -635,7 +612,7 @@ finalize_windowaggregate(WindowAggState *winstate,
 	oldContext = MemoryContextSwitchTo(winstate->ss.ps.ps_ExprContext->ecxt_per_tuple_memory);
 
 	/*
-	 * Apply the agg's finalfn if one is provided, else return transValue.
+	 * 如果聚合函数提供了 finalfn 则应用它，否则返回 transValue。
 	 */
 	if (OidIsValid(peraggstate->finalfn_oid))
 	{
@@ -655,7 +632,7 @@ finalize_windowaggregate(WindowAggState *winstate,
 		fcinfo->args[0].isnull = peraggstate->transValueIsNull;
 		anynull = peraggstate->transValueIsNull;
 
-		/* Fill any remaining argument positions with nulls */
+		/* 用空值填充任何剩余的参数位置 */
 		for (i = 1; i < numFinalArgs; i++)
 		{
 			fcinfo->args[i].value = (Datum) 0;
@@ -665,7 +642,7 @@ finalize_windowaggregate(WindowAggState *winstate,
 
 		if (fcinfo->flinfo->fn_strict && anynull)
 		{
-			/* don't call a strict function with NULL inputs */
+			/* 不要用 NULL 输入调用严格函数 */
 			*result = (Datum) 0;
 			*isnull = true;
 		}
@@ -696,14 +673,12 @@ finalize_windowaggregate(WindowAggState *winstate,
 
 /*
  * eval_windowaggregates
- * evaluate plain aggregates being used as window functions
+ * 求值用作窗口函数的普通聚合函数
  *
- * This differs from nodeAgg.c in two ways.  First, if the window's frame
- * start position moves, we use the inverse transition function (if it exists)
- * to remove rows from the transition value.  And second, we expect to be
- * able to call aggregate final functions repeatedly after aggregating more
- * data onto the same transition value.  This is not a behavior required by
- * nodeAgg.c.
+ * 这在两方面不同于 nodeAgg.c。第一，如果窗口的帧起始位置发生移动，我们
+ * 使用逆状态转移函数（如果存在）从状态转移值中移除行。第二，我们期望能够
+ * 在向同一个状态转移值上继续聚合更多数据之后，重复调用聚合的最终函数。
+ * 这不是 nodeAgg.c 所要求的行为。
  */
 static void
 eval_windowaggregates(WindowAggState *winstate)
@@ -722,77 +697,60 @@ eval_windowaggregates(WindowAggState *winstate)
 
 	numaggs = winstate->numaggs;
 	if (numaggs == 0)
-		return;					/* nothing to do */
+		return;					/* 无事可做 */
 
-	/* final output execution is in ps_ExprContext */
+	/* 最终输出执行在 ps_ExprContext 中进行 */
 	econtext = winstate->ss.ps.ps_ExprContext;
 	agg_winobj = winstate->agg_winobj;
 	agg_row_slot = winstate->agg_row_slot;
 	temp_slot = winstate->temp_slot_1;
 
 	/*
-	 * If the window's frame start clause is UNBOUNDED_PRECEDING and no
-	 * exclusion clause is specified, then the window frame consists of a
-	 * contiguous group of rows extending forward from the start of the
-	 * partition, and rows only enter the frame, never exit it, as the current
-	 * row advances forward.  This makes it possible to use an incremental
-	 * strategy for evaluating aggregates: we run the transition function for
-	 * each row added to the frame, and run the final function whenever we
-	 * need the current aggregate value.  This is considerably more efficient
-	 * than the naive approach of re-running the entire aggregate calculation
-	 * for each current row.  It does assume that the final function doesn't
-	 * damage the running transition value, but we have the same assumption in
-	 * nodeAgg.c too (when it rescans an existing hash table).
+	 * 如果窗口的帧起始子句是 UNBOUNDED_PRECEDING 且未指定排除子句，那么窗口帧
+	 * 由从分区开头向前延伸的一组连续行组成，随着当前行向前推进，行只会进入帧
+	 * 而不会离开帧。这使得我们可以使用增量策略来求值聚合函数：对添加到帧中
+	 * 的每一行运行状态转移函数，并在需要当前聚合值时运行最终函数。这比朴素地
+	 * 为每个当前行重新运行整个聚合计算要高效得多。这确实假定最终函数不会破坏
+	 * 正在运行的状态转移值，但我们在 nodeAgg.c 中也有同样的假定（当它重新扫描
+	 * 现有哈希表时）。
 	 *
-	 * If the frame start does sometimes move, we can still optimize as above
-	 * whenever successive rows share the same frame head, but if the frame
-	 * head moves beyond the previous head we try to remove those rows using
-	 * the aggregate's inverse transition function.  This function restores
-	 * the aggregate's current state to what it would be if the removed row
-	 * had never been aggregated in the first place.  Inverse transition
-	 * functions may optionally return NULL, indicating that the function was
-	 * unable to remove the tuple from aggregation.  If this happens, or if
-	 * the aggregate doesn't have an inverse transition function at all, we
-	 * must perform the aggregation all over again for all tuples within the
-	 * new frame boundaries.
+	 * 如果帧起始位置有时确实会移动，那么只要连续的行共享同一个帧头，我们仍然
+	 * 可以像上面那样优化；但如果帧头移动超过了先前的帧头，我们就尝试使用聚合
+	 * 函数的逆状态转移函数移除那些行。此函数将聚合的当前状态恢复到仿佛被移除
+	 * 的行从未被聚合过一样。逆状态转移函数可以选择返回 NULL，表示该函数无法
+	 * 从聚合中移除该元组。如果发生这种情况，或者聚合函数根本没有逆状态转移
+	 * 函数，我们就必须对新帧边界内的所有元组从头重新执行聚合。
 	 *
-	 * If there's any exclusion clause, then we may have to aggregate over a
-	 * non-contiguous set of rows, so we punt and recalculate for every row.
-	 * (For some frame end choices, it might be that the frame is always
-	 * contiguous anyway, but that's an optimization to investigate later.)
+	 * 如果存在任何排除子句，我们可能不得不在非连续的行集合上进行聚合，因此
+	 * 放弃增量优化并为每一行重新计算。（对于某些帧结束选项，帧也许无论如何
+	 * 总是连续的，但那是留待以后研究的优化。）
 	 *
-	 * In many common cases, multiple rows share the same frame and hence the
-	 * same aggregate value. (In particular, if there's no ORDER BY in a RANGE
-	 * window, then all rows are peers and so they all have window frame equal
-	 * to the whole partition.)  We optimize such cases by calculating the
-	 * aggregate value once when we reach the first row of a peer group, and
-	 * then returning the saved value for all subsequent rows.
+	 * 在许多常见情况下，多行共享同一个帧，从而共享同一个聚合值。（特别是，
+	 * 如果 RANGE 窗口中没有 ORDER BY，那么所有行都是同等行，因此它们的窗口
+	 * 帧都等于整个分区。）我们通过以下方式优化此类情况：在到达同等行组的
+	 * 第一行时计算一次聚合值，然后为所有后续行返回保存的值。
 	 *
-	 * 'aggregatedupto' keeps track of the first row that has not yet been
-	 * accumulated into the aggregate transition values.  Whenever we start a
-	 * new peer group, we accumulate forward to the end of the peer group.
+	 * 'aggregatedupto' 跟踪尚未累积到聚合状态转移值中的第一行。每当我们
+	 * 开始一个新的同等行组时，就向前累积到该同等行组的末尾。
 	 */
 
 	/*
-	 * First, update the frame head position.
+	 * 首先，更新帧头位置。
 	 *
-	 * The frame head should never move backwards, and the code below wouldn't
-	 * cope if it did, so for safety we complain if it does.
+	 * 帧头永远不应该向后移动，如果真的向后移动了，下面的代码也无法处理，
+	 * 因此为了安全起见，如果发生了就报错。
 	 */
 	update_frameheadpos(winstate);
 	if (winstate->frameheadpos < winstate->aggregatedbase)
 		elog(ERROR, "window frame head moved backward");
 
 	/*
-	 * If the frame didn't change compared to the previous row, we can re-use
-	 * the result values that were previously saved at the bottom of this
-	 * function.  Since we don't know the current frame's end yet, this is not
-	 * possible to check for fully.  But if the frame end mode is UNBOUNDED
-	 * FOLLOWING or CURRENT ROW, no exclusion clause is specified, and the
-	 * current row lies within the previous row's frame, then the two frames'
-	 * ends must coincide.  Note that on the first row aggregatedbase ==
-	 * aggregatedupto, meaning this test must fail, so we don't need to check
-	 * the "there was no previous row" case explicitly here.
+	 * 如果与前一行相比帧没有变化，我们就可以复用先前在本函数底部保存的结果值。
+	 * 由于我们还不知道当前帧的末尾，因此无法对此进行完全检查。但如果帧结束
+	 * 模式是 UNBOUNDED FOLLOWING 或 CURRENT ROW，没有指定排除子句，并且当前
+	 * 行位于前一行的帧内，那么两帧的末尾必然重合。注意，在第一行上
+	 * aggregatedbase == aggregatedupto，意味着此测试必然失败，所以我们不需要
+	 * 在这里显式检查"没有前一行"的情况。
 	 */
 	if (winstate->aggregatedbase == winstate->frameheadpos &&
 		(winstate->frameOptions & (FRAMEOPTION_END_UNBOUNDED_FOLLOWING |
@@ -812,19 +770,17 @@ eval_windowaggregates(WindowAggState *winstate)
 	}
 
 	/*----------
-	 * Initialize restart flags.
+	 * 初始化重启标志。
 	 *
-	 * We restart the aggregation:
-	 *	 - if we're processing the first row in the partition, or
-	 *	 - if the frame's head moved and we cannot use an inverse
-	 *	   transition function, or
-	 *	 - we have an EXCLUSION clause, or
-	 *	 - if the new frame doesn't overlap the old one
+	 * 在以下情况下我们会重启聚合：
+	 * 	 - 如果正在处理分区中的第一行，或
+	 * 	 - 如果帧头移动了且我们无法使用逆状态转移函数，或
+	 * 	 - 我们有 EXCLUSION 子句，或
+	 * 	 - 如果新帧与旧帧不重叠
 	 *
-	 * Note that we don't strictly need to restart in the last case, but if
-	 * we're going to remove all rows from the aggregation anyway, a restart
-	 * surely is faster.
-	 *----------
+	 * 注意，在最后一种情况下我们严格来说并不需要重启，但如果无论如何都要从
+	 * 聚合中移除所有行，重启肯定更快。
+	 * ----------
 	 */
 	numaggs_restart = 0;
 	for (i = 0; i < numaggs; i++)
@@ -844,29 +800,26 @@ eval_windowaggregates(WindowAggState *winstate)
 	}
 
 	/*
-	 * If we have any possibly-moving aggregates, attempt to advance
-	 * aggregatedbase to match the frame's head by removing input rows that
-	 * fell off the top of the frame from the aggregations.  This can fail,
-	 * i.e. advance_windowaggregate_base() can return false, in which case
-	 * we'll restart that aggregate below.
+	 * 如果我们有任何可能移动的聚合，就尝试通过从聚合中移除掉出帧顶部的输入行
+	 * 来推进 aggregatedbase 以匹配帧头。这可能会失败，即
+	 * advance_windowaggregate_base() 可能返回 false，此时我们将在下面重启该聚合。
 	 */
 	while (numaggs_restart < numaggs &&
 		   winstate->aggregatedbase < winstate->frameheadpos)
 	{
 		/*
-		 * Fetch the next tuple of those being removed. This should never fail
-		 * as we should have been here before.
+		 * 获取待移除元组中的下一个元组。这永远不应该失败，因为我们之前应该已经
+		 * 访问过这里了。
 		 */
 		if (!window_gettupleslot(agg_winobj, winstate->aggregatedbase,
 								 temp_slot))
 			elog(ERROR, "could not re-fetch previously fetched frame row");
 
-		/* Set tuple context for evaluation of aggregate arguments */
+		/* 为求值聚合参数设置元组上下文 */
 		winstate->tmpcontext->ecxt_outertuple = temp_slot;
 
 		/*
-		 * Perform the inverse transition for each aggregate function in the
-		 * window, unless it has already been marked as needing a restart.
+		 * 为窗口中的每个聚合函数执行逆状态转移，除非它已被标记为需要重启。
 		 */
 		for (i = 0; i < numaggs; i++)
 		{
@@ -882,43 +835,40 @@ eval_windowaggregates(WindowAggState *winstate)
 											  peraggstate);
 			if (!ok)
 			{
-				/* Inverse transition function has failed, must restart */
+				/* 逆状态转移函数已失败，必须重启 */
 				peraggstate->restart = true;
 				numaggs_restart++;
 			}
 		}
 
-		/* Reset per-input-tuple context after each tuple */
+		/* 在每个元组之后重置每输入元组上下文 */
 		ResetExprContext(winstate->tmpcontext);
 
-		/* And advance the aggregated-row state */
+		/* 并推进已聚合行状态 */
 		winstate->aggregatedbase++;
 		ExecClearTuple(temp_slot);
 	}
 
 	/*
-	 * If we successfully advanced the base rows of all the aggregates,
-	 * aggregatedbase now equals frameheadpos; but if we failed for any, we
-	 * must forcibly update aggregatedbase.
+	 * 如果我们成功推进了所有聚合的基准行，aggregatedbase 现在就等于
+	 * frameheadpos；但如果任何聚合失败了，我们必须强制更新 aggregatedbase。
 	 */
 	winstate->aggregatedbase = winstate->frameheadpos;
 
 	/*
-	 * If we created a mark pointer for aggregates, keep it pushed up to frame
-	 * head, so that tuplestore can discard unnecessary rows.
+	 * 如果我们为聚合创建了标记指针，则使其保持推进到帧头位置，以便 tuplestore
+	 * 可以丢弃不再需要的行。
 	 */
 	if (agg_winobj->markptr >= 0)
 		WinSetMarkPosition(agg_winobj, winstate->frameheadpos);
 
 	/*
-	 * Now restart the aggregates that require it.
+	 * 现在重启需要重启的聚合。
 	 *
-	 * We assume that aggregates using the shared context always restart if
-	 * *any* aggregate restarts, and we may thus clean up the shared
-	 * aggcontext if that is the case.  Private aggcontexts are reset by
-	 * initialize_windowaggregate() if their owning aggregate restarts. If we
-	 * aren't restarting an aggregate, we need to free any previously saved
-	 * result for it, else we'll leak memory.
+	 * 我们假定，如果*任何*聚合重启，使用共享上下文的聚合就总是重启，因此在
+	 * 这种情况下我们可以清理共享的 aggcontext。私有 aggcontext 在其所属聚合
+	 * 重启时由 initialize_windowaggregate() 重置。如果我们不重启某个聚合，
+	 * 就需要释放先前为它保存的任何结果，否则会泄漏内存。
 	 */
 	if (numaggs_restart > 0)
 		MemoryContextReset(winstate->aggcontext);
@@ -926,7 +876,7 @@ eval_windowaggregates(WindowAggState *winstate)
 	{
 		peraggstate = &winstate->peragg[i];
 
-		/* Aggregates using the shared ctx must restart if *any* agg does */
+		/* 如果*任何*聚合重启，使用共享上下文的聚合必须重启 */
 		Assert(peraggstate->aggcontext != winstate->aggcontext ||
 			   numaggs_restart == 0 ||
 			   peraggstate->restart);
@@ -948,14 +898,12 @@ eval_windowaggregates(WindowAggState *winstate)
 	}
 
 	/*
-	 * Non-restarted aggregates now contain the rows between aggregatedbase
-	 * (i.e., frameheadpos) and aggregatedupto, while restarted aggregates
-	 * contain no rows.  If there are any restarted aggregates, we must thus
-	 * begin aggregating anew at frameheadpos, otherwise we may simply
-	 * continue at aggregatedupto.  We must remember the old value of
-	 * aggregatedupto to know how long to skip advancing non-restarted
-	 * aggregates.  If we modify aggregatedupto, we must also clear
-	 * agg_row_slot, per the loop invariant below.
+	 * 未重启的聚合现在包含 aggregatedbase（即 frameheadpos）与 aggregatedupto
+	 * 之间的行，而已重启的聚合不包含任何行。因此，如果存在任何已重启的聚合，
+	 * 我们必须从 frameheadpos 开始重新聚合；否则可以直接从 aggregatedupto
+	 * 继续。我们必须记住 aggregatedupto 的旧值，以知道需要跳过推进未重启聚合
+	 * 到什么位置。如果我们修改了 aggregatedupto，还必须按照下面的循环不变量
+	 * 清空 agg_row_slot。
 	 */
 	aggregatedupto_nonrestarted = winstate->aggregatedupto;
 	if (numaggs_restart > 0 &&
@@ -966,27 +914,26 @@ eval_windowaggregates(WindowAggState *winstate)
 	}
 
 	/*
-	 * Advance until we reach a row not in frame (or end of partition).
+	 * 不断推进，直到到达不在帧内的行（或分区末尾）。
 	 *
-	 * Note the loop invariant: agg_row_slot is either empty or holds the row
-	 * at position aggregatedupto.  We advance aggregatedupto after processing
-	 * a row.
+	 * 注意循环不变量：agg_row_slot 要么为空，要么保存着位于 aggregatedupto
+	 * 位置的行。我们在处理完一行之后再推进 aggregatedupto。
 	 */
 	for (;;)
 	{
 		int			ret;
 
-		/* Fetch next row if we didn't already */
+		/* 如果尚未获取，则获取下一行 */
 		if (TupIsNull(agg_row_slot))
 		{
 			if (!window_gettupleslot(agg_winobj, winstate->aggregatedupto,
 									 agg_row_slot))
-				break;			/* must be end of partition */
+				break;			/* 一定是到达了分区末尾 */
 		}
 
 		/*
-		 * Exit loop if no more rows can be in frame.  Skip aggregation if
-		 * current row is not in frame but there might be more in the frame.
+		 * 如果不会再有行处于帧内，则退出循环。如果当前行不在帧内但帧内可能还有
+		 * 更多行，则跳过聚合。
 		 */
 		ret = row_is_in_frame(agg_winobj, winstate->aggregatedupto,
 							  agg_row_slot, false);
@@ -995,15 +942,15 @@ eval_windowaggregates(WindowAggState *winstate)
 		if (ret == 0)
 			goto next_tuple;
 
-		/* Set tuple context for evaluation of aggregate arguments */
+		/* 为求值聚合参数设置元组上下文 */
 		winstate->tmpcontext->ecxt_outertuple = agg_row_slot;
 
-		/* Accumulate row into the aggregates */
+		/* 将行累积到各聚合中 */
 		for (i = 0; i < numaggs; i++)
 		{
 			peraggstate = &winstate->peragg[i];
 
-			/* Non-restarted aggs skip until aggregatedupto_nonrestarted */
+			/* 未重启的聚合跳过，直到 aggregatedupto_nonrestarted */
 			if (!peraggstate->restart &&
 				winstate->aggregatedupto < aggregatedupto_nonrestarted)
 				continue;
@@ -1015,19 +962,19 @@ eval_windowaggregates(WindowAggState *winstate)
 		}
 
 next_tuple:
-		/* Reset per-input-tuple context after each tuple */
+		/* 在每个元组之后重置每输入元组上下文 */
 		ResetExprContext(winstate->tmpcontext);
 
-		/* And advance the aggregated-row state */
+		/* 并推进已聚合行状态 */
 		winstate->aggregatedupto++;
 		ExecClearTuple(agg_row_slot);
 	}
 
-	/* The frame's end is not supposed to move backwards, ever */
+	/* 帧末尾永远不应该向后移动 */
 	Assert(aggregatedupto_nonrestarted <= winstate->aggregatedupto);
 
 	/*
-	 * finalize aggregates and fill result/isnull fields.
+	 * 完成聚合的最终计算，并填充 result/isnull 字段。
 	 */
 	for (i = 0; i < numaggs; i++)
 	{
@@ -1044,11 +991,10 @@ next_tuple:
 								 result, isnull);
 
 		/*
-		 * save the result in case next row shares the same frame.
+		 * 保存结果，以防下一行共享同一个帧。
 		 *
-		 * XXX in some framing modes, eg ROWS/END_CURRENT_ROW, we can know in
-		 * advance that the next row can't possibly share the same frame. Is
-		 * it worth detecting that and skipping this code?
+		 * XXX 在某些帧模式（例如 ROWS/END_CURRENT_ROW）下，我们可以提前知道
+		 * 下一行不可能共享同一个帧。是否值得检测这种情况并跳过这段代码？
 		 */
 		if (!peraggstate->resulttypeByVal && !*isnull)
 		{
@@ -1070,11 +1016,9 @@ next_tuple:
 /*
  * eval_windowfunction
  *
- * Arguments of window functions are not evaluated here, because a window
- * function can need random access to arbitrary rows in the partition.
- * The window function uses the special WinGetFuncArgInPartition and
- * WinGetFuncArgInFrame functions to evaluate the arguments for the rows
- * it wants.
+ * 窗口函数的参数不在这里求值，因为窗口函数可能需要随机访问分区中的任意行。
+ * 窗口函数使用特殊的 WinGetFuncArgInPartition 和 WinGetFuncArgInFrame 函数
+ * 来为其所需的行求值参数。
  */
 static void
 eval_windowfunction(WindowAggState *winstate, WindowStatePerFunc perfuncstate,
@@ -1086,10 +1030,9 @@ eval_windowfunction(WindowAggState *winstate, WindowStatePerFunc perfuncstate,
 	oldContext = MemoryContextSwitchTo(winstate->ss.ps.ps_ExprContext->ecxt_per_tuple_memory);
 
 	/*
-	 * Protect fixed-size fcinfo.  Ordinarily this would have been checked
-	 * while creating the WindowFunc, but it's possible that we are looking at
-	 * a parsetree from a stored view that was made by a server executable
-	 * with a different value of FUNC_MAX_ARGS.
+	 * 保护固定大小的 fcinfo。通常这在创建 WindowFunc 时就已经检查过，但我们
+	 * 有可能正在查看来自某个已存储视图的语法解析树，而该视图是由 FUNC_MAX_ARGS
+	 * 值不同的服务器可执行文件生成的。
 	 */
 	if (perfuncstate->numArguments > FUNC_MAX_ARGS)
 		ereport(ERROR,
@@ -1100,30 +1043,28 @@ eval_windowfunction(WindowAggState *winstate, WindowStatePerFunc perfuncstate,
 							   FUNC_MAX_ARGS)));
 
 	/*
-	 * We don't pass any normal arguments to a window function, but we do pass
-	 * it the number of arguments, in order to permit window function
-	 * implementations to support varying numbers of arguments.  The real info
-	 * goes through the WindowObject, which is passed via fcinfo->context.
+	 * 我们不会向窗口函数传递任何普通参数，但会向其传递参数个数，以便允许窗口
+	 * 函数实现支持可变数量的参数。真正的信息通过经由 fcinfo->context 传入的
+	 * WindowObject 传递。
 	 */
 	InitFunctionCallInfoData(*fcinfo, &(perfuncstate->flinfo),
 							 perfuncstate->numArguments,
 							 perfuncstate->winCollation,
 							 (Node *) perfuncstate->winobj, NULL);
-	/* Just in case, make all the regular argument slots be null */
+	/* 以防万一，将所有常规参数槽设为 NULL */
 	for (int argno = 0; argno < perfuncstate->numArguments; argno++)
 		fcinfo->args[argno].isnull = true;
-	/* Window functions don't have a current aggregate context, either */
+	/* 窗口函数也没有当前聚合上下文 */
 	winstate->curaggcontext = NULL;
 
 	*result = FunctionCallInvoke(fcinfo);
 	*isnull = fcinfo->isnull;
 
 	/*
-	 * The window function might have returned a pass-by-ref result that's
-	 * just a pointer into one of the WindowObject's temporary slots.  That's
-	 * not a problem if it's the only window function using the WindowObject;
-	 * but if there's more than one function, we'd better copy the result to
-	 * ensure it's not clobbered by later window functions.
+	 * 窗口函数可能返回了一个按引用传递的结果，而该结果只是指向某个
+	 * WindowObject 临时槽的指针。如果它是唯一使用该 WindowObject 的窗口函数，
+	 * 那没有问题；但如果存在多个函数，我们最好复制该结果，以确保它不会被后续
+	 * 的窗口函数覆盖破坏。
 	 */
 	if (!perfuncstate->resulttypeByVal && !fcinfo->isnull &&
 		winstate->numfuncs > 1)
@@ -1136,11 +1077,10 @@ eval_windowfunction(WindowAggState *winstate, WindowStatePerFunc perfuncstate,
 
 /*
  * prepare_tuplestore
- *		Prepare the tuplestore and all of the required read pointers for the
- *		WindowAggState's frameOptions.
+ * 		为 WindowAggState 的 frameOptions 准备 tuplestore 以及所有必需的
+ * 		读取指针。
  *
- * Note: We use pg_noinline to avoid bloating the calling function with code
- * which is only called once.
+ * 注意：我们使用 pg_noinline 以避免仅调用一次的代码使调用函数膨胀。
  */
 static pg_noinline void
 prepare_tuplestore(WindowAggState *winstate)
@@ -1149,38 +1089,36 @@ prepare_tuplestore(WindowAggState *winstate)
 	int			frameOptions = winstate->frameOptions;
 	int			numfuncs = winstate->numfuncs;
 
-	/* we shouldn't be called if this was done already */
+	/* 如果已经完成了，我们不应该被调用 */
 	Assert(winstate->buffer == NULL);
 
-	/* Create new tuplestore */
+	/* 创建新的 tuplestore */
 	winstate->buffer = tuplestore_begin_heap(false, false, work_mem);
 
 	/*
-	 * Set up read pointers for the tuplestore.  The current pointer doesn't
-	 * need BACKWARD capability, but the per-window-function read pointers do,
-	 * and the aggregate pointer does if we might need to restart aggregation.
+	 * 为 tuplestore 设置读取指针。current 指针不需要 BACKWARD 能力，但每个
+	 * 窗口函数的读取指针需要，而且如果我们可能需要重启聚合，聚合指针也需要。
 	 */
-	winstate->current_ptr = 0;	/* read pointer 0 is pre-allocated */
+	winstate->current_ptr = 0;	/* 读取指针 0 是预分配的 */
 
-	/* reset default REWIND capability bit for current ptr */
+	/* 重置 current 指针的默认 REWIND 能力位 */
 	tuplestore_set_eflags(winstate->buffer, 0);
 
-	/* create read pointers for aggregates, if needed */
+	/* 如果需要，为聚合创建读取指针 */
 	if (winstate->numaggs > 0)
 	{
 		WindowObject agg_winobj = winstate->agg_winobj;
 		int			readptr_flags = 0;
 
 		/*
-		 * If the frame head is potentially movable, or we have an EXCLUSION
-		 * clause, we might need to restart aggregation ...
+		 * 如果帧头可能移动，或者存在 EXCLUSION 子句，我们可能需要重启聚合 ...
 		 */
 		if (!(frameOptions & FRAMEOPTION_START_UNBOUNDED_PRECEDING) ||
 			(frameOptions & FRAMEOPTION_EXCLUSION))
 		{
-			/* ... so create a mark pointer to track the frame head */
+			/* ... 因此创建一个标记指针来跟踪帧头 */
 			agg_winobj->markptr = tuplestore_alloc_read_pointer(winstate->buffer, 0);
-			/* and the read pointer will need BACKWARD capability */
+			/* 并且读取指针需要 BACKWARD 能力 */
 			readptr_flags |= EXEC_FLAG_BACKWARD;
 		}
 
@@ -1188,7 +1126,7 @@ prepare_tuplestore(WindowAggState *winstate)
 															readptr_flags);
 	}
 
-	/* create mark and read pointers for each real window function */
+	/* 为每个真正的窗口函数创建标记指针和读取指针 */
 	for (int i = 0; i < numfuncs; i++)
 	{
 		WindowStatePerFunc perfuncstate = &(winstate->perfunc[i]);
@@ -1205,14 +1143,12 @@ prepare_tuplestore(WindowAggState *winstate)
 	}
 
 	/*
-	 * If we are in RANGE or GROUPS mode, then determining frame boundaries
-	 * requires physical access to the frame endpoint rows, except in certain
-	 * degenerate cases.  We create read pointers to point to those rows, to
-	 * simplify access and ensure that the tuplestore doesn't discard the
-	 * endpoint rows prematurely.  (Must create pointers in exactly the same
-	 * cases that update_frameheadpos and update_frametailpos need them.)
+	 * 如果处于 RANGE 或 GROUPS 模式，那么除了某些退化情况外，确定帧边界需要
+	 * 物理访问帧端点行。我们创建读取指针来指向这些行，以简化访问并确保
+	 * tuplestore 不会过早丢弃端点行。（必须在与 update_frameheadpos 和
+	 * update_frametailpos 需要指针完全相同的情况下创建指针。）
 	 */
-	winstate->framehead_ptr = winstate->frametail_ptr = -1; /* if not used */
+	winstate->framehead_ptr = winstate->frametail_ptr = -1; /* 如果不使用 */
 
 	if (frameOptions & (FRAMEOPTION_RANGE | FRAMEOPTION_GROUPS))
 	{
@@ -1229,11 +1165,9 @@ prepare_tuplestore(WindowAggState *winstate)
 	}
 
 	/*
-	 * If we have an exclusion clause that requires knowing the boundaries of
-	 * the current row's peer group, we create a read pointer to track the
-	 * tail position of the peer group (i.e., first row of the next peer
-	 * group).  The head position does not require its own pointer because we
-	 * maintain that as a side effect of advancing the current row.
+	 * 如果我们有一个需要知道当前行同等行组边界的排除子句，就创建一个读取指针
+	 * 来跟踪同等行组的尾部位置（即下一个同等行组的第一行）。头部位置不需要
+	 * 自己的指针，因为我们在推进当前行时会顺带维护它。
 	 */
 	winstate->grouptail_ptr = -1;
 
@@ -1248,7 +1182,7 @@ prepare_tuplestore(WindowAggState *winstate)
 
 /*
  * begin_partition
- * Start buffering rows of the next partition.
+ * 开始缓冲下一个分区的行。
  */
 static void
 begin_partition(WindowAggState *winstate)
@@ -1268,7 +1202,7 @@ begin_partition(WindowAggState *winstate)
 	winstate->frameheadgroup = 0;
 	winstate->frametailgroup = 0;
 	winstate->groupheadpos = 0;
-	winstate->grouptailpos = -1;	/* see update_grouptailpos */
+	winstate->grouptailpos = -1;	/* 参见 update_grouptailpos */
 	ExecClearTuple(winstate->agg_row_slot);
 	if (winstate->framehead_slot)
 		ExecClearTuple(winstate->framehead_slot);
@@ -1276,8 +1210,7 @@ begin_partition(WindowAggState *winstate)
 		ExecClearTuple(winstate->frametail_slot);
 
 	/*
-	 * If this is the very first partition, we need to fetch the first input
-	 * row to store in first_part_slot.
+	 * 如果这是第一个分区，我们需要获取第一行输入行并存入 first_part_slot。
 	 */
 	if (TupIsNull(winstate->first_part_slot))
 	{
@@ -1287,14 +1220,14 @@ begin_partition(WindowAggState *winstate)
 			ExecCopySlot(winstate->first_part_slot, outerslot);
 		else
 		{
-			/* outer plan is empty, so we have nothing to do */
+			/* 外表计划为空，因此我们无事可做 */
 			winstate->partition_spooled = true;
 			winstate->more_partitions = false;
 			return;
 		}
 	}
 
-	/* Create new tuplestore if not done already. */
+	/* 如果尚未创建，则创建新的 tuplestore。 */
 	if (unlikely(winstate->buffer == NULL))
 		prepare_tuplestore(winstate);
 
@@ -1304,16 +1237,16 @@ begin_partition(WindowAggState *winstate)
 	{
 		WindowObject agg_winobj = winstate->agg_winobj;
 
-		/* reset mark and see positions for aggregate functions */
+		/* 重置聚合函数的标记位置和查找（seek）位置 */
 		agg_winobj->markpos = -1;
 		agg_winobj->seekpos = -1;
 
-		/* Also reset the row counters for aggregates */
+		/* 同时重置聚合的行计数器 */
 		winstate->aggregatedbase = 0;
 		winstate->aggregatedupto = 0;
 	}
 
-	/* reset mark and seek positions for each real window function */
+	/* 重置每个真正窗口函数的标记位置和查找位置 */
 	for (int i = 0; i < numfuncs; i++)
 	{
 		WindowStatePerFunc perfuncstate = &(winstate->perfunc[i]);
@@ -1325,7 +1258,7 @@ begin_partition(WindowAggState *winstate)
 			winobj->markpos = -1;
 			winobj->seekpos = -1;
 
-			/* reset null map */
+			/* 重置非空映射 */
 			if (winobj->ignore_nulls == IGNORE_NULLS ||
 				winobj->ignore_nulls == PARSER_IGNORE_NULLS)
 			{
@@ -1344,16 +1277,16 @@ begin_partition(WindowAggState *winstate)
 	}
 
 	/*
-	 * Store the first tuple into the tuplestore (it's always available now;
-	 * we either read it above, or saved it at the end of previous partition)
+	 * 将第一个元组存入 tuplestore（现在它总是可用的；我们要么在上面读取了它，
+	 * 要么在上一分区末尾保存了它）
 	 */
 	tuplestore_puttupleslot(winstate->buffer, winstate->first_part_slot);
 	winstate->spooled_rows++;
 }
 
 /*
- * Read tuples from the outer node, up to and including position 'pos', and
- * store them into the tuplestore. If pos is -1, reads the whole partition.
+ * 从外表节点读取元组，直到并包括位置 'pos'，并将它们存入 tuplestore。
+ * 如果 pos 为 -1，则读取整个分区。
  */
 static void
 spool_tuples(WindowAggState *winstate, int64 pos)
@@ -1364,15 +1297,14 @@ spool_tuples(WindowAggState *winstate, int64 pos)
 	MemoryContext oldcontext;
 
 	if (!winstate->buffer)
-		return;					/* just a safety check */
+		return;					/* 仅作安全检查 */
 	if (winstate->partition_spooled)
-		return;					/* whole partition done already */
+		return;					/* 整个分区已经处理完毕 */
 
 	/*
-	 * When in pass-through mode we can just exhaust all tuples in the current
-	 * partition.  We don't need these tuples for any further window function
-	 * evaluation, however, we do need to keep them around if we're not the
-	 * top-level window as another WindowAgg node above must see these.
+	 * 处于直通（pass-through）模式时，我们可以直接耗尽当前分区中的所有元组。
+	 * 我们不再需要这些元组来继续求值窗口函数，但如果本节点不是顶层窗口，我们
+	 * 确实需要保留它们，因为上方的另一个 WindowAgg 节点必须看到这些元组。
 	 */
 	if (winstate->status != WINDOWAGG_RUN)
 	{
@@ -1383,19 +1315,18 @@ spool_tuples(WindowAggState *winstate, int64 pos)
 	}
 
 	/*
-	 * If the tuplestore has spilled to disk, alternate reading and writing
-	 * becomes quite expensive due to frequent buffer flushes.  It's cheaper
-	 * to force the entire partition to get spooled in one go.
+	 * 如果 tuplestore 已经溢出到磁盘，交替读写会因频繁刷盘而变得相当昂贵。
+	 * 一次性强制将整个分区缓冲（spool）下来反而更便宜。
 	 *
-	 * XXX this is a horrid kluge --- it'd be better to fix the performance
-	 * problem inside tuplestore.  FIXME
+	 * XXX 这是一个糟糕的权宜之计——最好在 tuplestore 内部修复该性能问题。
+	 * FIXME
 	 */
 	else if (!tuplestore_in_memory(winstate->buffer))
 		pos = -1;
 
 	outerPlan = outerPlanState(winstate);
 
-	/* Must be in query context to call outerplan */
+	/* 必须处于查询上下文中才能调用 outerplan */
 	oldcontext = MemoryContextSwitchTo(winstate->ss.ps.ps_ExprContext->ecxt_per_query_memory);
 
 	while (winstate->spooled_rows <= pos || pos == -1)
@@ -1403,7 +1334,7 @@ spool_tuples(WindowAggState *winstate, int64 pos)
 		outerslot = ExecProcNode(outerPlan);
 		if (TupIsNull(outerslot))
 		{
-			/* reached the end of the last partition */
+			/* 到达最后一个分区的末尾 */
 			winstate->partition_spooled = true;
 			winstate->more_partitions = false;
 			break;
@@ -1416,11 +1347,11 @@ spool_tuples(WindowAggState *winstate, int64 pos)
 			econtext->ecxt_innertuple = winstate->first_part_slot;
 			econtext->ecxt_outertuple = outerslot;
 
-			/* Check if this tuple still belongs to the current partition */
+			/* 检查此元组是否仍属于当前分区 */
 			if (!ExecQualAndReset(winstate->partEqfunction, econtext))
 			{
 				/*
-				 * end of partition; copy the tuple for the next cycle.
+				 * 分区末尾；复制该元组以供下一周期使用。
 				 */
 				ExecCopySlot(winstate->first_part_slot, outerslot);
 				winstate->partition_spooled = true;
@@ -1430,12 +1361,11 @@ spool_tuples(WindowAggState *winstate, int64 pos)
 		}
 
 		/*
-		 * Remember the tuple unless we're the top-level window and we're in
-		 * pass-through mode.
+		 * 记住该元组，除非我们是顶层窗口并且处于直通模式。
 		 */
 		if (winstate->status != WINDOWAGG_PASSTHROUGH_STRICT)
 		{
-			/* Still in partition, so save it into the tuplestore */
+			/* 仍在分区内，因此将其存入 tuplestore */
 			tuplestore_puttupleslot(winstate->buffer, outerslot);
 			winstate->spooled_rows++;
 		}
@@ -1446,8 +1376,7 @@ spool_tuples(WindowAggState *winstate, int64 pos)
 
 /*
  * release_partition
- * clear information kept within a partition, including
- * tuplestore and aggregate results.
+ * 清除分区内保存的信息，包括 tuplestore 和聚合结果。
  */
 static void
 release_partition(WindowAggState *winstate)
@@ -1458,16 +1387,15 @@ release_partition(WindowAggState *winstate)
 	{
 		WindowStatePerFunc perfuncstate = &(winstate->perfunc[i]);
 
-		/* Release any partition-local state of this window function */
+		/* 释放此窗口函数的任何分区局部状态 */
 		if (perfuncstate->winobj)
 			perfuncstate->winobj->localmem = NULL;
 	}
 
 	/*
-	 * Release all partition-local memory (in particular, any partition-local
-	 * state that we might have trashed our pointers to in the above loop, and
-	 * any aggregate temp data).  We don't rely on retail pfree because some
-	 * aggregates might have allocated data we don't have direct pointers to.
+	 * 释放所有分区局部内存（特别是我们在上面循环中可能已经破坏了指针的任何
+	 * 分区局部状态，以及任何聚合临时数据）。我们不依赖逐个 pfree，因为某些
+	 * 聚合函数可能分配了我们没有直接指针的数据。
 	 */
 	MemoryContextReset(winstate->partcontext);
 	MemoryContextReset(winstate->aggcontext);
@@ -1485,19 +1413,17 @@ release_partition(WindowAggState *winstate)
 
 /*
  * row_is_in_frame
- * Determine whether a row is in the current row's window frame according
- * to our window framing rule
+ * 根据我们的窗口帧规则判断某一行是否在当前行的窗口帧内
  *
- * The caller must have already determined that the row is in the partition
- * and fetched it into a slot if fetch_tuple is false.
- * This function just encapsulates the framing rules.
+ * 如果 fetch_tuple 为 false，调用方必须已经确定该行在分区内，且已将其
+ * 获取到一个槽中。本函数仅封装帧规则。
  *
- * Returns:
- * -1, if the row is out of frame and no succeeding rows can be in frame
- * 0, if the row is out of frame but succeeding rows might be in frame
- * 1, if the row is in frame
+ * 返回值：
+ * -1：该行在帧外，且后续任何行都不可能在帧内
+ * 0：该行在帧外，但后续行可能在帧内
+ * 1：该行在帧内
  *
- * May clobber winstate->temp_slot_2.
+ * 可能会覆盖 winstate->temp_slot_2。
  */
 static int
 row_is_in_frame(WindowObject winobj, int64 pos, TupleTableSlot *slot,
@@ -1506,35 +1432,34 @@ row_is_in_frame(WindowObject winobj, int64 pos, TupleTableSlot *slot,
 	WindowAggState *winstate = winobj->winstate;
 	int			frameOptions = winstate->frameOptions;
 
-	Assert(pos >= 0);			/* else caller error */
+	Assert(pos >= 0);			/* 否则为调用方错误 */
 
 	/*
-	 * First, check frame starting conditions.  We might as well delegate this
-	 * to update_frameheadpos always; it doesn't add any notable cost.
+	 * 首先，检查帧起始条件。我们不妨始终将此工作委托给 update_frameheadpos；
+	 * 它不会增加任何显著开销。
 	 */
 	update_frameheadpos(winstate);
 	if (pos < winstate->frameheadpos)
 		return 0;
 
 	/*
-	 * Okay so far, now check frame ending conditions.  Here, we avoid calling
-	 * update_frametailpos in simple cases, so as not to spool tuples further
-	 * ahead than necessary.
+	 * 到目前为止一切正常，现在检查帧结束条件。在这里，我们在简单情况下避免
+	 * 调用 update_frametailpos，以免把元组缓冲到超出必要的更远位置。
 	 */
 	if (frameOptions & FRAMEOPTION_END_CURRENT_ROW)
 	{
 		if (frameOptions & FRAMEOPTION_ROWS)
 		{
-			/* rows after current row are out of frame */
+			/* 当前行之后的行都在帧外 */
 			if (pos > winstate->currentpos)
 				return -1;
 		}
 		else if (frameOptions & (FRAMEOPTION_RANGE | FRAMEOPTION_GROUPS))
 		{
-			/* following row that is not peer is out of frame */
+			/* 后续非同等行在帧外 */
 			if (pos > winstate->currentpos)
 			{
-				if (fetch_tuple)	/* need to fetch tuple? */
+				if (fetch_tuple)	/* 是否需要获取元组？ */
 					if (!window_gettupleslot(winobj, pos, slot))
 						return -1;
 				if (!are_peers(winstate, slot, winstate->ss.ss_ScanTupleSlot))
@@ -1551,15 +1476,13 @@ row_is_in_frame(WindowObject winobj, int64 pos, TupleTableSlot *slot,
 			int64		offset = DatumGetInt64(winstate->endOffsetValue);
 			int64		frameendpos = 0;
 
-			/* rows after current row + offset are out of frame */
+			/* 当前行 + offset 之后的行都在帧外 */
 			if (frameOptions & FRAMEOPTION_END_OFFSET_PRECEDING)
 				offset = -offset;
 
 			/*
-			 * If we have an overflow, it means the frame end is beyond the
-			 * range of int64.  Since currentpos >= 0, this can only be a
-			 * positive overflow.  We treat this as meaning that the frame
-			 * extends to end of partition.
+			 * 如果发生溢出，说明帧末尾超出了 int64 的范围。由于 currentpos >= 0，
+			 * 这只可能是正溢出。我们将其视为帧延伸到分区末尾。
 			 */
 			if (!pg_add_s64_overflow(winstate->currentpos, offset,
 									 &frameendpos) &&
@@ -1568,7 +1491,7 @@ row_is_in_frame(WindowObject winobj, int64 pos, TupleTableSlot *slot,
 		}
 		else if (frameOptions & (FRAMEOPTION_RANGE | FRAMEOPTION_GROUPS))
 		{
-			/* hard cases, so delegate to update_frametailpos */
+			/* 复杂情况，因此委托给 update_frametailpos */
 			update_frametailpos(winstate);
 			if (pos >= winstate->frametailpos)
 				return -1;
@@ -1577,7 +1500,7 @@ row_is_in_frame(WindowObject winobj, int64 pos, TupleTableSlot *slot,
 			Assert(false);
 	}
 
-	/* Check exclusion clause */
+	/* 检查排除子句 */
 	if (frameOptions & FRAMEOPTION_EXCLUDE_CURRENT_ROW)
 	{
 		if (pos == winstate->currentpos)
@@ -1589,10 +1512,10 @@ row_is_in_frame(WindowObject winobj, int64 pos, TupleTableSlot *slot,
 	{
 		WindowAgg  *node = (WindowAgg *) winstate->ss.ps.plan;
 
-		/* If no ORDER BY, all rows are peers with each other */
+		/* 如果没有 ORDER BY，则所有行相互都是同等行 */
 		if (node->ordNumCols == 0)
 			return 0;
-		/* Otherwise, check the group boundaries */
+		/* 否则，检查同等行组边界 */
 		if (pos >= winstate->groupheadpos)
 		{
 			update_grouptailpos(winstate);
@@ -1601,19 +1524,18 @@ row_is_in_frame(WindowObject winobj, int64 pos, TupleTableSlot *slot,
 		}
 	}
 
-	/* If we get here, it's in frame */
+	/* 如果到达这里，则说明在帧内 */
 	return 1;
 }
 
 /*
  * update_frameheadpos
- * make frameheadpos valid for the current row
+ * 使 frameheadpos 对当前行有效
  *
- * Note that frameheadpos is computed without regard for any window exclusion
- * clause; the current row and/or its peers are considered part of the frame
- * for this purpose even if they must be excluded later.
+ * 注意，计算 frameheadpos 时不考虑任何窗口排除子句；为此目的，即使当前行
+ * 和/或其同等行稍后必须被排除，它们也被视为帧的一部分。
  *
- * May clobber winstate->temp_slot_2.
+ * 可能会覆盖 winstate->temp_slot_2。
  */
 static void
 update_frameheadpos(WindowAggState *winstate)
@@ -1623,14 +1545,14 @@ update_frameheadpos(WindowAggState *winstate)
 	MemoryContext oldcontext;
 
 	if (winstate->framehead_valid)
-		return;					/* already known for current row */
+		return;					/* 对当前行而言已知 */
 
-	/* We may be called in a short-lived context */
+	/* 我们可能会在短生命周期的内存上下文中被调用 */
 	oldcontext = MemoryContextSwitchTo(winstate->ss.ps.ps_ExprContext->ecxt_per_query_memory);
 
 	if (frameOptions & FRAMEOPTION_START_UNBOUNDED_PRECEDING)
 	{
-		/* In UNBOUNDED PRECEDING mode, frame head is always row 0 */
+		/* 在 UNBOUNDED PRECEDING 模式下，帧头总是第 0 行 */
 		winstate->frameheadpos = 0;
 		winstate->framehead_valid = true;
 	}
@@ -1638,13 +1560,13 @@ update_frameheadpos(WindowAggState *winstate)
 	{
 		if (frameOptions & FRAMEOPTION_ROWS)
 		{
-			/* In ROWS mode, frame head is the same as current */
+			/* 在 ROWS 模式下，帧头与当前行相同 */
 			winstate->frameheadpos = winstate->currentpos;
 			winstate->framehead_valid = true;
 		}
 		else if (frameOptions & (FRAMEOPTION_RANGE | FRAMEOPTION_GROUPS))
 		{
-			/* If no ORDER BY, all rows are peers with each other */
+			/* 如果没有 ORDER BY，则所有行相互都是同等行 */
 			if (node->ordNumCols == 0)
 			{
 				winstate->frameheadpos = 0;
@@ -1654,18 +1576,16 @@ update_frameheadpos(WindowAggState *winstate)
 			}
 
 			/*
-			 * In RANGE or GROUPS START_CURRENT_ROW mode, frame head is the
-			 * first row that is a peer of current row.  We keep a copy of the
-			 * last-known frame head row in framehead_slot, and advance as
-			 * necessary.  Note that if we reach end of partition, we will
-			 * leave frameheadpos = end+1 and framehead_slot empty.
+			 * 在 RANGE 或 GROUPS START_CURRENT_ROW 模式下，帧头是当前行的第一个同等行。
+			 * 我们在 framehead_slot 中保留最后已知的帧头行的副本，并按需推进。注意，
+			 * 如果到达分区末尾，我们将使 frameheadpos = end+1 且 framehead_slot 为空。
 			 */
 			tuplestore_select_read_pointer(winstate->buffer,
 										   winstate->framehead_ptr);
 			if (winstate->frameheadpos == 0 &&
 				TupIsNull(winstate->framehead_slot))
 			{
-				/* fetch first row into framehead_slot, if we didn't already */
+				/* 如果尚未获取，则将第一行获取到 framehead_slot 中 */
 				if (!tuplestore_gettupleslot(winstate->buffer, true, true,
 											 winstate->framehead_slot))
 					elog(ERROR, "unexpected end of tuplestore");
@@ -1675,13 +1595,13 @@ update_frameheadpos(WindowAggState *winstate)
 			{
 				if (are_peers(winstate, winstate->framehead_slot,
 							  winstate->ss.ss_ScanTupleSlot))
-					break;		/* this row is the correct frame head */
-				/* Note we advance frameheadpos even if the fetch fails */
+					break;		/* 此行就是正确的帧头 */
+				/* 注意，即使获取失败，我们也推进 frameheadpos */
 				winstate->frameheadpos++;
 				spool_tuples(winstate, winstate->frameheadpos);
 				if (!tuplestore_gettupleslot(winstate->buffer, true, true,
 											 winstate->framehead_slot))
-					break;		/* end of partition */
+					break;		/* 分区末尾 */
 			}
 			winstate->framehead_valid = true;
 		}
@@ -1692,28 +1612,26 @@ update_frameheadpos(WindowAggState *winstate)
 	{
 		if (frameOptions & FRAMEOPTION_ROWS)
 		{
-			/* In ROWS mode, bound is physically n before/after current */
+			/* 在 ROWS 模式下，边界在物理上是当前行的前/后 n 行 */
 			int64		offset = DatumGetInt64(winstate->startOffsetValue);
 
 			if (frameOptions & FRAMEOPTION_START_OFFSET_PRECEDING)
 				offset = -offset;
 
 			/*
-			 * If we have an overflow, it means the frame head is beyond the
-			 * range of int64.  Since currentpos >= 0, this can only be a
-			 * positive overflow.  We treat this as being beyond end of
-			 * partition.
+			 * 如果发生溢出，说明帧头超出了 int64 的范围。由于 currentpos >= 0，
+			 * 这只可能是正溢出。我们将其视为超出分区末尾。
 			 */
 			if (pg_add_s64_overflow(winstate->currentpos, offset,
 									&winstate->frameheadpos))
 				winstate->frameheadpos = PG_INT64_MAX;
 
-			/* frame head can't go before first row */
+			/* 帧头不能跑到第一行之前 */
 			if (winstate->frameheadpos < 0)
 				winstate->frameheadpos = 0;
 			else if (winstate->frameheadpos > winstate->currentpos + 1)
 			{
-				/* make sure frameheadpos is not past end of partition */
+				/* 确保 frameheadpos 没有超过分区末尾 */
 				spool_tuples(winstate, winstate->frameheadpos - 1);
 				if (winstate->frameheadpos > winstate->spooled_rows)
 					winstate->frameheadpos = winstate->spooled_rows;
@@ -1723,27 +1641,25 @@ update_frameheadpos(WindowAggState *winstate)
 		else if (frameOptions & FRAMEOPTION_RANGE)
 		{
 			/*
-			 * In RANGE START_OFFSET mode, frame head is the first row that
-			 * satisfies the in_range constraint relative to the current row.
-			 * We keep a copy of the last-known frame head row in
-			 * framehead_slot, and advance as necessary.  Note that if we
-			 * reach end of partition, we will leave frameheadpos = end+1 and
-			 * framehead_slot empty.
+			 * 在 RANGE START_OFFSET 模式下，帧头是相对于当前行满足 in_range 约束的
+			 * 第一行。我们在 framehead_slot 中保留最后已知的帧头行的副本，并按需推进。
+			 * 注意，如果到达分区末尾，我们将使 frameheadpos = end+1 且 framehead_slot
+			 * 为空。
 			 */
 			int			sortCol = node->ordColIdx[0];
 			bool		sub,
 						less;
 
-			/* We must have an ordering column */
+			/* 必须有一个排序列 */
 			Assert(node->ordNumCols == 1);
 
-			/* Precompute flags for in_range checks */
+			/* 预计算 in_range 检查所需的标志 */
 			if (frameOptions & FRAMEOPTION_START_OFFSET_PRECEDING)
-				sub = true;		/* subtract startOffset from current row */
+				sub = true;		/* 从当前行减去 startOffset */
 			else
-				sub = false;	/* add it */
-			less = false;		/* normally, we want frame head >= sum */
-			/* If sort order is descending, flip both flags */
+				sub = false;	/* 加上它 */
+			less = false;		/* 通常，我们希望帧头 >= sum */
+			/* 如果排序顺序是降序，则翻转两个标志 */
 			if (!winstate->inRangeAsc)
 			{
 				sub = !sub;
@@ -1755,7 +1671,7 @@ update_frameheadpos(WindowAggState *winstate)
 			if (winstate->frameheadpos == 0 &&
 				TupIsNull(winstate->framehead_slot))
 			{
-				/* fetch first row into framehead_slot, if we didn't already */
+				/* 如果尚未获取，则将第一行获取到 framehead_slot 中 */
 				if (!tuplestore_gettupleslot(winstate->buffer, true, true,
 											 winstate->framehead_slot))
 					elog(ERROR, "unexpected end of tuplestore");
@@ -1774,16 +1690,16 @@ update_frameheadpos(WindowAggState *winstate)
 									   &currisnull);
 				if (headisnull || currisnull)
 				{
-					/* order of the rows depends only on nulls_first */
+					/* 行序仅取决于 nulls_first */
 					if (winstate->inRangeNullsFirst)
 					{
-						/* advance head if head is null and curr is not */
+						/* 如果 head 为空而 curr 不为空，则推进 head */
 						if (!headisnull || currisnull)
 							break;
 					}
 					else
 					{
-						/* advance head if head is not null and curr is null */
+						/* 如果 head 不为空而 curr 为空，则推进 head */
 						if (headisnull || !currisnull)
 							break;
 					}
@@ -1797,26 +1713,24 @@ update_frameheadpos(WindowAggState *winstate)
 													   winstate->startOffsetValue,
 													   BoolGetDatum(sub),
 													   BoolGetDatum(less))))
-						break;	/* this row is the correct frame head */
+						break;	/* 此行就是正确的帧头 */
 				}
-				/* Note we advance frameheadpos even if the fetch fails */
+				/* 注意，即使获取失败，我们也推进 frameheadpos */
 				winstate->frameheadpos++;
 				spool_tuples(winstate, winstate->frameheadpos);
 				if (!tuplestore_gettupleslot(winstate->buffer, true, true,
 											 winstate->framehead_slot))
-					break;		/* end of partition */
+					break;		/* 分区末尾 */
 			}
 			winstate->framehead_valid = true;
 		}
 		else if (frameOptions & FRAMEOPTION_GROUPS)
 		{
 			/*
-			 * In GROUPS START_OFFSET mode, frame head is the first row of the
-			 * first peer group whose number satisfies the offset constraint.
-			 * We keep a copy of the last-known frame head row in
-			 * framehead_slot, and advance as necessary.  Note that if we
-			 * reach end of partition, we will leave frameheadpos = end+1 and
-			 * framehead_slot empty.
+			 * 在 GROUPS START_OFFSET 模式下，帧头是其组号满足偏移量约束的第一个同等
+			 * 行组的第一行。我们在 framehead_slot 中保留最后已知的帧头行的副本，并按需
+			 * 推进。注意，如果到达分区末尾，我们将使 frameheadpos = end+1 且
+			 * framehead_slot 为空。
 			 */
 			int64		offset = DatumGetInt64(winstate->startOffsetValue);
 			int64		minheadgroup = 0;
@@ -1826,9 +1740,8 @@ update_frameheadpos(WindowAggState *winstate)
 			else
 			{
 				/*
-				 * If we have an overflow, it means the target group is beyond
-				 * the range of int64.  We treat this as "infinity", which
-				 * ensures the loop below advances to end of partition.
+				 * 如果发生溢出，说明目标组超出了 int64 的范围。我们将其视为"无穷大"，
+				 * 这确保下面的循环推进到分区末尾。
 				 */
 				if (pg_add_s64_overflow(winstate->currentgroup, offset,
 										&minheadgroup))
@@ -1840,7 +1753,7 @@ update_frameheadpos(WindowAggState *winstate)
 			if (winstate->frameheadpos == 0 &&
 				TupIsNull(winstate->framehead_slot))
 			{
-				/* fetch first row into framehead_slot, if we didn't already */
+				/* 如果尚未获取，则将第一行获取到 framehead_slot 中 */
 				if (!tuplestore_gettupleslot(winstate->buffer, true, true,
 											 winstate->framehead_slot))
 					elog(ERROR, "unexpected end of tuplestore");
@@ -1849,14 +1762,14 @@ update_frameheadpos(WindowAggState *winstate)
 			while (!TupIsNull(winstate->framehead_slot))
 			{
 				if (winstate->frameheadgroup >= minheadgroup)
-					break;		/* this row is the correct frame head */
+					break;		/* 此行就是正确的帧头 */
 				ExecCopySlot(winstate->temp_slot_2, winstate->framehead_slot);
-				/* Note we advance frameheadpos even if the fetch fails */
+				/* 注意，即使获取失败，我们也推进 frameheadpos */
 				winstate->frameheadpos++;
 				spool_tuples(winstate, winstate->frameheadpos);
 				if (!tuplestore_gettupleslot(winstate->buffer, true, true,
 											 winstate->framehead_slot))
-					break;		/* end of partition */
+					break;		/* 分区末尾 */
 				if (!are_peers(winstate, winstate->temp_slot_2,
 							   winstate->framehead_slot))
 					winstate->frameheadgroup++;
@@ -1875,13 +1788,12 @@ update_frameheadpos(WindowAggState *winstate)
 
 /*
  * update_frametailpos
- * make frametailpos valid for the current row
+ * 使 frametailpos 对当前行有效
  *
- * Note that frametailpos is computed without regard for any window exclusion
- * clause; the current row and/or its peers are considered part of the frame
- * for this purpose even if they must be excluded later.
+ * 注意，计算 frametailpos 时不考虑任何窗口排除子句；为此目的，即使当前行
+ * 和/或其同等行稍后必须被排除，它们也被视为帧的一部分。
  *
- * May clobber winstate->temp_slot_2.
+ * 可能会覆盖 winstate->temp_slot_2。
  */
 static void
 update_frametailpos(WindowAggState *winstate)
@@ -1891,14 +1803,14 @@ update_frametailpos(WindowAggState *winstate)
 	MemoryContext oldcontext;
 
 	if (winstate->frametail_valid)
-		return;					/* already known for current row */
+		return;					/* 对当前行而言已知 */
 
-	/* We may be called in a short-lived context */
+	/* 我们可能会在短生命周期的内存上下文中被调用 */
 	oldcontext = MemoryContextSwitchTo(winstate->ss.ps.ps_ExprContext->ecxt_per_query_memory);
 
 	if (frameOptions & FRAMEOPTION_END_UNBOUNDED_FOLLOWING)
 	{
-		/* In UNBOUNDED FOLLOWING mode, all partition rows are in frame */
+		/* 在 UNBOUNDED FOLLOWING 模式下，所有分区行都在帧内 */
 		spool_tuples(winstate, -1);
 		winstate->frametailpos = winstate->spooled_rows;
 		winstate->frametail_valid = true;
@@ -1907,13 +1819,13 @@ update_frametailpos(WindowAggState *winstate)
 	{
 		if (frameOptions & FRAMEOPTION_ROWS)
 		{
-			/* In ROWS mode, exactly the rows up to current are in frame */
+			/* 在 ROWS 模式下，恰好直到当前行的所有行都在帧内 */
 			winstate->frametailpos = winstate->currentpos + 1;
 			winstate->frametail_valid = true;
 		}
 		else if (frameOptions & (FRAMEOPTION_RANGE | FRAMEOPTION_GROUPS))
 		{
-			/* If no ORDER BY, all rows are peers with each other */
+			/* 如果没有 ORDER BY，则所有行相互都是同等行 */
 			if (node->ordNumCols == 0)
 			{
 				spool_tuples(winstate, -1);
@@ -1924,19 +1836,17 @@ update_frametailpos(WindowAggState *winstate)
 			}
 
 			/*
-			 * In RANGE or GROUPS END_CURRENT_ROW mode, frame end is the last
-			 * row that is a peer of current row, frame tail is the row after
-			 * that (if any).  We keep a copy of the last-known frame tail row
-			 * in frametail_slot, and advance as necessary.  Note that if we
-			 * reach end of partition, we will leave frametailpos = end+1 and
-			 * frametail_slot empty.
+			 * 在 RANGE 或 GROUPS END_CURRENT_ROW 模式下，帧末尾是当前行的最后一个同等
+			 * 行，帧尾是其后的那一行（如有）。我们在 frametail_slot 中保留最后已知的
+			 * 帧尾行的副本，并按需推进。注意，如果到达分区末尾，我们将使
+			 * frametailpos = end+1 且 frametail_slot 为空。
 			 */
 			tuplestore_select_read_pointer(winstate->buffer,
 										   winstate->frametail_ptr);
 			if (winstate->frametailpos == 0 &&
 				TupIsNull(winstate->frametail_slot))
 			{
-				/* fetch first row into frametail_slot, if we didn't already */
+				/* 如果尚未获取，则将第一行获取到 frametail_slot 中 */
 				if (!tuplestore_gettupleslot(winstate->buffer, true, true,
 											 winstate->frametail_slot))
 					elog(ERROR, "unexpected end of tuplestore");
@@ -1947,13 +1857,13 @@ update_frametailpos(WindowAggState *winstate)
 				if (winstate->frametailpos > winstate->currentpos &&
 					!are_peers(winstate, winstate->frametail_slot,
 							   winstate->ss.ss_ScanTupleSlot))
-					break;		/* this row is the frame tail */
-				/* Note we advance frametailpos even if the fetch fails */
+					break;		/* 此行就是帧尾 */
+				/* 注意，即使获取失败，我们也推进 frametailpos */
 				winstate->frametailpos++;
 				spool_tuples(winstate, winstate->frametailpos);
 				if (!tuplestore_gettupleslot(winstate->buffer, true, true,
 											 winstate->frametail_slot))
-					break;		/* end of partition */
+					break;		/* 分区末尾 */
 			}
 			winstate->frametail_valid = true;
 		}
@@ -1964,17 +1874,15 @@ update_frametailpos(WindowAggState *winstate)
 	{
 		if (frameOptions & FRAMEOPTION_ROWS)
 		{
-			/* In ROWS mode, bound is physically n before/after current */
+			/* 在 ROWS 模式下，边界在物理上是当前行的前/后 n 行 */
 			int64		offset = DatumGetInt64(winstate->endOffsetValue);
 
 			if (frameOptions & FRAMEOPTION_END_OFFSET_PRECEDING)
 				offset = -offset;
 
 			/*
-			 * If we have an overflow, it means the frame tail is beyond the
-			 * range of int64.  Since currentpos >= 0, this can only be a
-			 * positive overflow.  We treat this as being beyond end of
-			 * partition.
+			 * 如果发生溢出，说明帧尾超出了 int64 的范围。由于 currentpos >= 0，
+			 * 这只可能是正溢出。我们将其视为超出分区末尾。
 			 */
 			if (pg_add_s64_overflow(winstate->currentpos, offset,
 									&winstate->frametailpos) ||
@@ -1982,12 +1890,12 @@ update_frametailpos(WindowAggState *winstate)
 									&winstate->frametailpos))
 				winstate->frametailpos = PG_INT64_MAX;
 
-			/* smallest allowable value of frametailpos is 0 */
+			/* frametailpos 的最小允许值是 0 */
 			if (winstate->frametailpos < 0)
 				winstate->frametailpos = 0;
 			else if (winstate->frametailpos > winstate->currentpos + 1)
 			{
-				/* make sure frametailpos is not past end of partition */
+				/* 确保 frametailpos 没有超过分区末尾 */
 				spool_tuples(winstate, winstate->frametailpos - 1);
 				if (winstate->frametailpos > winstate->spooled_rows)
 					winstate->frametailpos = winstate->spooled_rows;
@@ -1997,27 +1905,25 @@ update_frametailpos(WindowAggState *winstate)
 		else if (frameOptions & FRAMEOPTION_RANGE)
 		{
 			/*
-			 * In RANGE END_OFFSET mode, frame end is the last row that
-			 * satisfies the in_range constraint relative to the current row,
-			 * frame tail is the row after that (if any).  We keep a copy of
-			 * the last-known frame tail row in frametail_slot, and advance as
-			 * necessary.  Note that if we reach end of partition, we will
-			 * leave frametailpos = end+1 and frametail_slot empty.
+			 * 在 RANGE END_OFFSET 模式下，帧末尾是相对于当前行满足 in_range 约束的
+			 * 最后一行，帧尾是其后的那一行（如有）。我们在 frametail_slot 中保留最后
+			 * 已知的帧尾行的副本，并按需推进。注意，如果到达分区末尾，我们将使
+			 * frametailpos = end+1 且 frametail_slot 为空。
 			 */
 			int			sortCol = node->ordColIdx[0];
 			bool		sub,
 						less;
 
-			/* We must have an ordering column */
+			/* 必须有一个排序列 */
 			Assert(node->ordNumCols == 1);
 
-			/* Precompute flags for in_range checks */
+			/* 预计算 in_range 检查所需的标志 */
 			if (frameOptions & FRAMEOPTION_END_OFFSET_PRECEDING)
-				sub = true;		/* subtract endOffset from current row */
+				sub = true;		/* 从当前行减去 endOffset */
 			else
-				sub = false;	/* add it */
-			less = true;		/* normally, we want frame tail <= sum */
-			/* If sort order is descending, flip both flags */
+				sub = false;	/* 加上它 */
+			less = true;		/* 通常，我们希望帧尾 <= sum */
+			/* 如果排序顺序是降序，则翻转两个标志 */
 			if (!winstate->inRangeAsc)
 			{
 				sub = !sub;
@@ -2029,7 +1935,7 @@ update_frametailpos(WindowAggState *winstate)
 			if (winstate->frametailpos == 0 &&
 				TupIsNull(winstate->frametail_slot))
 			{
-				/* fetch first row into frametail_slot, if we didn't already */
+				/* 如果尚未获取，则将第一行获取到 frametail_slot 中 */
 				if (!tuplestore_gettupleslot(winstate->buffer, true, true,
 											 winstate->frametail_slot))
 					elog(ERROR, "unexpected end of tuplestore");
@@ -2048,16 +1954,16 @@ update_frametailpos(WindowAggState *winstate)
 									   &currisnull);
 				if (tailisnull || currisnull)
 				{
-					/* order of the rows depends only on nulls_first */
+					/* 行序仅取决于 nulls_first */
 					if (winstate->inRangeNullsFirst)
 					{
-						/* advance tail if tail is null or curr is not */
+						/* 如果 tail 为空或 curr 不为空，则推进 tail */
 						if (!tailisnull)
 							break;
 					}
 					else
 					{
-						/* advance tail if tail is not null or curr is null */
+						/* 如果 tail 不为空或 curr 为空，则推进 tail */
 						if (!currisnull)
 							break;
 					}
@@ -2071,26 +1977,24 @@ update_frametailpos(WindowAggState *winstate)
 														winstate->endOffsetValue,
 														BoolGetDatum(sub),
 														BoolGetDatum(less))))
-						break;	/* this row is the correct frame tail */
+						break;	/* 此行就是正确的帧尾 */
 				}
-				/* Note we advance frametailpos even if the fetch fails */
+				/* 注意，即使获取失败，我们也推进 frametailpos */
 				winstate->frametailpos++;
 				spool_tuples(winstate, winstate->frametailpos);
 				if (!tuplestore_gettupleslot(winstate->buffer, true, true,
 											 winstate->frametail_slot))
-					break;		/* end of partition */
+					break;		/* 分区末尾 */
 			}
 			winstate->frametail_valid = true;
 		}
 		else if (frameOptions & FRAMEOPTION_GROUPS)
 		{
 			/*
-			 * In GROUPS END_OFFSET mode, frame end is the last row of the
-			 * last peer group whose number satisfies the offset constraint,
-			 * and frame tail is the row after that (if any).  We keep a copy
-			 * of the last-known frame tail row in frametail_slot, and advance
-			 * as necessary.  Note that if we reach end of partition, we will
-			 * leave frametailpos = end+1 and frametail_slot empty.
+			 * 在 GROUPS END_OFFSET 模式下，帧末尾是其组号满足偏移量约束的最后一个同等
+			 * 行组的最后一行，帧尾是其后的那一行（如有）。我们在 frametail_slot 中
+			 * 保留最后已知的帧尾行的副本，并按需推进。注意，如果到达分区末尾，我们将使
+			 * frametailpos = end+1 且 frametail_slot 为空。
 			 */
 			int64		offset = DatumGetInt64(winstate->endOffsetValue);
 			int64		maxtailgroup = 0;
@@ -2100,9 +2004,8 @@ update_frametailpos(WindowAggState *winstate)
 			else
 			{
 				/*
-				 * If we have an overflow, it means the target group is beyond
-				 * the range of int64.  We treat this as "infinity", which
-				 * ensures the loop below advances to end of partition.
+				 * 如果发生溢出，说明目标组超出了 int64 的范围。我们将其视为"无穷大"，
+				 * 这确保下面的循环推进到分区末尾。
 				 */
 				if (pg_add_s64_overflow(winstate->currentgroup, offset,
 										&maxtailgroup))
@@ -2114,7 +2017,7 @@ update_frametailpos(WindowAggState *winstate)
 			if (winstate->frametailpos == 0 &&
 				TupIsNull(winstate->frametail_slot))
 			{
-				/* fetch first row into frametail_slot, if we didn't already */
+				/* 如果尚未获取，则将第一行获取到 frametail_slot 中 */
 				if (!tuplestore_gettupleslot(winstate->buffer, true, true,
 											 winstate->frametail_slot))
 					elog(ERROR, "unexpected end of tuplestore");
@@ -2123,14 +2026,14 @@ update_frametailpos(WindowAggState *winstate)
 			while (!TupIsNull(winstate->frametail_slot))
 			{
 				if (winstate->frametailgroup > maxtailgroup)
-					break;		/* this row is the correct frame tail */
+					break;		/* 此行就是正确的帧尾 */
 				ExecCopySlot(winstate->temp_slot_2, winstate->frametail_slot);
-				/* Note we advance frametailpos even if the fetch fails */
+				/* 注意，即使获取失败，我们也推进 frametailpos */
 				winstate->frametailpos++;
 				spool_tuples(winstate, winstate->frametailpos);
 				if (!tuplestore_gettupleslot(winstate->buffer, true, true,
 											 winstate->frametail_slot))
-					break;		/* end of partition */
+					break;		/* 分区末尾 */
 				if (!are_peers(winstate, winstate->temp_slot_2,
 							   winstate->frametail_slot))
 					winstate->frametailgroup++;
@@ -2149,9 +2052,9 @@ update_frametailpos(WindowAggState *winstate)
 
 /*
  * update_grouptailpos
- * make grouptailpos valid for the current row
+ * 使 grouptailpos 对当前行有效
  *
- * May clobber winstate->temp_slot_2.
+ * 可能会覆盖 winstate->temp_slot_2。
  */
 static void
 update_grouptailpos(WindowAggState *winstate)
@@ -2160,12 +2063,12 @@ update_grouptailpos(WindowAggState *winstate)
 	MemoryContext oldcontext;
 
 	if (winstate->grouptail_valid)
-		return;					/* already known for current row */
+		return;					/* 对当前行而言已知 */
 
-	/* We may be called in a short-lived context */
+	/* 我们可能会在短生命周期的内存上下文中被调用 */
 	oldcontext = MemoryContextSwitchTo(winstate->ss.ps.ps_ExprContext->ecxt_per_query_memory);
 
-	/* If no ORDER BY, all rows are peers with each other */
+	/* 如果没有 ORDER BY，则所有行相互都是同等行 */
 	if (node->ordNumCols == 0)
 	{
 		spool_tuples(winstate, -1);
@@ -2176,27 +2079,25 @@ update_grouptailpos(WindowAggState *winstate)
 	}
 
 	/*
-	 * Because grouptail_valid is reset only when current row advances into a
-	 * new peer group, we always reach here knowing that grouptailpos needs to
-	 * be advanced by at least one row.  Hence, unlike the otherwise similar
-	 * case for frame tail tracking, we do not need persistent storage of the
-	 * group tail row.
+	 * 因为仅当当前行推进到新的同等行组时才会重置 grouptail_valid，所以我们
+	 * 总是知道需要将 grouptailpos 至少推进一行。因此，与否则相似的帧尾跟踪
+	 * 情况不同，我们不需要持久化存储组尾行。
 	 */
 	Assert(winstate->grouptailpos <= winstate->currentpos);
 	tuplestore_select_read_pointer(winstate->buffer,
 								   winstate->grouptail_ptr);
 	for (;;)
 	{
-		/* Note we advance grouptailpos even if the fetch fails */
+		/* 注意，即使获取失败，我们也推进 grouptailpos */
 		winstate->grouptailpos++;
 		spool_tuples(winstate, winstate->grouptailpos);
 		if (!tuplestore_gettupleslot(winstate->buffer, true, true,
 									 winstate->temp_slot_2))
-			break;				/* end of partition */
+			break;				/* 分区末尾 */
 		if (winstate->grouptailpos > winstate->currentpos &&
 			!are_peers(winstate, winstate->temp_slot_2,
 					   winstate->ss.ss_ScanTupleSlot))
-			break;				/* this row is the group tail */
+			break;				/* 此行就是组尾 */
 	}
 	ExecClearTuple(winstate->temp_slot_2);
 	winstate->grouptail_valid = true;
@@ -2206,8 +2107,7 @@ update_grouptailpos(WindowAggState *winstate)
 
 /*
  * calculate_frame_offsets
- *		Determine the startOffsetValue and endOffsetValue values for the
- *		WindowAgg's frame options.
+ * 		确定 WindowAgg 帧选项的 startOffsetValue 和 endOffsetValue 值。
  */
 static pg_noinline void
 calculate_frame_offsets(PlanState *pstate)
@@ -2220,7 +2120,7 @@ calculate_frame_offsets(PlanState *pstate)
 	int16		len;
 	bool		byval;
 
-	/* Ensure we've not been called before for this scan */
+	/* 确保我们在此扫描中之前未被调用过 */
 	Assert(winstate->all_first);
 
 	econtext = winstate->ss.ps.ps_ExprContext;
@@ -2235,14 +2135,14 @@ calculate_frame_offsets(PlanState *pstate)
 			ereport(ERROR,
 					(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
 					 errmsg("frame starting offset must not be null")));
-		/* copy value into query-lifespan context */
+		/* 将值复制到查询级生命周期的内存上下文中 */
 		get_typlenbyval(exprType((Node *) winstate->startOffset->expr),
 						&len,
 						&byval);
 		winstate->startOffsetValue = datumCopy(value, byval, len);
 		if (frameOptions & (FRAMEOPTION_ROWS | FRAMEOPTION_GROUPS))
 		{
-			/* value is known to be int8 */
+			/* 已知该值为 int8 */
 			int64		offset = DatumGetInt64(value);
 
 			if (offset < 0)
@@ -2262,14 +2162,14 @@ calculate_frame_offsets(PlanState *pstate)
 			ereport(ERROR,
 					(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
 					 errmsg("frame ending offset must not be null")));
-		/* copy value into query-lifespan context */
+		/* 将值复制到查询级生命周期的内存上下文中 */
 		get_typlenbyval(exprType((Node *) winstate->endOffset->expr),
 						&len,
 						&byval);
 		winstate->endOffsetValue = datumCopy(value, byval, len);
 		if (frameOptions & (FRAMEOPTION_ROWS | FRAMEOPTION_GROUPS))
 		{
-			/* value is known to be int8 */
+			/* 已知该值为 int8 */
 			int64		offset = DatumGetInt64(value);
 
 			if (offset < 0)
@@ -2284,10 +2184,9 @@ calculate_frame_offsets(PlanState *pstate)
 /* -----------------
  * ExecWindowAgg
  *
- *	ExecWindowAgg receives tuples from its outer subplan and
- *	stores them into a tuplestore, then processes window functions.
- *	This node doesn't reduce nor qualify any row so the number of
- *	returned rows is exactly the same as its outer subplan's result.
+ * 	ExecWindowAgg 从其外表子计划接收元组并将其存入 tuplestore，然后处理
+ * 	窗口函数。此节点既不减少也不筛选任何行，因此返回的行数与其外表子计划
+ * 	的结果完全相同。
  * -----------------
  */
 static TupleTableSlot *
@@ -2305,39 +2204,38 @@ ExecWindowAgg(PlanState *pstate)
 		return NULL;
 
 	/*
-	 * Compute frame offset values, if any, during first call (or after a
-	 * rescan).  These are assumed to hold constant throughout the scan; if
-	 * user gives us a volatile expression, we'll only use its initial value.
+	 * 在第一次调用时（或重新扫描之后）计算帧偏移量值（如有）。假定这些值在
+	 * 整个扫描期间保持不变；如果用户给出一个易变（volatile）表达式，我们将
+	 * 只使用其初始值。
 	 */
 	if (unlikely(winstate->all_first))
 		calculate_frame_offsets(pstate);
 
-	/* We need to loop as the runCondition or qual may filter out tuples */
+	/* 我们需要循环，因为 runCondition 或 qual 可能会过滤掉元组 */
 	for (;;)
 	{
 		if (winstate->next_partition)
 		{
-			/* Initialize for first partition and set current row = 0 */
+			/* 为第一个分区进行初始化，并设置 current row = 0 */
 			begin_partition(winstate);
-			/* If there are no input rows, we'll detect that and exit below */
+			/* 如果没有输入行，我们会在下面检测到并退出 */
 		}
 		else
 		{
-			/* Advance current row within partition */
+			/* 在分区内推进当前行 */
 			winstate->currentpos++;
-			/* This might mean that the frame moves, too */
+			/* 这可能意味着帧也发生了移动 */
 			winstate->framehead_valid = false;
 			winstate->frametail_valid = false;
-			/* we don't need to invalidate grouptail here; see below */
+			/* 这里我们不需要使 grouptail 失效；见下文 */
 		}
 
 		/*
-		 * Spool all tuples up to and including the current row, if we haven't
-		 * already
+		 * 如果尚未缓冲，则缓冲直到并包括当前行的所有元组
 		 */
 		spool_tuples(winstate, winstate->currentpos);
 
-		/* Move to the next partition if we reached the end of this partition */
+		/* 如果到达了此分区的末尾，则移至下一个分区 */
 		if (winstate->partition_spooled &&
 			winstate->currentpos >= winstate->spooled_rows)
 		{
@@ -2348,37 +2246,34 @@ ExecWindowAgg(PlanState *pstate)
 				begin_partition(winstate);
 				Assert(winstate->spooled_rows > 0);
 
-				/* Come out of pass-through mode when changing partition */
+				/* 切换分区时退出直通模式 */
 				winstate->status = WINDOWAGG_RUN;
 			}
 			else
 			{
-				/* No further partitions?  We're done */
+				/* 没有更多分区了？我们完成了 */
 				winstate->status = WINDOWAGG_DONE;
 				return NULL;
 			}
 		}
 
-		/* final output execution is in ps_ExprContext */
+		/* 最终输出执行在 ps_ExprContext 中进行 */
 		econtext = winstate->ss.ps.ps_ExprContext;
 
-		/* Clear the per-output-tuple context for current row */
+		/* 为当前行清除每输出元组上下文 */
 		ResetExprContext(econtext);
 
 		/*
-		 * Read the current row from the tuplestore, and save in
-		 * ScanTupleSlot. (We can't rely on the outerplan's output slot
-		 * because we may have to read beyond the current row.  Also, we have
-		 * to actually copy the row out of the tuplestore, since window
-		 * function evaluation might cause the tuplestore to dump its state to
-		 * disk.)
+		 * 从 tuplestore 读取当前行，并保存到 ScanTupleSlot 中。（我们不能依赖
+		 * outerplan 的输出槽，因为我们可能需要读取超过当前行的位置。此外，我们
+		 * 必须实际从 tuplestore 中复制出该行，因为窗口函数求值可能会导致
+		 * tuplestore 将其状态转储到磁盘。）
 		 *
-		 * In GROUPS mode, or when tracking a group-oriented exclusion clause,
-		 * we must also detect entering a new peer group and update associated
-		 * state when that happens.  We use temp_slot_2 to temporarily hold
-		 * the previous row for this purpose.
+		 * 在 GROUPS 模式中，或在跟踪面向同等行组的排除子句时，我们还必须检测
+		 * 何时进入新的同等行组，并在发生时更新相关状态。我们使用 temp_slot_2
+		 * 临时保存前一行以达到此目的。
 		 *
-		 * Current row must be in the tuplestore, since we spooled it above.
+		 * 当前行一定在 tuplestore 中，因为我们上面已经缓冲了它。
 		 */
 		tuplestore_select_read_pointer(winstate->buffer, winstate->current_ptr);
 		if ((winstate->frameOptions & (FRAMEOPTION_GROUPS |
@@ -2406,11 +2301,11 @@ ExecWindowAgg(PlanState *pstate)
 				elog(ERROR, "unexpected end of tuplestore");
 		}
 
-		/* don't evaluate the window functions when we're in pass-through mode */
+		/* 处于直通模式时不要对窗口函数求值 */
 		if (winstate->status == WINDOWAGG_RUN)
 		{
 			/*
-			 * Evaluate true window functions
+			 * 求值真正的窗口函数
 			 */
 			numfuncs = winstate->numfuncs;
 			for (i = 0; i < numfuncs; i++)
@@ -2425,21 +2320,18 @@ ExecWindowAgg(PlanState *pstate)
 			}
 
 			/*
-			 * Evaluate aggregates
+			 * 求值聚合函数
 			 */
 			if (winstate->numaggs > 0)
 				eval_windowaggregates(winstate);
 		}
 
 		/*
-		 * If we have created auxiliary read pointers for the frame or group
-		 * boundaries, force them to be kept up-to-date, because we don't know
-		 * whether the window function(s) will do anything that requires that.
-		 * Failing to advance the pointers would result in being unable to
-		 * trim data from the tuplestore, which is bad.  (If we could know in
-		 * advance whether the window functions will use frame boundary info,
-		 * we could skip creating these pointers in the first place ... but
-		 * unfortunately the window function API doesn't require that.)
+		 * 如果我们为帧边界或组边界创建了辅助读取指针，则强制保持它们处于最新状态，
+		 * 因为我们不知道窗口函数是否会执行需要它们的操作。未能推进这些指针将导致
+		 * 无法从 tuplestore 中裁剪数据，这很糟糕。（如果我们能提前知道窗口函数
+		 * 是否会使用帧边界信息，就可以从一开始跳过创建这些指针...但不幸的是，
+		 * 窗口函数 API 并不要求这样做。）
 		 */
 		if (winstate->framehead_ptr >= 0)
 			update_frameheadpos(winstate);
@@ -2449,14 +2341,13 @@ ExecWindowAgg(PlanState *pstate)
 			update_grouptailpos(winstate);
 
 		/*
-		 * Truncate any no-longer-needed rows from the tuplestore.
+		 * 从 tuplestore 中截断所有不再需要的行。
 		 */
 		tuplestore_trim(winstate->buffer);
 
 		/*
-		 * Form and return a projection tuple using the windowfunc results and
-		 * the current row.  Setting ecxt_outertuple arranges that any Vars
-		 * will be evaluated with respect to that row.
+		 * 使用窗口函数结果和当前行构造并返回投影元组。设置 ecxt_outertuple 可
+		 * 安排任何 Var 相对于该行进行求值。
 		 */
 		econtext->ecxt_outertuple = winstate->ss.ss_ScanTupleSlot;
 
@@ -2467,32 +2358,25 @@ ExecWindowAgg(PlanState *pstate)
 			econtext->ecxt_scantuple = slot;
 
 			/*
-			 * Now evaluate the run condition to see if we need to go into
-			 * pass-through mode, or maybe stop completely.
+			 * 现在求值运行条件（run condition），看看我们是否需要进入直通模式，或者
+			 * 可能完全停止。
 			 */
 			if (!ExecQual(winstate->runcondition, econtext))
 			{
 				/*
-				 * Determine which mode to move into.  If there is no
-				 * PARTITION BY clause and we're the top-level WindowAgg then
-				 * we're done.  This tuple and any future tuples cannot
-				 * possibly match the runcondition.  However, when there is a
-				 * PARTITION BY clause or we're not the top-level window we
-				 * can't just stop as we need to either process other
-				 * partitions or ensure WindowAgg nodes above us receive all
-				 * of the tuples they need to process their WindowFuncs.
+				 * 确定要进入哪种模式。如果没有 PARTITION BY 子句且我们是顶层 WindowAgg，
+				 * 那么我们就完成了。此元组及任何未来元组都不可能匹配 runcondition。然而，
+				 * 当存在 PARTITION BY 子句或者我们不是顶层窗口时，我们不能就此停止，因为
+				 * 我们需要要么处理其他分区，要么确保我们上方的 WindowAgg 节点接收到处理
+				 * 其 WindowFunc 所需的全部元组。
 				 */
 				if (winstate->use_pass_through)
 				{
 					/*
-					 * When switching into a pass-through mode, we'd better
-					 * NULLify the aggregate results as these are no longer
-					 * updated and NULLifying them avoids the old stale
-					 * results lingering.  Some of these might be byref types
-					 * so we can't have them pointing to free'd memory.  The
-					 * planner insisted that quals used in the runcondition
-					 * are strict, so the top-level WindowAgg will always
-					 * filter these NULLs out in the filter clause.
+					 * 切换到直通模式时，我们最好将聚合结果置为 NULL，因为它们不再更新，将其
+					 * 置为 NULL 可避免旧的过期结果残留。其中一些可能是按引用传递的类型，因此
+					 * 我们不能让它们指向已释放的内存。规划器坚持要求 runcondition 中使用的
+					 * 过滤条件是严格的，因此顶层 WindowAgg 总会在过滤子句中将这些 NULL 过滤掉。
 					 */
 					numfuncs = winstate->numfuncs;
 					for (i = 0; i < numfuncs; i++)
@@ -2502,10 +2386,9 @@ ExecWindowAgg(PlanState *pstate)
 					}
 
 					/*
-					 * STRICT pass-through mode is required for the top window
-					 * when there is a PARTITION BY clause.  Otherwise we must
-					 * ensure we store tuples that don't match the
-					 * runcondition so they're available to WindowAggs above.
+					 * 当存在 PARTITION BY 子句时，顶层窗口需要 STRICT 直通模式。否则，我们
+					 * 必须确保保存不匹配 runcondition 的元组，以便上方的 WindowAgg 可以使用
+					 * 它们。
 					 */
 					if (winstate->top_window)
 					{
@@ -2520,8 +2403,7 @@ ExecWindowAgg(PlanState *pstate)
 				else
 				{
 					/*
-					 * Pass-through not required.  We can just return NULL.
-					 * Nothing else will match the runcondition.
+					 * 不需要直通。我们可以直接返回 NULL。不会再有其他元组匹配 runcondition。
 					 */
 					winstate->status = WINDOWAGG_DONE;
 					return NULL;
@@ -2529,7 +2411,7 @@ ExecWindowAgg(PlanState *pstate)
 			}
 
 			/*
-			 * Filter out any tuples we don't need in the top-level WindowAgg.
+			 * 在顶层 WindowAgg 中过滤掉我们不需要的任何元组。
 			 */
 			if (!ExecQual(winstate->ss.ps.qual, econtext))
 			{
@@ -2541,8 +2423,8 @@ ExecWindowAgg(PlanState *pstate)
 		}
 
 		/*
-		 * When not in WINDOWAGG_RUN mode, we must still return this tuple if
-		 * we're anything apart from the top window.
+		 * 当不处于 WINDOWAGG_RUN 模式时，除非我们是顶层窗口，否则仍然必须返回
+		 * 此元组。
 		 */
 		else if (!winstate->top_window)
 			break;
@@ -2554,8 +2436,7 @@ ExecWindowAgg(PlanState *pstate)
 /* -----------------
  * ExecInitWindowAgg
  *
- *	Creates the run-time information for the WindowAgg node produced by the
- *	planner and initializes its outer subtree
+ * 	为规划器生成的 WindowAgg 节点创建运行时信息，并初始化其外表子树
  * -----------------
  */
 WindowAggState *
@@ -2575,94 +2456,90 @@ ExecInitWindowAgg(WindowAgg *node, EState *estate, int eflags)
 	TupleDesc	scanDesc;
 	ListCell   *l;
 
-	/* check for unsupported flags */
+	/* 检查不支持的标志 */
 	Assert(!(eflags & (EXEC_FLAG_BACKWARD | EXEC_FLAG_MARK)));
 
 	/*
-	 * create state structure
+	 * 创建状态结构
 	 */
 	winstate = makeNode(WindowAggState);
 	winstate->ss.ps.plan = (Plan *) node;
 	winstate->ss.ps.state = estate;
 	winstate->ss.ps.ExecProcNode = ExecWindowAgg;
 
-	/* copy frame options to state node for easy access */
+	/* 将帧选项复制到状态节点以便于访问 */
 	winstate->frameOptions = frameOptions;
 
 	/*
-	 * Create expression contexts.  We need two, one for per-input-tuple
-	 * processing and one for per-output-tuple processing.  We cheat a little
-	 * by using ExecAssignExprContext() to build both.
+	 * 创建表达式上下文。我们需要两个：一个用于每输入元组处理，一个用于每输出
+	 * 元组处理。我们取了个巧，使用 ExecAssignExprContext() 来构建这两个上下文。
 	 */
 	ExecAssignExprContext(estate, &winstate->ss.ps);
 	tmpcontext = winstate->ss.ps.ps_ExprContext;
 	winstate->tmpcontext = tmpcontext;
 	ExecAssignExprContext(estate, &winstate->ss.ps);
 
-	/* Create long-lived context for storage of partition-local memory etc */
+	/* 为分区局部内存等存储创建长生命周期内存上下文 */
 	winstate->partcontext =
 		AllocSetContextCreate(CurrentMemoryContext,
 							  "WindowAgg Partition",
 							  ALLOCSET_DEFAULT_SIZES);
 
 	/*
-	 * Create mid-lived context for aggregate trans values etc.
+	 * 为聚合状态转移值等创建中生命周期内存上下文。
 	 *
-	 * Note that moving aggregates each use their own private context, not
-	 * this one.
+	 * 注意，每个移动聚合都使用自己私有的上下文，而不是这一个。
 	 */
 	winstate->aggcontext =
 		AllocSetContextCreate(CurrentMemoryContext,
 							  "WindowAgg Aggregates",
 							  ALLOCSET_DEFAULT_SIZES);
 
-	/* Only the top-level WindowAgg may have a qual */
+	/* 只有顶层 WindowAgg 才可能有 qual */
 	Assert(node->plan.qual == NIL || node->topWindow);
 
-	/* Initialize the qual */
+	/* 初始化过滤条件（qual） */
 	winstate->ss.ps.qual = ExecInitQual(node->plan.qual,
 										(PlanState *) winstate);
 
 	/*
-	 * Setup the run condition, if we received one from the query planner.
-	 * When set, this may allow us to move into pass-through mode so that we
-	 * don't have to perform any further evaluation of WindowFuncs in the
-	 * current partition or possibly stop returning tuples altogether when all
-	 * tuples are in the same partition.
+	 * 如果我们从查询规划器收到了运行条件，则设置它。设置后，这可能允许我们进入
+	 * 直通模式，从而无需对当前分区中的 WindowFunc 执行进一步求值，或者当所有
+	 * 元组都在同一分区中时可能完全停止返回元组。
 	 */
 	winstate->runcondition = ExecInitQual(node->runCondition,
 										  (PlanState *) winstate);
 
 	/*
-	 * When we're not the top-level WindowAgg node or we are but have a
-	 * PARTITION BY clause we must move into one of the WINDOWAGG_PASSTHROUGH*
-	 * modes when the runCondition becomes false.
+	 * 当我们不是顶层 WindowAgg 节点，或者我们是顶层节点但有 PARTITION BY
+	 * 子句时，当 runCondition 变为 false 时，我们必须进入某种
+	 * WINDOWAGG_PASSTHROUGH* 模式。
 	 */
 	winstate->use_pass_through = !node->topWindow || node->partNumCols > 0;
 
-	/* remember if we're the top-window or we are below the top-window */
+	/* 记住我们是顶层窗口还是位于顶层窗口之下 */
 	winstate->top_window = node->topWindow;
 
 	/*
-	 * initialize child nodes
+	 * 初始化子节点
 	 */
 	outerPlan = outerPlan(node);
 	outerPlanState(winstate) = ExecInitNode(outerPlan, estate, eflags);
 
 	/*
-	 * initialize source tuple type (which is also the tuple type that we'll
-	 * store in the tuplestore and use in all our working slots).
+	 * 初始化源元组类型（这也是我们将存入 tuplestore 并在所有工作槽中使用的
+	 * 元组类型）。
 	 */
 	ExecCreateScanSlotFromOuterPlan(estate, &winstate->ss, &TTSOpsMinimalTuple);
 	scanDesc = winstate->ss.ss_ScanTupleSlot->tts_tupleDescriptor;
 
-	/* the outer tuple isn't the child's tuple, but always a minimal tuple */
+	/* 外表元组不是子节点的元组，而总是最小元组 */
 	winstate->ss.ps.outeropsset = true;
 	winstate->ss.ps.outerops = &TTSOpsMinimalTuple;
 	winstate->ss.ps.outeropsfixed = true;
 
 	/*
-	 * tuple table initialization
+	 * 元组表初始化
 	 */
 	winstate->first_part_slot = ExecInitExtraTupleSlot(estate, scanDesc,
 													   &TTSOpsMinimalTuple);
@@ -2674,9 +2551,8 @@ ExecInitWindowAgg(WindowAgg *node, EState *estate, int eflags)
 												   &TTSOpsMinimalTuple);
 
 	/*
-	 * create frame head and tail slots only if needed (must create slots in
-	 * exactly the same cases that update_frameheadpos and update_frametailpos
-	 * need them)
+	 * 仅在需要时创建帧头槽和帧尾槽（必须在与 update_frameheadpos 和
+	 * update_frametailpos 需要它们完全相同的情况下创建槽）
 	 */
 	winstate->framehead_slot = winstate->frametail_slot = NULL;
 
@@ -2695,12 +2571,12 @@ ExecInitWindowAgg(WindowAgg *node, EState *estate, int eflags)
 	}
 
 	/*
-	 * Initialize result slot, type and projection.
+	 * 初始化结果槽、类型和投影。
 	 */
 	ExecInitResultTupleSlotTL(&winstate->ss.ps, &TTSOpsVirtual);
 	ExecAssignProjectionInfo(&winstate->ss.ps, NULL);
 
-	/* Set up data for comparing tuples */
+	/* 设置用于比较元组的数据 */
 	if (node->partNumCols > 0)
 		winstate->partEqfunction =
 			execTuplesMatchPrepare(scanDesc,
@@ -2720,7 +2596,7 @@ ExecInitWindowAgg(WindowAgg *node, EState *estate, int eflags)
 								   &winstate->ss.ps);
 
 	/*
-	 * WindowAgg nodes use aggvalues and aggnulls as well as Agg nodes.
+	 * WindowAgg 节点和 Agg 节点一样使用 aggvalues 和 aggnulls。
 	 */
 	numfuncs = winstate->numfuncs;
 	numaggs = winstate->numaggs;
@@ -2729,7 +2605,7 @@ ExecInitWindowAgg(WindowAgg *node, EState *estate, int eflags)
 	econtext->ecxt_aggnulls = palloc0_array(bool, numfuncs);
 
 	/*
-	 * allocate per-wfunc/per-agg state information.
+	 * 分配每窗口函数/每聚合函数状态信息。
 	 */
 	perfunc = palloc0_array(WindowStatePerFuncData, numfuncs);
 	peragg = palloc0_array(WindowStatePerAggData, numaggs);
@@ -2746,11 +2622,11 @@ ExecInitWindowAgg(WindowAgg *node, EState *estate, int eflags)
 		AclResult	aclresult;
 		int			i;
 
-		if (wfunc->winref != node->winref)	/* planner screwed up? */
+		if (wfunc->winref != node->winref)	/* 规划器出错了吗？ */
 			elog(ERROR, "WindowFunc with winref %u assigned to WindowAgg with winref %u",
 				 wfunc->winref, node->winref);
 
-		/* Look for a previous duplicate window function */
+		/* 查找先前重复的窗口函数 */
 		for (i = 0; i <= wfuncno; i++)
 		{
 			if (equal(wfunc, perfunc[i].wfunc) &&
@@ -2759,18 +2635,18 @@ ExecInitWindowAgg(WindowAgg *node, EState *estate, int eflags)
 		}
 		if (i <= wfuncno)
 		{
-			/* Found a match to an existing entry, so just mark it */
+			/* 找到与现有项的匹配，因此直接标记它 */
 			wfuncstate->wfuncno = i;
 			continue;
 		}
 
-		/* Nope, so assign a new PerAgg record */
+		/* 没有找到，因此分配一个新的 PerAgg 记录 */
 		perfuncstate = &perfunc[++wfuncno];
 
-		/* Mark WindowFunc state node with assigned index in the result array */
+		/* 用结果数组中分配的索引标记 WindowFunc 状态节点 */
 		wfuncstate->wfuncno = wfuncno;
 
-		/* Check permission to call window function */
+		/* 检查调用窗口函数的权限 */
 		aclresult = object_aclcheck(ProcedureRelationId, wfunc->winfnoid, GetUserId(),
 									ACL_EXECUTE);
 		if (aclresult != ACLCHECK_OK)
@@ -2778,7 +2654,7 @@ ExecInitWindowAgg(WindowAgg *node, EState *estate, int eflags)
 						   get_func_name(wfunc->winfnoid));
 		InvokeFunctionExecuteHook(wfunc->winfnoid);
 
-		/* Fill in the perfuncstate data */
+		/* 填充 perfuncstate 数据 */
 		perfuncstate->wfuncstate = wfuncstate;
 		perfuncstate->wfunc = wfunc;
 		perfuncstate->numArguments = list_length(wfuncstate->args);
@@ -2789,8 +2665,7 @@ ExecInitWindowAgg(WindowAgg *node, EState *estate, int eflags)
 						&perfuncstate->resulttypeByVal);
 
 		/*
-		 * If it's really just a plain aggregate function, we'll emulate the
-		 * Agg environment for it.
+		 * 如果它实际上只是一个普通聚合函数，我们将为它模拟 Agg 环境。
 		 */
 		perfuncstate->plain_agg = wfunc->winagg;
 		if (wfunc->winagg)
@@ -2813,18 +2688,18 @@ ExecInitWindowAgg(WindowAgg *node, EState *estate, int eflags)
 			winobj->ignore_nulls = wfunc->ignore_nulls;
 			init_notnull_info(winobj, perfuncstate);
 
-			/* It's a real window function, so set up to call it. */
+			/* 它是一个真正的窗口函数，因此设置以便调用它。 */
 			fmgr_info_cxt(wfunc->winfnoid, &perfuncstate->flinfo,
 						  econtext->ecxt_per_query_memory);
 			fmgr_info_set_expr((Node *) wfunc, &perfuncstate->flinfo);
 		}
 	}
 
-	/* Update numfuncs, numaggs to match number of unique functions found */
+	/* 更新 numfuncs 和 numaggs 以匹配找到的唯一函数数量 */
 	winstate->numfuncs = wfuncno + 1;
 	winstate->numaggs = aggno + 1;
 
-	/* Set up WindowObject for aggregates, if needed */
+	/* 如果需要，为聚合设置 WindowObject */
 	if (winstate->numaggs > 0)
 	{
 		WindowObject agg_winobj = makeNode(WindowObjectData);
@@ -2832,22 +2707,22 @@ ExecInitWindowAgg(WindowAgg *node, EState *estate, int eflags)
 		agg_winobj->winstate = winstate;
 		agg_winobj->argstates = NIL;
 		agg_winobj->localmem = NULL;
-		/* make sure markptr = -1 to invalidate. It may not get used */
+		/* 确保 markptr = -1 以使其无效。它可能不会被使用 */
 		agg_winobj->markptr = -1;
 		agg_winobj->readptr = -1;
 		winstate->agg_winobj = agg_winobj;
 	}
 
-	/* Set the status to running */
+	/* 将状态设为运行中 */
 	winstate->status = WINDOWAGG_RUN;
 
-	/* initialize frame bound offset expressions */
+	/* 初始化帧边界偏移量表达式 */
 	winstate->startOffset = ExecInitExpr((Expr *) node->startOffset,
 										 (PlanState *) winstate);
 	winstate->endOffset = ExecInitExpr((Expr *) node->endOffset,
 									   (PlanState *) winstate);
 
-	/* Lookup in_range support functions if needed */
+	/* 如果需要，查找 in_range 支持函数 */
 	if (OidIsValid(node->startInRangeFunc))
 		fmgr_info(node->startInRangeFunc, &winstate->startInRangeFunc);
 	if (OidIsValid(node->endInRangeFunc))
@@ -2878,7 +2753,7 @@ ExecEndWindowAgg(WindowAggState *node)
 	{
 		tuplestore_end(node->buffer);
 
-		/* nullify so that release_partition skips the tuplestore_clear() */
+		/* 置空以便 release_partition 跳过 tuplestore_clear() */
 		node->buffer = NULL;
 	}
 
@@ -2912,10 +2787,10 @@ ExecReScanWindowAgg(WindowAggState *node)
 	node->status = WINDOWAGG_RUN;
 	node->all_first = true;
 
-	/* release tuplestore et al */
+	/* 释放 tuplestore 等资源 */
 	release_partition(node);
 
-	/* release all temp tuples, but especially first_part_slot */
+	/* 释放所有临时元组，尤其是 first_part_slot */
 	ExecClearTuple(node->ss.ss_ScanTupleSlot);
 	ExecClearTuple(node->first_part_slot);
 	ExecClearTuple(node->agg_row_slot);
@@ -2926,13 +2801,12 @@ ExecReScanWindowAgg(WindowAggState *node)
 	if (node->frametail_slot)
 		ExecClearTuple(node->frametail_slot);
 
-	/* Forget current wfunc values */
+	/* 忘记当前的 wfunc 值 */
 	MemSet(econtext->ecxt_aggvalues, 0, sizeof(Datum) * node->numfuncs);
 	MemSet(econtext->ecxt_aggnulls, 0, sizeof(bool) * node->numfuncs);
 
 	/*
-	 * if chgParam of subnode is not null then plan will be re-scanned by
-	 * first ExecProcNode.
+	 * 如果子节点的 chgParam 不为空，则首次 ExecProcNode 会重新扫描该计划。
 	 */
 	if (outerPlan->chgParam == NULL)
 		ExecReScan(outerPlan);
@@ -2941,7 +2815,7 @@ ExecReScanWindowAgg(WindowAggState *node)
 /*
  * initialize_peragg
  *
- * Almost same as in nodeAgg.c, except we don't support DISTINCT currently.
+ * 与 nodeAgg.c 中的几乎相同，只是我们目前不支持 DISTINCT。
  */
 static WindowStatePerAggData *
 initialize_peragg(WindowAggState *winstate, WindowFunc *wfunc,
@@ -2970,15 +2844,13 @@ initialize_peragg(WindowAggState *winstate, WindowFunc *wfunc,
 	numArguments = list_length(wfunc->args);
 
 	/*
-	 * Check the number of arguments, to protect fixed-size arrays here and
-	 * later in node execution.
+	 * 检查参数数量，以保护此处以及稍后节点执行中的固定大小数组。
 	 *
-	 * Aggregates can have at most FUNC_MAX_ARGS-1 args (compare
-	 * AggregateCreate, whose error message we want to match).  Ordinarily
-	 * this would have been checked while creating the WindowFunc, but it's
-	 * possible that we are looking at a parsetree from a stored view that was
-	 * made by a server executable with a different value of FUNC_MAX_ARGS, or
-	 * an executable in which parse_func.c didn't enforce the correct limit.
+	 * 聚合函数最多可以有 FUNC_MAX_ARGS-1 个参数（对比 AggregateCreate，我们
+	 * 希望匹配其错误消息）。通常这在创建 WindowFunc 时就已经检查过，但我们
+	 * 有可能正在查看来自某个已存储视图的语法解析树，而该视图是由 FUNC_MAX_ARGS
+	 * 值不同的服务器可执行文件生成的，或者是由 parse_func.c 未强制执行正确限制
+	 * 的可执行文件生成的。
 	 */
 	if (numArguments > FUNC_MAX_ARGS - 1)
 		ereport(ERROR,
@@ -3001,36 +2873,30 @@ initialize_peragg(WindowAggState *winstate, WindowFunc *wfunc,
 	aggform = (Form_pg_aggregate) GETSTRUCT(aggTuple);
 
 	/*
-	 * Figure out whether we want to use the moving-aggregate implementation,
-	 * and collect the right set of fields from the pg_aggregate entry.
+	 * 确定是否要使用移动聚合实现，并从 pg_aggregate 项中收集正确的字段集合。
 	 *
-	 * It's possible that an aggregate would supply a safe moving-aggregate
-	 * implementation and an unsafe normal one, in which case our hand is
-	 * forced.  Otherwise, if the frame head can't move, we don't need
-	 * moving-aggregate code.  Even if we'd like to use it, don't do so if the
-	 * aggregate's arguments (and FILTER clause if any) contain any calls to
-	 * volatile functions.  Otherwise, the difference between restarting and
-	 * not restarting the aggregation would be user-visible.
+	 * 某个聚合函数可能提供了安全的移动聚合实现和不安全的普通实现，此时我们
+	 * 别无选择。否则，如果帧头不会移动，就不需要移动聚合代码。即使我们想使用
+	 * 它，如果聚合函数的参数（以及 FILTER 子句，如有）包含任何易变（volatile）
+	 * 函数调用，也不要使用它。否则，重启与不重启聚合之间的差异将对用户可见。
 	 *
-	 * We also don't risk using moving aggregates when there are subplans in
-	 * the arguments or FILTER clause.  This is partly because
-	 * contain_volatile_functions() doesn't look inside subplans; but there
-	 * are other reasons why a subplan's output might be volatile.  For
-	 * example, syncscan mode can render the results nonrepeatable.
+	 * 当参数或 FILTER 子句中存在子计划时，我们也不冒险使用移动聚合。这一部分
+	 * 是因为 contain_volatile_functions() 不会深入子计划内部检查；但子计划的
+	 * 输出可能易变还有其他原因。例如，syncscan 模式可能导致结果不可重复。
 	 */
 	if (!OidIsValid(aggform->aggminvtransfn))
-		use_ma_code = false;	/* sine qua non */
+		use_ma_code = false;	/* 必要条件 */
 	else if (aggform->aggmfinalmodify == AGGMODIFY_READ_ONLY &&
 			 aggform->aggfinalmodify != AGGMODIFY_READ_ONLY)
-		use_ma_code = true;		/* decision forced by safety */
+		use_ma_code = true;		/* 出于安全考虑不得不做此决定 */
 	else if (winstate->frameOptions & FRAMEOPTION_START_UNBOUNDED_PRECEDING)
-		use_ma_code = false;	/* non-moving frame head */
+		use_ma_code = false;	/* 帧头不可移动 */
 	else if (contain_volatile_functions((Node *) wfunc))
-		use_ma_code = false;	/* avoid possible behavioral change */
+		use_ma_code = false;	/* 避免可能的行为变化 */
 	else if (contain_subplans((Node *) wfunc))
-		use_ma_code = false;	/* subplans might contain volatile functions */
+		use_ma_code = false;	/* 子计划可能包含易变函数 */
 	else
-		use_ma_code = true;		/* yes, let's use it */
+		use_ma_code = true;		/* 是的，使用它 */
 	if (use_ma_code)
 	{
 		peraggstate->transfn_oid = transfn_oid = aggform->aggmtransfn;
@@ -3053,11 +2919,11 @@ initialize_peragg(WindowAggState *winstate, WindowFunc *wfunc,
 	}
 
 	/*
-	 * ExecInitWindowAgg already checked permission to call aggregate function
-	 * ... but we still need to check the component functions
+	 * ExecInitWindowAgg 已经检查了调用聚合函数的权限
+	 * ... 但我们仍需检查各组成函数
 	 */
 
-	/* Check that aggregate owner has permission to call component fns */
+	/* 检查聚合函数所有者是否有权限调用各组成函数 */
 	{
 		HeapTuple	procTuple;
 		Oid			aggOwner;
@@ -3099,9 +2965,8 @@ initialize_peragg(WindowAggState *winstate, WindowFunc *wfunc,
 	}
 
 	/*
-	 * If the selected finalfn isn't read-only, we can't run this aggregate as
-	 * a window function.  This is a user-facing error, so we take a bit more
-	 * care with the error message than elsewhere in this function.
+	 * 如果所选的 finalfn 不是只读的，我们就无法将此聚合作为窗口函数运行。
+	 * 这是一个面向用户的错误，因此我们在错误消息上比本函数的其他地方更用心。
 	 */
 	if (finalmodify != AGGMODIFY_READ_ONLY)
 		ereport(ERROR,
@@ -3109,23 +2974,23 @@ initialize_peragg(WindowAggState *winstate, WindowFunc *wfunc,
 				 errmsg("aggregate function %s does not support use as a window function",
 						format_procedure(wfunc->winfnoid))));
 
-	/* Detect how many arguments to pass to the finalfn */
+	/* 确定要传递给 finalfn 的参数个数 */
 	if (finalextra)
 		peraggstate->numFinalArgs = numArguments + 1;
 	else
 		peraggstate->numFinalArgs = 1;
 
-	/* resolve actual type of transition state, if polymorphic */
+	/* 如果是多态类型，则解析状态转移状态的实际类型 */
 	aggtranstype = resolve_aggregate_transtype(wfunc->winfnoid,
 											   aggtranstype,
 											   inputTypes,
 											   numArguments);
 
-	/* build expression trees using actual argument & result types */
+	/* 使用实际的参数和结果类型构建表达式树 */
 	build_aggregate_transfn_expr(inputTypes,
 								 numArguments,
-								 0, /* no ordered-set window functions yet */
-								 false, /* no variadic window functions yet */
+								 0, /* 目前还没有有序集合窗口函数 */
+								 false, /* 目前还没有可变参数窗口函数 */
 								 aggtranstype,
 								 wfunc->inputcollid,
 								 transfn_oid,
@@ -3133,7 +2998,7 @@ initialize_peragg(WindowAggState *winstate, WindowFunc *wfunc,
 								 &transfnexpr,
 								 &invtransfnexpr);
 
-	/* set up infrastructure for calling the transfn(s) and finalfn */
+	/* 为调用 transfn 和 finalfn 设置基础设施 */
 	fmgr_info(transfn_oid, &peraggstate->transfn);
 	fmgr_info_set_expr((Node *) transfnexpr, &peraggstate->transfn);
 
@@ -3156,7 +3021,7 @@ initialize_peragg(WindowAggState *winstate, WindowFunc *wfunc,
 		fmgr_info_set_expr((Node *) finalfnexpr, &peraggstate->finalfn);
 	}
 
-	/* get info about relevant datatypes */
+	/* 获取相关数据类型的信息 */
 	get_typlenbyval(wfunc->wintype,
 					&peraggstate->resulttypeLen,
 					&peraggstate->resulttypeByVal);
@@ -3165,8 +3030,8 @@ initialize_peragg(WindowAggState *winstate, WindowFunc *wfunc,
 					&peraggstate->transtypeByVal);
 
 	/*
-	 * initval is potentially null, so don't try to access it as a struct
-	 * field. Must do it the hard way with SysCacheGetAttr.
+	 * initval 可能为空，因此不要尝试把它当作结构字段来访问。必须老老实实地
+	 * 通过 SysCacheGetAttr 来获取。
 	 */
 	textInitVal = SysCacheGetAttr(AGGFNOID, aggTuple, initvalAttNo,
 								  &peraggstate->initValueIsNull);
@@ -3178,11 +3043,10 @@ initialize_peragg(WindowAggState *winstate, WindowFunc *wfunc,
 											   aggtranstype);
 
 	/*
-	 * If the transfn is strict and the initval is NULL, make sure input type
-	 * and transtype are the same (or at least binary-compatible), so that
-	 * it's OK to use the first input value as the initial transValue.  This
-	 * should have been checked at agg definition time, but we must check
-	 * again in case the transfn's strictness property has been changed.
+	 * 如果 transfn 是严格的且 initval 为 NULL，确保输入类型和状态转移类型相同
+	 * （或至少二进制兼容），以便可以使用第一个输入值作为初始 transValue。
+	 * 这应当在定义聚合时已经检查过，但以防 transfn 的严格性属性被修改，我们
+	 * 必须再次检查。
 	 */
 	if (peraggstate->transfn.fn_strict && peraggstate->initValueIsNull)
 	{
@@ -3195,12 +3059,10 @@ initialize_peragg(WindowAggState *winstate, WindowFunc *wfunc,
 	}
 
 	/*
-	 * Insist that forward and inverse transition functions have the same
-	 * strictness setting.  Allowing them to differ would require handling
-	 * more special cases in advance_windowaggregate and
-	 * advance_windowaggregate_base, for no discernible benefit.  This should
-	 * have been checked at agg definition time, but we must check again in
-	 * case either function's strictness property has been changed.
+	 * 坚持要求正向和逆向状态转移函数具有相同的严格性设置。允许它们不同将
+	 * 需要在 advance_windowaggregate 和 advance_windowaggregate_base 中处理
+	 * 更多特殊情况，而没有任何明显好处。这应当在定义聚合时已经检查过，但以防
+	 * 任一函数的严格性属性被修改，我们必须再次检查。
 	 */
 	if (OidIsValid(invtransfn_oid) &&
 		peraggstate->transfn.fn_strict != peraggstate->invtransfn.fn_strict)
@@ -3209,18 +3071,14 @@ initialize_peragg(WindowAggState *winstate, WindowFunc *wfunc,
 				 errmsg("strictness of aggregate's forward and inverse transition functions must match")));
 
 	/*
-	 * Moving aggregates use their own aggcontext.
+	 * 移动聚合使用自己独立的 aggcontext。
 	 *
-	 * This is necessary because they might restart at different times, so we
-	 * might never be able to reset the shared context otherwise.  We can't
-	 * make it the aggregates' responsibility to clean up after themselves,
-	 * because strict aggregates must be restarted whenever we remove their
-	 * last non-NULL input, which the aggregate won't be aware is happening.
-	 * Also, just pfree()ing the transValue upon restarting wouldn't help,
-	 * since we'd miss any indirectly referenced data.  We could, in theory,
-	 * make the memory allocation rules for moving aggregates different than
-	 * they have historically been for plain aggregates, but that seems grotty
-	 * and likely to lead to memory leaks.
+	 * 这是必需的，因为它们可能在不同的时间重启，否则我们可能永远无法重置
+	 * 共享上下文。我们不能让聚合函数自己负责清理自己，因为严格的聚合函数在
+	 * 我们移除其最后一个非 NULL 输入时必须重启，而聚合函数不会察觉这件事
+	 * 正在发生。此外，仅在重启时对 transValue 执行 pfree() 也没有帮助，因为
+	 * 我们会漏掉任何间接引用的数据。理论上，我们可以为移动聚合制定不同于传统
+	 * 普通聚合的内存分配规则，但这看起来很糟糕，且容易导致内存泄漏。
 	 */
 	if (OidIsValid(invtransfn_oid))
 		peraggstate->aggcontext =
@@ -3253,9 +3111,9 @@ GetAggInitVal(Datum textInitVal, Oid transtype)
 
 /*
  * are_peers
- * compare two rows to see if they are equal according to the ORDER BY clause
+ * 比较两行，根据 ORDER BY 子句判断它们是否相等
  *
- * NB: this does not consider the window frame mode.
+ * 注意：这不考虑窗口帧模式。
  */
 static bool
 are_peers(WindowAggState *winstate, TupleTableSlot *slot1,
@@ -3264,7 +3122,7 @@ are_peers(WindowAggState *winstate, TupleTableSlot *slot1,
 	WindowAgg  *node = (WindowAgg *) winstate->ss.ps.plan;
 	ExprContext *econtext = winstate->tmpcontext;
 
-	/* If no ORDER BY, all rows are peers with each other */
+	/* 如果没有 ORDER BY，则所有行相互都是同等行 */
 	if (node->ordNumCols == 0)
 		return true;
 
@@ -3275,10 +3133,9 @@ are_peers(WindowAggState *winstate, TupleTableSlot *slot1,
 
 /*
  * window_gettupleslot
- *	Fetch the pos'th tuple of the current partition into the slot,
- *	using the winobj's read pointer
+ * 	使用 winobj 的读取指针，将当前分区的第 pos 个元组获取到一个槽中
  *
- * Returns true if successful, false if no such row
+ * 如果成功则返回 true，如果没有该行则返回 false
  */
 static bool
 window_gettupleslot(WindowObject winobj, int64 pos, TupleTableSlot *slot)
@@ -3286,14 +3143,14 @@ window_gettupleslot(WindowObject winobj, int64 pos, TupleTableSlot *slot)
 	WindowAggState *winstate = winobj->winstate;
 	MemoryContext oldcontext;
 
-	/* often called repeatedly in a row */
+	/* 经常被连续重复调用 */
 	CHECK_FOR_INTERRUPTS();
 
-	/* Don't allow passing -1 to spool_tuples here */
+	/* 此处不允许向 spool_tuples 传入 -1 */
 	if (pos < 0)
 		return false;
 
-	/* If necessary, fetch the tuple into the spool */
+	/* 如有必要，将该元组缓冲进 spool */
 	spool_tuples(winstate, pos);
 
 	if (pos >= winstate->spooled_rows)
@@ -3307,7 +3164,7 @@ window_gettupleslot(WindowObject winobj, int64 pos, TupleTableSlot *slot)
 	tuplestore_select_read_pointer(winstate->buffer, winobj->readptr);
 
 	/*
-	 * Advance or rewind until we are within one tuple of the one we want.
+	 * 向前推进或向后倒回，直到距目标元组只有一行之遥。
 	 */
 	if (winobj->seekpos < pos - 1)
 	{
@@ -3328,23 +3185,20 @@ window_gettupleslot(WindowObject winobj, int64 pos, TupleTableSlot *slot)
 	else if (winobj->seekpos == pos)
 	{
 		/*
-		 * There's no API to refetch the tuple at the current position.  We
-		 * have to move one tuple forward, and then one backward.  (We don't
-		 * do it the other way because we might try to fetch the row before
-		 * our mark, which isn't allowed.)  XXX this case could stand to be
-		 * optimized.
+		 * 目前没有用于重新获取当前位置元组的 API。我们必须先向前移动一个元组，
+		 * 再向后移动一个元组。（我们不反过来做，是因为那样可能会尝试获取标记之前
+		 * 的行，而这是不允许的。）XXX 这种情况值得优化。
 		 */
 		tuplestore_advance(winstate->buffer, true);
 		winobj->seekpos++;
 	}
 
 	/*
-	 * Now we should be on the tuple immediately before or after the one we
-	 * want, so just fetch forwards or backwards as appropriate.
+	 * 现在我们应该停留在紧挨着目标元组之前或之后的那个元组上，因此只需视
+	 * 情况向前或向后获取即可。
 	 *
-	 * Notice that we tell tuplestore_gettupleslot to make a physical copy of
-	 * the fetched tuple.  This ensures that the slot's contents remain valid
-	 * through manipulations of the tuplestore, which some callers depend on.
+	 * 注意，我们要求 tuplestore_gettupleslot 制作所获取元组的物理副本。这确保
+	 * 在操作 tuplestore 的整个过程中槽的内容保持有效，某些调用方正依赖这一点。
 	 */
 	if (winobj->seekpos > pos)
 	{
@@ -3368,8 +3222,7 @@ window_gettupleslot(WindowObject winobj, int64 pos, TupleTableSlot *slot)
 
 /*
  * gettuple_eval_partition
- * get tuple in a partition and evaluate the window function's argument
- * expression on it.
+ * 获取分区中的元组，并在其上求值窗口函数的参数表达式。
  */
 static Datum
 gettuple_eval_partition(WindowObject winobj, int argno,
@@ -3383,7 +3236,7 @@ gettuple_eval_partition(WindowObject winobj, int argno,
 	slot = winstate->temp_slot_1;
 	if (!window_gettupleslot(winobj, abs_pos, slot))
 	{
-		/* out of partition */
+		/* 超出分区范围 */
 		if (isout)
 			*isout = true;
 		*isnull = true;
@@ -3401,8 +3254,8 @@ gettuple_eval_partition(WindowObject winobj, int argno,
 
 /*
  * ignorenulls_getfuncarginframe
- * For IGNORE NULLS, get the next nonnull value in the frame, moving forward
- * or backward until we find a value or reach the frame's end.
+ * 对于 IGNORE NULLS，获取帧中的下一个非空值，向前或向后移动，直到找到值
+ * 或到达帧末尾。
  */
 static Datum
 ignorenulls_getfuncarginframe(WindowObject winobj, int argno,
@@ -3431,10 +3284,10 @@ ignorenulls_getfuncarginframe(WindowObject winobj, int argno,
 	{
 		case WINDOW_SEEK_CURRENT:
 			elog(ERROR, "WINDOW_SEEK_CURRENT is not supported for WinGetFuncArgInFrame");
-			abs_pos = mark_pos = 0; /* keep compiler quiet */
+			abs_pos = mark_pos = 0; /* 让编译器保持安静 */
 			break;
 		case WINDOW_SEEK_HEAD:
-			/* rejecting relpos < 0 is easy and simplifies code below */
+			/* 拒绝 relpos < 0 很简单，并能简化下面的代码 */
 			if (relpos < 0)
 				goto out_of_frame;
 			update_frameheadpos(winstate);
@@ -3443,23 +3296,22 @@ ignorenulls_getfuncarginframe(WindowObject winobj, int argno,
 			forward = 1;
 			break;
 		case WINDOW_SEEK_TAIL:
-			/* rejecting relpos > 0 is easy and simplifies code below */
+			/* 拒绝 relpos > 0 很简单，并能简化下面的代码 */
 			if (relpos > 0)
 				goto out_of_frame;
 			update_frametailpos(winstate);
 			abs_pos = winstate->frametailpos - 1;
-			mark_pos = 0;		/* keep compiler quiet */
+			mark_pos = 0;		/* 让编译器保持安静 */
 			forward = -1;
 			break;
 		default:
 			elog(ERROR, "unrecognized window seek type: %d", seektype);
-			abs_pos = mark_pos = 0; /* keep compiler quiet */
+			abs_pos = mark_pos = 0; /* 让编译器保持安静 */
 			break;
 	}
 
 	/*
-	 * Get the next nonnull value in the frame, moving forward or backward
-	 * until we find a value or reach the frame's end.
+	 * 获取帧中的下一个非空值，向前或向后移动，直到找到值或到达帧末尾。
 	 */
 	do
 	{
@@ -3467,14 +3319,14 @@ ignorenulls_getfuncarginframe(WindowObject winobj, int argno,
 		int			v;
 
 		/*
-		 * Check apparent out of frame case.  We need to do this because we
-		 * may not call window_gettupleslot before row_is_in_frame, which
-		 * supposes abs_pos is never negative.
+		 * 检查明显超出帧的情况。我们需要这样做，是因为我们不能在调用
+		 * row_is_in_frame 之前调用 window_gettupleslot，而前者假定 abs_pos
+		 * 永远不为负。
 		 */
 		if (abs_pos < 0)
 			goto out_of_frame;
 
-		/* check whether row is in frame */
+		/* 检查该行是否在帧内 */
 		inframe = row_is_in_frame(winobj, abs_pos, slot, true);
 		if (inframe == -1)
 			goto out_of_frame;
@@ -3485,10 +3337,10 @@ ignorenulls_getfuncarginframe(WindowObject winobj, int argno,
 			*isout = false;
 
 		v = get_notnull_info(winobj, abs_pos, argno);
-		if (v == NN_NULL)		/* this row is known to be NULL */
+		if (v == NN_NULL)		/* 已知该行为 NULL */
 			goto advance;
 
-		else if (v == NN_UNKNOWN)	/* need to check NULL or not */
+		else if (v == NN_UNKNOWN)	/* 需要检查是否为 NULL */
 		{
 			if (!window_gettupleslot(winobj, abs_pos, slot))
 				goto out_of_frame;
@@ -3501,15 +3353,15 @@ ignorenulls_getfuncarginframe(WindowObject winobj, int argno,
 			if (!*isnull)
 				notnull_offset++;
 
-			/* record the row status */
+			/* 记录行状态 */
 			put_notnull_info(winobj, abs_pos, argno, *isnull);
 		}
-		else					/* this row is known to be NOT NULL */
+		else					/* 已知该行为非 NULL */
 		{
 			notnull_offset++;
 			if (notnull_offset > notnull_relpos)
 			{
-				/* to prepare exiting this loop, datum needs to be set */
+				/* 为了准备退出此循环，需要设置 datum */
 				if (!window_gettupleslot(winobj, abs_pos, slot))
 					goto out_of_frame;
 
@@ -3539,7 +3391,7 @@ out_of_frame:
 
 /*
  * init_notnull_info
- * Initialize non null map.
+ * 初始化非空映射。
  */
 static void
 init_notnull_info(WindowObject winobj, WindowStatePerFunc perfuncstate)
@@ -3570,19 +3422,19 @@ init_notnull_info(WindowObject winobj, WindowStatePerFunc perfuncstate)
 
 /*
  * grow_notnull_info
- * expand notnull_info if necessary.
- * pos: not null info position
- * argno: argument number
+ * 如有必要，扩展 notnull_info。
+ * pos：非空信息位置
+ * argno：参数编号
  */
 static void
 grow_notnull_info(WindowObject winobj, int64 pos, int argno)
 {
-/* initial number of notnull info members */
+/* notnull 信息成员的初始数量 */
 #define	INIT_NOT_NULL_INFO_NUM	128
 
 	if (pos >= winobj->num_notnull_info[argno])
 	{
-		/* We may be called in a short-lived context */
+		/* 我们可能会在短生命周期的内存上下文中被调用 */
 		MemoryContext oldcontext = MemoryContextSwitchTo
 			(winobj->winstate->ss.ps.ps_ExprContext->ecxt_per_query_memory);
 
@@ -3592,8 +3444,7 @@ grow_notnull_info(WindowObject winobj, int64 pos, int argno)
 				(winobj->num_notnull_info[argno]);
 			Size		newsize;
 
-			if (oldsize == 0)	/* memory has not been allocated yet for this
-								 * arg */
+			if (oldsize == 0)	/* 尚未为此参数分配内存 */
 			{
 				newsize = NN_POS_TO_BYTES(INIT_NOT_NULL_INFO_NUM);
 				winobj->notnull_info[argno] = palloc0(newsize);
@@ -3614,9 +3465,9 @@ grow_notnull_info(WindowObject winobj, int64 pos, int argno)
 
 /*
  * get_notnull_info
- * retrieve a map
- * pos: map position
- * argno: argument number
+ * 检索映射
+ * pos：映射位置
+ * argno：参数编号
  */
 static uint8
 get_notnull_info(WindowObject winobj, int64 pos, int argno)
@@ -3637,10 +3488,10 @@ get_notnull_info(WindowObject winobj, int64 pos, int argno)
 
 /*
  * put_notnull_info
- * update map
- * pos: map position
- * argno: argument number
- * isnull: indicate NULL or NOT
+ * 更新映射
+ * pos：映射位置
+ * argno：参数编号
+ * isnull：指示是否为 NULL
  */
 static void
 put_notnull_info(WindowObject winobj, int64 pos, int argno, bool isnull)
@@ -3659,22 +3510,22 @@ put_notnull_info(WindowObject winobj, int64 pos, int argno, bool isnull)
 	mbp = winobj->notnull_info[argno];
 	mb = mbp[bpos];
 	shift = NN_SHIFT(pos);
-	mb &= ~(NN_MASK << shift);	/* clear map */
-	mb |= (val << shift);		/* update map */
+	mb &= ~(NN_MASK << shift);	/* 清除映射 */
+	mb |= (val << shift);		/* 更新映射 */
 	mbp[bpos] = mb;
 }
 
 /***********************************************************************
- * API exposed to window functions
+ * 暴露给窗口函数的 API
  ***********************************************************************/
 
 
 /*
  * WinCheckAndInitializeNullTreatment
- *		Check null treatment clause and sets ignore_nulls
+ * 		检查空值处理子句并设置 ignore_nulls
  *
- * Window functions should call this to check if they are being called with
- * a null treatment clause when they don't allow it, or to set ignore_nulls.
+ * 窗口函数应当调用此函数，以检查是否在它们不允许的情况下被传入了空值处理
+ * 子句，或者用于设置 ignore_nulls。
  */
 void
 WinCheckAndInitializeNullTreatment(WindowObject winobj,
@@ -3699,15 +3550,13 @@ WinCheckAndInitializeNullTreatment(WindowObject winobj,
 
 /*
  * WinGetPartitionLocalMemory
- *		Get working memory that lives till end of partition processing
+ * 		获取存活到分区处理结束为止的工作内存
  *
- * On first call within a given partition, this allocates and zeroes the
- * requested amount of space.  Subsequent calls just return the same chunk.
+ * 在给定分区内首次调用时，这会分配并清零请求大小的空间。后续调用只是返回
+ * 同一块内存。
  *
- * Memory obtained this way is normally used to hold state that should be
- * automatically reset for each new partition.  If a window function wants
- * to hold state across the whole query, fcinfo->fn_extra can be used in the
- * usual way for that.
+ * 以此方式获取的内存通常用于保存应当在每个新分区自动重置的状态。如果窗口
+ * 函数想要在整个查询期间保留状态，可以按常规方式使用 fcinfo->fn_extra。
  */
 void *
 WinGetPartitionLocalMemory(WindowObject winobj, Size sz)
@@ -3721,8 +3570,7 @@ WinGetPartitionLocalMemory(WindowObject winobj, Size sz)
 
 /*
  * WinGetCurrentPosition
- *		Return the current row's position (counting from 0) within the current
- *		partition.
+ * 		返回当前行在当前分区内的位置（从 0 开始计数）。
  */
 int64
 WinGetCurrentPosition(WindowObject winobj)
@@ -3733,11 +3581,10 @@ WinGetCurrentPosition(WindowObject winobj)
 
 /*
  * WinGetPartitionRowCount
- *		Return total number of rows contained in the current partition.
+ * 		返回当前分区中包含的总行数。
  *
- * Note: this is a relatively expensive operation because it forces the
- * whole partition to be "spooled" into the tuplestore at once.  Once
- * executed, however, additional calls within the same partition are cheap.
+ * 注意：这是一个相对昂贵的操作，因为它会强制立即将整个分区"缓冲"（spool）
+ * 进 tuplestore。不过，一旦执行过一次，同一分区内的后续调用就会很廉价。
  */
 int64
 WinGetPartitionRowCount(WindowObject winobj)
@@ -3749,13 +3596,11 @@ WinGetPartitionRowCount(WindowObject winobj)
 
 /*
  * WinSetMarkPosition
- *		Set the "mark" position for the window object, which is the oldest row
- *		number (counting from 0) it is allowed to fetch during all subsequent
- *		operations within the current partition.
+ * 		设置窗口对象的"标记"位置，这是它在当前分区内后续所有操作中允许获取的
+ * 		最旧行号（从 0 开始计数）。
  *
- * Window functions do not have to call this, but are encouraged to move the
- * mark forward when possible to keep the tuplestore size down and prevent
- * having to spill rows to disk.
+ * 窗口函数并非必须调用此函数，但鼓励在可能时将标记向前移动，以控制
+ * tuplestore 的大小并避免必须将行溢出到磁盘。
  */
 void
 WinSetMarkPosition(WindowObject winobj, int64 markpos)
@@ -3787,10 +3632,10 @@ WinSetMarkPosition(WindowObject winobj, int64 markpos)
 
 /*
  * WinRowsArePeers
- *		Compare two rows (specified by absolute position in partition) to see
- *		if they are equal according to the ORDER BY clause.
+ * 		比较两行（由分区内的绝对位置指定），根据 ORDER BY 子句判断它们是否
+ * 		相等。
  *
- * NB: this does not consider the window frame mode.
+ * 注意：这不考虑窗口帧模式。
  */
 bool
 WinRowsArePeers(WindowObject winobj, int64 pos1, int64 pos2)
@@ -3805,13 +3650,13 @@ WinRowsArePeers(WindowObject winobj, int64 pos1, int64 pos2)
 	winstate = winobj->winstate;
 	node = (WindowAgg *) winstate->ss.ps.plan;
 
-	/* If no ORDER BY, all rows are peers; don't bother to fetch them */
+	/* 如果没有 ORDER BY，则所有行都是同等行；无需费心获取它们 */
 	if (node->ordNumCols == 0)
 		return true;
 
 	/*
-	 * Note: OK to use temp_slot_2 here because we aren't calling any
-	 * frame-related functions (those tend to clobber temp_slot_2).
+	 * 注意：这里可以使用 temp_slot_2，因为我们没有调用任何与帧相关的函数
+	 * （那些函数往往会覆盖 temp_slot_2）。
 	 */
 	slot1 = winstate->temp_slot_1;
 	slot2 = winstate->temp_slot_2;
@@ -3833,21 +3678,19 @@ WinRowsArePeers(WindowObject winobj, int64 pos1, int64 pos2)
 
 /*
  * WinGetFuncArgInPartition
- *		Evaluate a window function's argument expression on a specified
- *		row of the partition.  The row is identified in lseek(2) style,
- *		i.e. relative to the current, first, or last row.
+ * 		在分区的指定行上求值窗口函数的参数表达式。该行以 lseek(2) 风格标识，
+ * 		即相对于当前行、第一行或最后一行。
  *
- * argno: argument number to evaluate (counted from 0)
- * relpos: signed rowcount offset from the seek position
- * seektype: WINDOW_SEEK_CURRENT, WINDOW_SEEK_HEAD, or WINDOW_SEEK_TAIL
- * set_mark: If the row is found and set_mark is true, the mark is moved to
- *		the row as a side-effect.
- * isnull: output argument, receives isnull status of result
- * isout: output argument, set to indicate whether target row position
- *		is out of partition (can pass NULL if caller doesn't care about this)
+ * argno：要求值的参数编号（从 0 开始计数）
+ * relpos：相对于定位位置的有符号行偏移量
+ * seektype：WINDOW_SEEK_CURRENT、WINDOW_SEEK_HEAD 或 WINDOW_SEEK_TAIL
+ * set_mark：如果找到该行且 set_mark 为 true，则副作用是将标记移动到该行。
+ * isnull：输出参数，接收结果的 isnull 状态
+ * isout：输出参数，设为指示目标行位置是否超出分区（如果调用方不关心，可以
+ * 		传入 NULL）
  *
- * Specifying a nonexistent row is not an error, it just causes a null result
- * (plus setting *isout true, if isout isn't NULL).
+ * 指定不存在的行不是错误，它只会产生空值结果（如果 isout 不为 NULL，还会
+ * 将 *isout 设为 true）。
  */
 Datum
 WinGetFuncArgInPartition(WindowObject winobj, int argno,
@@ -3890,14 +3733,14 @@ WinGetFuncArgInPartition(WindowObject winobj, int argno,
 			break;
 		default:
 			elog(ERROR, "unrecognized window seek type: %d", seektype);
-			abs_pos = 0;		/* keep compiler quiet */
+			abs_pos = 0;		/* 让编译器保持安静 */
 			break;
 	}
 
-	/* Easy case if IGNORE NULLS is not specified */
+	/* 如果未指定 IGNORE NULLS，则是简单情况 */
 	if (!null_treatment)
 	{
-		/* get tuple and evaluate in partition */
+		/* 获取元组并在分区内求值 */
 		datum = gettuple_eval_partition(winobj, argno,
 										abs_pos, isnull, &myisout);
 		if (!myisout && set_mark)
@@ -3907,7 +3750,7 @@ WinGetFuncArgInPartition(WindowObject winobj, int argno,
 		return datum;
 	}
 
-	/* Prepare for loop */
+	/* 为循环做准备 */
 	notnull_offset = 0;
 	notnull_relpos = abs(relpos);
 	forward = relpos > 0 ? 1 : -1;
@@ -3916,55 +3759,52 @@ WinGetFuncArgInPartition(WindowObject winobj, int argno,
 	datum = 0;
 
 	/*
-	 * IGNORE NULLS + WINDOW_SEEK_CURRENT + relpos > 0 case, we would fetch
-	 * beyond the current row + relpos to find out the target row. If we mark
-	 * at abs_pos, next call to WinGetFuncArgInPartition or
-	 * WinGetFuncArgInFrame (in case when a window function have multiple
-	 * args) could fail with "cannot fetch row before WindowObject's mark
-	 * position". So keep the mark position at currentpos.
+	 * 对于 IGNORE NULLS + WINDOW_SEEK_CURRENT + relpos > 0 的情况，为了找出
+	 * 目标行，我们可能会获取到超过当前行 + relpos 位置的数据。如果我们在
+	 * abs_pos 处设置标记，下一次调用 WinGetFuncArgInPartition 或
+	 * WinGetFuncArgInFrame（在窗口函数有多个参数的情况下）可能会失败并报错
+	 * "cannot fetch row before WindowObject's mark position"。因此将标记位置
+	 * 保持在 currentpos。
 	 */
 	if (seektype == WINDOW_SEEK_CURRENT && relpos > 0)
 		mark_pos = winstate->currentpos;
 	else
 	{
 		/*
-		 * For other cases we have no idea what position of row callers would
-		 * fetch next time. Also for relpos < 0 case (we go backward), we
-		 * cannot set mark either. For those cases we always set mark at 0.
+		 * 对于其他情况，我们不知道调用方下一次会获取哪个位置的行。另外，对于
+		 * relpos < 0 的情况（向后移动），我们也不能设置标记。对于这些情况，我们
+		 * 总是将标记设在 0。
 		 */
 		mark_pos = 0;
 	}
 
 	/*
-	 * Get the next nonnull value in the partition, moving forward or backward
-	 * until we find a value or reach the partition's end.  We cache the
-	 * nullness status because we may repeat this process many times.
+	 * 获取分区中的下一个非空值，向前或向后移动，直到找到值或到达分区末尾。
+	 * 我们缓存空值状态，因为可能会多次重复这一过程。
 	 */
 	do
 	{
-		int			nn_info;	/* NOT NULL status */
+		int			nn_info;	/* 非 NULL 状态 */
 
 		abs_pos += forward;
-		if (abs_pos < 0)		/* clearly out of partition */
+		if (abs_pos < 0)		/* 明显超出分区范围 */
 			break;
 
-		/* check NOT NULL cached info */
+		/* 检查已缓存的非空信息 */
 		nn_info = get_notnull_info(winobj, abs_pos, argno);
-		if (nn_info == NN_NOTNULL)	/* this row is known to be NOT NULL */
+		if (nn_info == NN_NOTNULL)	/* 已知该行为非 NULL */
 			notnull_offset++;
-		else if (nn_info == NN_NULL)	/* this row is known to be NULL */
-			continue;			/* keep on moving forward or backward */
-		else					/* need to check NULL or not */
+		else if (nn_info == NN_NULL)	/* 已知该行为 NULL */
+			continue;			/* 继续向前或向后移动 */
+		else					/* 需要检查是否为 NULL */
 		{
 			/*
-			 * NOT NULL info does not exist yet.  Get tuple and evaluate func
-			 * arg in partition. Keep the return value in case this row is the
-			 * target; re-evaluating a volatile argument could give a
-			 * different nullness status.
+			 * 尚不存在非空信息。获取元组并在分区内求值函数参数。保留返回值以防此行
+			 * 就是目标行；重新求值易变参数可能会产生不同的空值状态。
 			 */
 			datum = gettuple_eval_partition(winobj, argno,
 											abs_pos, isnull, &myisout);
-			if (myisout)		/* out of partition? */
+			if (myisout)		/* 超出分区范围？ */
 				break;
 			if (!*isnull)
 			{
@@ -3972,12 +3812,12 @@ WinGetFuncArgInPartition(WindowObject winobj, int argno,
 				if (notnull_offset >= notnull_relpos)
 					got_datum = true;
 			}
-			/* record the row status */
+			/* 记录行状态 */
 			put_notnull_info(winobj, abs_pos, argno, *isnull);
 		}
 	} while (notnull_offset < notnull_relpos);
 
-	/* get tuple and evaluate func arg in partition */
+	/* 获取元组并在分区内求值函数参数 */
 	if (!got_datum)
 		datum = gettuple_eval_partition(winobj, argno,
 										abs_pos, isnull, &myisout);
@@ -3991,36 +3831,29 @@ WinGetFuncArgInPartition(WindowObject winobj, int argno,
 
 /*
  * WinGetFuncArgInFrame
- *		Evaluate a window function's argument expression on a specified
- *		row of the window frame.  The row is identified in lseek(2) style,
- *		i.e. relative to the first or last row of the frame.  (We do not
- *		support WINDOW_SEEK_CURRENT here, because it's not very clear what
- *		that should mean if the current row isn't part of the frame.)
+ * 		在窗口帧的指定行上求值窗口函数的参数表达式。该行以 lseek(2) 风格
+ * 		标识，即相对于帧的第一行或最后一行。（这里我们不支持
+ * 		WINDOW_SEEK_CURRENT，因为如果当前行不属于该帧，它的含义并不清晰。）
  *
- * argno: argument number to evaluate (counted from 0)
- * relpos: signed rowcount offset from the seek position
- * seektype: WINDOW_SEEK_HEAD or WINDOW_SEEK_TAIL
- * set_mark: If the row is found/in frame and set_mark is true, the mark is
- *		moved to the row as a side-effect.
- * isnull: output argument, receives isnull status of result
- * isout: output argument, set to indicate whether target row position
- *		is out of frame (can pass NULL if caller doesn't care about this)
+ * argno：要求值的参数编号（从 0 开始计数）
+ * relpos：相对于定位位置的有符号行偏移量
+ * seektype：WINDOW_SEEK_HEAD 或 WINDOW_SEEK_TAIL
+ * set_mark：如果找到该行/在帧内且 set_mark 为 true，则副作用是将标记移动
+ * 		到该行。
+ * isnull：输出参数，接收结果的 isnull 状态
+ * isout：输出参数，设为指示目标行位置是否超出帧（如果调用方不关心，可以
+ * 		传入 NULL）
  *
- * Specifying a nonexistent or not-in-frame row is not an error, it just
- * causes a null result (plus setting *isout true, if isout isn't NULL).
+ * 指定不存在或不在帧内的行不是错误，它只会产生空值结果（如果 isout 不为
+ * NULL，还会将 *isout 设为 true）。
  *
- * Note that some exclusion-clause options lead to situations where the
- * rows that are in-frame are not consecutive in the partition.  But we
- * count only in-frame rows when measuring relpos.
+ * 注意，某些排除子句选项会导致帧内行在分区中不连续的情况。但在度量
+ * relpos 时，我们只统计帧内行。
  *
- * The set_mark flag is interpreted as meaning that the caller will specify
- * a constant (or, perhaps, monotonically increasing) relpos in successive
- * calls, so that *if there is no exclusion clause* there will be no need
- * to fetch a row before the previously fetched row.  But we do not expect
- * the caller to know how to account for exclusion clauses.  Therefore,
- * if there is an exclusion clause we take responsibility for adjusting the
- * mark request to something that will be safe given the above assumption
- * about relpos.
+ * set_mark 标志被解释为：调用方在连续调用中会指定恒定（或者可能单调递增）
+ * 的 relpos，这样*如果没有排除子句*，就不会需要获取先前已获取行之前的
+ * 行。但我们不指望调用方知道如何处理排除子句。因此，如果存在排除子句，
+ * 在给定上述关于 relpos 的假定下，我们负责将标记请求调整为安全的值。
  */
 Datum
 WinGetFuncArgInFrame(WindowObject winobj, int argno,
@@ -4046,10 +3879,10 @@ WinGetFuncArgInFrame(WindowObject winobj, int argno,
 	{
 		case WINDOW_SEEK_CURRENT:
 			elog(ERROR, "WINDOW_SEEK_CURRENT is not supported for WinGetFuncArgInFrame");
-			abs_pos = mark_pos = 0; /* keep compiler quiet */
+			abs_pos = mark_pos = 0; /* 让编译器保持安静 */
 			break;
 		case WINDOW_SEEK_HEAD:
-			/* rejecting relpos < 0 is easy and simplifies code below */
+			/* 拒绝 relpos < 0 很简单，并能简化下面的代码 */
 			if (relpos < 0)
 				goto out_of_frame;
 			update_frameheadpos(winstate);
@@ -4057,21 +3890,17 @@ WinGetFuncArgInFrame(WindowObject winobj, int argno,
 			mark_pos = abs_pos;
 
 			/*
-			 * Account for exclusion option if one is active, but advance only
-			 * abs_pos not mark_pos.  This prevents changes of the current
-			 * row's peer group from resulting in trying to fetch a row before
-			 * some previous mark position.
+			 * 如果启用了排除选项则将其考虑在内，但只推进 abs_pos 而不推进 mark_pos。
+			 * 这防止当前行的同等行组发生变化时导致尝试获取先前某个标记位置之前的行。
 			 *
-			 * Note that in some corner cases such as current row being
-			 * outside frame, these calculations are theoretically too simple,
-			 * but it doesn't matter because we'll end up deciding the row is
-			 * out of frame.  We do not attempt to avoid fetching rows past
-			 * end of frame; that would happen in some cases anyway.
+			 * 注意，在某些边界情况（例如当前行在帧外）下，这些计算理论上过于简单，
+			 * 但这没关系，因为我们最终会判定该行在帧外。我们不试图避免获取帧末尾之后
+			 * 的行；这种情况在某些场景下无论如何都会发生。
 			 */
 			switch (winstate->frameOptions & FRAMEOPTION_EXCLUSION)
 			{
 				case 0:
-					/* no adjustment needed */
+					/* 无需调整 */
 					break;
 				case FRAMEOPTION_EXCLUDE_CURRENT_ROW:
 					if (abs_pos >= winstate->currentpos &&
@@ -4110,25 +3939,23 @@ WinGetFuncArgInFrame(WindowObject winobj, int argno,
 			}
 			break;
 		case WINDOW_SEEK_TAIL:
-			/* rejecting relpos > 0 is easy and simplifies code below */
+			/* 拒绝 relpos > 0 很简单，并能简化下面的代码 */
 			if (relpos > 0)
 				goto out_of_frame;
 			update_frametailpos(winstate);
 			abs_pos = winstate->frametailpos - 1 + relpos;
 
 			/*
-			 * Account for exclusion option if one is active.  If there is no
-			 * exclusion, we can safely set the mark at the accessed row.  But
-			 * if there is, we can only mark the frame start, because we can't
-			 * be sure how far back in the frame the exclusion might cause us
-			 * to fetch in future.  Furthermore, we have to actually check
-			 * against frameheadpos here, since it's unsafe to try to fetch a
-			 * row before frame start if the mark might be there already.
+			 * 如果启用了排除选项则将其考虑在内。如果没有排除选项，我们可以安全地将
+			 * 标记设在所访问的行处。但如果存在排除选项，我们只能标记帧起始位置，因为
+			 * 我们无法确定将来该排除选项会导致我们在帧内向后回溯多远。此外，这里我们
+			 * 还必须实际对照 frameheadpos 进行检查，因为如果标记可能已经在帧起始位置，
+			 * 尝试获取帧起始位置之前的行是不安全的。
 			 */
 			switch (winstate->frameOptions & FRAMEOPTION_EXCLUSION)
 			{
 				case 0:
-					/* no adjustment needed */
+					/* 无需调整 */
 					mark_pos = abs_pos;
 					break;
 				case FRAMEOPTION_EXCLUDE_CURRENT_ROW:
@@ -4176,20 +4003,20 @@ WinGetFuncArgInFrame(WindowObject winobj, int argno,
 				default:
 					elog(ERROR, "unrecognized frame option state: 0x%x",
 						 winstate->frameOptions);
-					mark_pos = 0;	/* keep compiler quiet */
+					mark_pos = 0;	/* 让编译器保持安静 */
 					break;
 			}
 			break;
 		default:
 			elog(ERROR, "unrecognized window seek type: %d", seektype);
-			abs_pos = mark_pos = 0; /* keep compiler quiet */
+			abs_pos = mark_pos = 0; /* 让编译器保持安静 */
 			break;
 	}
 
 	if (!window_gettupleslot(winobj, abs_pos, slot))
 		goto out_of_frame;
 
-	/* The code above does not detect all out-of-frame cases, so check */
+	/* 上面的代码并未检测所有帧外情况，因此进行检查 */
 	if (row_is_in_frame(winobj, abs_pos, slot, false) <= 0)
 		goto out_of_frame;
 
@@ -4210,16 +4037,15 @@ out_of_frame:
 
 /*
  * WinGetFuncArgCurrent
- *		Evaluate a window function's argument expression on the current row.
+ * 		在当前行上求值窗口函数的参数表达式。
  *
- * argno: argument number to evaluate (counted from 0)
- * isnull: output argument, receives isnull status of result
+ * argno：要求值的参数编号（从 0 开始计数）
+ * isnull：输出参数，接收结果的 isnull 状态
  *
- * Note: this isn't quite equivalent to WinGetFuncArgInPartition or
- * WinGetFuncArgInFrame targeting the current row, because it will succeed
- * even if the WindowObject's mark has been set beyond the current row.
- * This should generally be used for "ordinary" arguments of a window
- * function, such as the offset argument of lead() or lag().
+ * 注意：这与针对当前行的 WinGetFuncArgInPartition 或 WinGetFuncArgInFrame
+ * 并不完全等价，因为即使 WindowObject 的标记已被设置在当前行之后，它仍会
+ * 成功。这通常应当用于窗口函数的"普通"参数，例如 lead() 或 lag() 的偏移
+ * 量参数。
  */
 Datum
 WinGetFuncArgCurrent(WindowObject winobj, int argno, bool *isnull)

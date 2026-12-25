@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * execAsync.c
- *	  Support routines for asynchronous execution
+ * 	  异步执行的支撑例程
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -21,15 +21,15 @@
 #include "executor/nodeForeignscan.h"
 
 /*
- * Asynchronously request a tuple from a designed async-capable node.
+ * 从指定的支持异步操作的节点异步请求一个元组。
  */
 void
 ExecAsyncRequest(AsyncRequest *areq)
 {
-	if (areq->requestee->chgParam != NULL)	/* something changed? */
-		ExecReScan(areq->requestee);	/* let ReScan handle this */
+	if (areq->requestee->chgParam != NULL)	/* 是否有变化？ */
+		ExecReScan(areq->requestee);	/* 交由 ReScan 处理 */
 
-	/* must provide our own instrumentation support */
+	/* 必须提供我们自己的性能插桩支持 */
 	if (areq->requestee->instrument)
 		InstrStartNode(areq->requestee->instrument);
 
@@ -39,30 +39,28 @@ ExecAsyncRequest(AsyncRequest *areq)
 			ExecAsyncForeignScanRequest(areq);
 			break;
 		default:
-			/* If the node doesn't support async, caller messed up. */
+			/* 如果该节点不支持异步操作，说明调用方出错。 */
 			elog(ERROR, "unrecognized node type: %d",
 				 (int) nodeTag(areq->requestee));
 	}
 
 	ExecAsyncResponse(areq);
 
-	/* must provide our own instrumentation support */
+	/* 必须提供我们自己的性能插桩支持 */
 	if (areq->requestee->instrument)
 		InstrStopNode(areq->requestee->instrument,
 					  TupIsNull(areq->result) ? 0.0 : 1.0);
 }
 
 /*
- * Give the asynchronous node a chance to configure the file descriptor event
- * for which it wishes to wait.  We expect the node-type specific callback to
- * make a single call of the following form:
+ * 让异步节点有机会配置其希望等待的文件描述符事件。我们期望各节点类型的专属回调执行如下形式的单次调用：
  *
  * AddWaitEventToSet(set, WL_SOCKET_READABLE, fd, NULL, areq);
  */
 void
 ExecAsyncConfigureWait(AsyncRequest *areq)
 {
-	/* must provide our own instrumentation support */
+	/* 必须提供我们自己的性能插桩支持 */
 	if (areq->requestee->instrument)
 		InstrStartNode(areq->requestee->instrument);
 
@@ -72,23 +70,23 @@ ExecAsyncConfigureWait(AsyncRequest *areq)
 			ExecAsyncForeignScanConfigureWait(areq);
 			break;
 		default:
-			/* If the node doesn't support async, caller messed up. */
+			/* 如果该节点不支持异步操作，说明调用方出错。 */
 			elog(ERROR, "unrecognized node type: %d",
 				 (int) nodeTag(areq->requestee));
 	}
 
-	/* must provide our own instrumentation support */
+	/* 必须提供我们自己的性能插桩支持 */
 	if (areq->requestee->instrument)
 		InstrStopNode(areq->requestee->instrument, 0.0);
 }
 
 /*
- * Call the asynchronous node back when a relevant event has occurred.
+ * 当相关事件发生时回调异步节点。
  */
 void
 ExecAsyncNotify(AsyncRequest *areq)
 {
-	/* must provide our own instrumentation support */
+	/* 必须提供我们自己的性能插桩支持 */
 	if (areq->requestee->instrument)
 		InstrStartNode(areq->requestee->instrument);
 
@@ -98,21 +96,21 @@ ExecAsyncNotify(AsyncRequest *areq)
 			ExecAsyncForeignScanNotify(areq);
 			break;
 		default:
-			/* If the node doesn't support async, caller messed up. */
+			/* 如果该节点不支持异步操作，说明调用方出错。 */
 			elog(ERROR, "unrecognized node type: %d",
 				 (int) nodeTag(areq->requestee));
 	}
 
 	ExecAsyncResponse(areq);
 
-	/* must provide our own instrumentation support */
+	/* 必须提供我们自己的性能插桩支持 */
 	if (areq->requestee->instrument)
 		InstrStopNode(areq->requestee->instrument,
 					  TupIsNull(areq->result) ? 0.0 : 1.0);
 }
 
 /*
- * Call the requestor back when an asynchronous node has produced a result.
+ * 当异步节点产生结果时回调请求方。
  */
 void
 ExecAsyncResponse(AsyncRequest *areq)
@@ -123,16 +121,14 @@ ExecAsyncResponse(AsyncRequest *areq)
 			ExecAsyncAppendResponse(areq);
 			break;
 		default:
-			/* If the node doesn't support async, caller messed up. */
+			/* 如果该节点不支持异步操作，说明调用方出错。 */
 			elog(ERROR, "unrecognized node type: %d",
 				 (int) nodeTag(areq->requestor));
 	}
 }
 
 /*
- * A requestee node should call this function to deliver the tuple to its
- * requestor node.  The requestee node can call this from its ExecAsyncRequest
- * or ExecAsyncNotify callback.
+ * 被请求节点应调用此函数，将元组交付给其请求方节点。被请求节点可从其 ExecAsyncRequest 或 ExecAsyncNotify 回调中调用此函数。
  */
 void
 ExecAsyncRequestDone(AsyncRequest *areq, TupleTableSlot *result)
@@ -142,9 +138,7 @@ ExecAsyncRequestDone(AsyncRequest *areq, TupleTableSlot *result)
 }
 
 /*
- * A requestee node should call this function to indicate that it is pending
- * for a callback.  The requestee node can call this from its ExecAsyncRequest
- * or ExecAsyncNotify callback.
+ * 被请求节点应调用此函数，以表明自己正在等待回调。被请求节点可从其 ExecAsyncRequest 或 ExecAsyncNotify 回调中调用此函数。
  */
 void
 ExecAsyncRequestPending(AsyncRequest *areq)

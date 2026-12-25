@@ -1,43 +1,35 @@
 /*-------------------------------------------------------------------------
  *
  * paramassign.c
- *		Functions for assigning PARAM_EXEC slots during planning.
+ * 		用于在规划期间分配 PARAM_EXEC 槽的函数。
  *
- * This module is responsible for managing three planner data structures:
+ * 本模块负责管理三个规划器数据结构：
  *
- * root->glob->paramExecTypes: records actual assignments of PARAM_EXEC slots.
- * The i'th list element holds the data type OID of the i'th parameter slot.
- * (Elements can be InvalidOid if they represent slots that are needed for
- * chgParam signaling, but will never hold a value at runtime.)  This list is
- * global to the whole plan since the executor has only one PARAM_EXEC array.
- * Assignments are permanent for the plan: we never remove entries once added.
+ * root->glob->paramExecTypes：记录 PARAM_EXEC 槽的实际分配情况。
+ * 第 i 个列表元素保存第 i 个参数槽的数据类型 OID。（如果元素表示
+ * 仅用于 chgParam 信号传递、在运行时绝不保存值的槽，则可以为
+ * InvalidOid。）由于执行器只有一个 PARAM_EXEC 数组，此列表对整个计划
+ * 是全局的。分配对计划是永久的：条目一旦添加就绝不移除。
  *
- * root->plan_params: a list of PlannerParamItem nodes, recording Vars and
- * PlaceHolderVars that the root's query level needs to supply to lower-level
- * subqueries, along with the PARAM_EXEC number to use for each such value.
- * Elements are added to this list while planning a subquery, and the list
- * is reset to empty after completion of each subquery.
+ * root->plan_params：PlannerParamItem 节点列表，记录 root 的查询层级
+ * 需要提供给下层子查询的 Var 和 PlaceHolderVar，以及每个此类值要使用的
+ * PARAM_EXEC 编号。在规划子查询期间向此列表添加元素，并在每个子查询
+ * 规划完成后将该列表重置为空。
  *
- * root->curOuterParams: a list of NestLoopParam nodes, recording Vars and
- * PlaceHolderVars that some outer level of nestloop needs to pass down to
- * a lower-level plan node in its righthand side.  Elements are added to this
- * list as createplan.c creates lower Plan nodes that need such Params, and
- * are removed when it creates a NestLoop Plan node that will supply those
- * values.
+ * root->curOuterParams：NestLoopParam 节点列表，记录某个外层嵌套循环
+ * 需要向下传递给其右侧下层计划节点的 Var 和 PlaceHolderVar。
+ * 在 createplan.c 创建需要此类 Param 的下层 Plan 节点时向此列表添加
+ * 元素，并在创建将提供这些值的 NestLoop Plan 节点时将其移除。
  *
- * The latter two data structures are used to prevent creating multiple
- * PARAM_EXEC slots (each requiring work to fill) when the same upper
- * SubPlan or NestLoop supplies a value that is referenced in more than
- * one place in its child plan nodes.  However, when the same Var has to
- * be supplied to different subplan trees by different SubPlan or NestLoop
- * parent nodes, we don't recognize any commonality; a fresh plan_params or
- * curOuterParams entry will be made (since the old one has been removed
- * when we finished processing the earlier SubPlan or NestLoop) and a fresh
- * PARAM_EXEC number will be assigned.  At one time we tried to avoid
- * allocating duplicate PARAM_EXEC numbers in such cases, but it's harder
- * than it seems to avoid bugs due to overlapping Param lifetimes, so we
- * don't risk that anymore.  Minimizing the number of PARAM_EXEC slots
- * doesn't really save much executor work anyway.
+ * 后两个数据结构用于防止当同一个上层 SubPlan 或 NestLoop 提供某个值、
+ * 且该值在其子计划节点中被多处引用时，创建多个 PARAM_EXEC 槽（每个槽
+ * 都需要额外工作来填充）。不过，当同一个 Var 必须由不同的 SubPlan 或
+ * NestLoop 父节点提供给不同的子计划树时，我们不识别任何共性；
+ * 会创建一个新的 plan_params 或 curOuterParams 条目（因为旧条目在完成
+ * 先前 SubPlan 或 NestLoop 的处理时已被移除），并分配一个新的
+ * PARAM_EXEC 编号。过去我们曾尝试避免在此类情况下分配重复的 PARAM_EXEC
+ * 编号，但避免因 Param 生命周期重叠而引发缺陷比看起来要难，因此不再冒
+ * 这个风险。无论如何，减少 PARAM_EXEC 槽的数量实际上也省不了多少执行器工作。
  *
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
@@ -58,9 +50,9 @@
 
 
 /*
- * Select a PARAM_EXEC number to identify the given Var as a parameter for
- * the current subquery.  (It might already have one.)
- * Record the need for the Var in the proper upper-level root->plan_params.
+ * 选择一个 PARAM_EXEC 编号，以将给定 Var 标识为当前子查询的参数。
+ * （它可能已经有一个编号。）
+ * 在合适的上层 root->plan_params 中记录对该 Var 的需求。
  */
 static int
 assign_param_for_var(PlannerInfo *root, Var *var)
@@ -69,11 +61,11 @@ assign_param_for_var(PlannerInfo *root, Var *var)
 	PlannerParamItem *pitem;
 	Index		levelsup;
 
-	/* Find the query level the Var belongs to */
+	/* 查找该 Var 所属的查询层级 */
 	for (levelsup = var->varlevelsup; levelsup > 0; levelsup--)
 		root = root->parent_root;
 
-	/* If there's already a matching PlannerParamItem there, just use it */
+	/* 如果那里已存在匹配的 PlannerParamItem，直接使用它 */
 	foreach(ppl, root->plan_params)
 	{
 		pitem = (PlannerParamItem *) lfirst(ppl);
@@ -82,9 +74,9 @@ assign_param_for_var(PlannerInfo *root, Var *var)
 			Var		   *pvar = (Var *) pitem->item;
 
 			/*
-			 * This comparison must match _equalVar(), except for ignoring
-			 * varlevelsup.  Note that _equalVar() ignores varnosyn,
-			 * varattnosyn, and location, so this does too.
+			 * 此比较必须与 _equalVar() 匹配，只是忽略 varlevelsup。
+			 * 注意 _equalVar() 会忽略 varnosyn、varattnosyn 和 location，
+			 * 因此此处也忽略它们。
 			 */
 			if (pvar->varno == var->varno &&
 				pvar->varattno == var->varattno &&
@@ -97,7 +89,7 @@ assign_param_for_var(PlannerInfo *root, Var *var)
 		}
 	}
 
-	/* Nope, so make a new one */
+	/* 不存在，因此新建一个 */
 	var = copyObject(var);
 	var->varlevelsup = 0;
 
@@ -113,9 +105,9 @@ assign_param_for_var(PlannerInfo *root, Var *var)
 }
 
 /*
- * Generate a Param node to replace the given Var,
- * which is expected to have varlevelsup > 0 (ie, it is not local).
- * Record the need for the Var in the proper upper-level root->plan_params.
+ * 生成一个 Param 节点以替换给定的 Var，预期该 Var 的 varlevelsup > 0
+ * （即它不是局部的）。
+ * 在合适的上层 root->plan_params 中记录对该 Var 的需求。
  */
 Param *
 replace_outer_var(PlannerInfo *root, Var *var)
@@ -125,7 +117,7 @@ replace_outer_var(PlannerInfo *root, Var *var)
 
 	Assert(var->varlevelsup > 0 && var->varlevelsup < root->query_level);
 
-	/* Find the Var in the appropriate plan_params, or add it if not present */
+	/* 在合适的 plan_params 中查找该 Var，若不存在则添加 */
 	i = assign_param_for_var(root, var);
 
 	retval = makeNode(Param);
@@ -140,11 +132,11 @@ replace_outer_var(PlannerInfo *root, Var *var)
 }
 
 /*
- * Select a PARAM_EXEC number to identify the given PlaceHolderVar as a
- * parameter for the current subquery.  (It might already have one.)
- * Record the need for the PHV in the proper upper-level root->plan_params.
+ * 选择一个 PARAM_EXEC 编号，以将给定 PlaceHolderVar 标识为当前子查询
+ * 的参数。（它可能已经有一个编号。）
+ * 在合适的上层 root->plan_params 中记录对该 PHV 的需求。
  *
- * This is just like assign_param_for_var, except for PlaceHolderVars.
+ * 这与 assign_param_for_var 类似，只是针对 PlaceHolderVar。
  */
 static int
 assign_param_for_placeholdervar(PlannerInfo *root, PlaceHolderVar *phv)
@@ -153,11 +145,11 @@ assign_param_for_placeholdervar(PlannerInfo *root, PlaceHolderVar *phv)
 	PlannerParamItem *pitem;
 	Index		levelsup;
 
-	/* Find the query level the PHV belongs to */
+	/* 查找该 PHV 所属的查询层级 */
 	for (levelsup = phv->phlevelsup; levelsup > 0; levelsup--)
 		root = root->parent_root;
 
-	/* If there's already a matching PlannerParamItem there, just use it */
+	/* 如果那里已存在匹配的 PlannerParamItem，直接使用它 */
 	foreach(ppl, root->plan_params)
 	{
 		pitem = (PlannerParamItem *) lfirst(ppl);
@@ -165,13 +157,13 @@ assign_param_for_placeholdervar(PlannerInfo *root, PlaceHolderVar *phv)
 		{
 			PlaceHolderVar *pphv = (PlaceHolderVar *) pitem->item;
 
-			/* We assume comparing the PHIDs is sufficient */
+			/* 假定比较 PHID 就足够了 */
 			if (pphv->phid == phv->phid)
 				return pitem->paramId;
 		}
 	}
 
-	/* Nope, so make a new one */
+	/* 不存在，因此新建一个 */
 	phv = copyObject(phv);
 	IncrementVarSublevelsUp((Node *) phv, -((int) phv->phlevelsup), 0);
 	Assert(phv->phlevelsup == 0);
@@ -188,11 +180,11 @@ assign_param_for_placeholdervar(PlannerInfo *root, PlaceHolderVar *phv)
 }
 
 /*
- * Generate a Param node to replace the given PlaceHolderVar,
- * which is expected to have phlevelsup > 0 (ie, it is not local).
- * Record the need for the PHV in the proper upper-level root->plan_params.
+ * 生成一个 Param 节点以替换给定的 PlaceHolderVar，预期该 PHV 的
+ * phlevelsup > 0（即它不是局部的）。
+ * 在合适的上层 root->plan_params 中记录对该 PHV 的需求。
  *
- * This is just like replace_outer_var, except for PlaceHolderVars.
+ * 这与 replace_outer_var 类似，只是针对 PlaceHolderVar。
  */
 Param *
 replace_outer_placeholdervar(PlannerInfo *root, PlaceHolderVar *phv)
@@ -202,7 +194,7 @@ replace_outer_placeholdervar(PlannerInfo *root, PlaceHolderVar *phv)
 
 	Assert(phv->phlevelsup > 0 && phv->phlevelsup < root->query_level);
 
-	/* Find the PHV in the appropriate plan_params, or add it if not present */
+	/* 在合适的 plan_params 中查找该 PHV，若不存在则添加 */
 	i = assign_param_for_placeholdervar(root, phv);
 
 	retval = makeNode(Param);
@@ -217,9 +209,9 @@ replace_outer_placeholdervar(PlannerInfo *root, PlaceHolderVar *phv)
 }
 
 /*
- * Generate a Param node to replace the given Aggref
- * which is expected to have agglevelsup > 0 (ie, it is not local).
- * Record the need for the Aggref in the proper upper-level root->plan_params.
+ * 生成一个 Param 节点以替换给定的 Aggref，预期该 Aggref 的
+ * agglevelsup > 0（即它不是局部的）。
+ * 在合适的上层 root->plan_params 中记录对该 Aggref 的需求。
  */
 Param *
 replace_outer_agg(PlannerInfo *root, Aggref *agg)
@@ -230,13 +222,12 @@ replace_outer_agg(PlannerInfo *root, Aggref *agg)
 
 	Assert(agg->agglevelsup > 0 && agg->agglevelsup < root->query_level);
 
-	/* Find the query level the Aggref belongs to */
+	/* 查找该 Aggref 所属的查询层级 */
 	for (levelsup = agg->agglevelsup; levelsup > 0; levelsup--)
 		root = root->parent_root;
 
 	/*
-	 * It does not seem worthwhile to try to de-duplicate references to outer
-	 * aggs.  Just make a new slot every time.
+	 * 似乎不值得尝试对外部聚合的引用进行去重。每次直接分配一个新槽。
 	 */
 	agg = copyObject(agg);
 	IncrementVarSublevelsUp((Node *) agg, -((int) agg->agglevelsup), 0);
@@ -262,10 +253,9 @@ replace_outer_agg(PlannerInfo *root, Aggref *agg)
 }
 
 /*
- * Generate a Param node to replace the given GroupingFunc expression which is
- * expected to have agglevelsup > 0 (ie, it is not local).
- * Record the need for the GroupingFunc in the proper upper-level
- * root->plan_params.
+ * 生成一个 Param 节点以替换给定的 GroupingFunc 表达式，预期其
+ * agglevelsup > 0（即它不是局部的）。
+ * 在合适的上层 root->plan_params 中记录对该 GroupingFunc 的需求。
  */
 Param *
 replace_outer_grouping(PlannerInfo *root, GroupingFunc *grp)
@@ -277,13 +267,12 @@ replace_outer_grouping(PlannerInfo *root, GroupingFunc *grp)
 
 	Assert(grp->agglevelsup > 0 && grp->agglevelsup < root->query_level);
 
-	/* Find the query level the GroupingFunc belongs to */
+	/* 查找该 GroupingFunc 所属的查询层级 */
 	for (levelsup = grp->agglevelsup; levelsup > 0; levelsup--)
 		root = root->parent_root;
 
 	/*
-	 * It does not seem worthwhile to try to de-duplicate references to outer
-	 * aggs.  Just make a new slot every time.
+	 * 似乎不值得尝试对外部聚合的引用进行去重。每次直接分配一个新槽。
 	 */
 	grp = copyObject(grp);
 	IncrementVarSublevelsUp((Node *) grp, -((int) grp->agglevelsup), 0);
@@ -309,10 +298,9 @@ replace_outer_grouping(PlannerInfo *root, GroupingFunc *grp)
 }
 
 /*
- * Generate a Param node to replace the given MergeSupportFunc expression
- * which is expected to be in the RETURNING list of an upper-level MERGE
- * query.  Record the need for the MergeSupportFunc in the proper upper-level
- * root->plan_params.
+ * 生成一个 Param 节点以替换给定的 MergeSupportFunc 表达式，
+ * 预期它位于上层 MERGE 查询的 RETURNING 列表中。
+ * 在合适的上层 root->plan_params 中记录对该 MergeSupportFunc 的需求。
  */
 Param *
 replace_outer_merge_support(PlannerInfo *root, MergeSupportFunc *msf)
@@ -324,8 +312,8 @@ replace_outer_merge_support(PlannerInfo *root, MergeSupportFunc *msf)
 	Assert(root->parse->commandType != CMD_MERGE);
 
 	/*
-	 * The parser should have ensured that the MergeSupportFunc is in the
-	 * RETURNING list of an upper-level MERGE query, so find that query.
+	 * 解析器应已确保 MergeSupportFunc 位于上层 MERGE 查询的 RETURNING
+	 * 列表中，因此找到该查询。
 	 */
 	do
 	{
@@ -335,8 +323,8 @@ replace_outer_merge_support(PlannerInfo *root, MergeSupportFunc *msf)
 	} while (root->parse->commandType != CMD_MERGE);
 
 	/*
-	 * It does not seem worthwhile to try to de-duplicate references to outer
-	 * MergeSupportFunc expressions.  Just make a new slot every time.
+	 * 似乎不值得尝试对外部 MergeSupportFunc 表达式的引用进行去重。
+	 * 每次直接分配一个新槽。
 	 */
 	msf = copyObject(msf);
 
@@ -360,9 +348,9 @@ replace_outer_merge_support(PlannerInfo *root, MergeSupportFunc *msf)
 }
 
 /*
- * Generate a Param node to replace the given ReturningExpr expression which
- * is expected to have retlevelsup > 0 (ie, it is not local).  Record the need
- * for the ReturningExpr in the proper upper-level root->plan_params.
+ * 生成一个 Param 节点以替换给定的 ReturningExpr 表达式，预期其
+ * retlevelsup > 0（即它不是局部的）。
+ * 在合适的上层 root->plan_params 中记录对该 ReturningExpr 的需求。
  */
 Param *
 replace_outer_returning(PlannerInfo *root, ReturningExpr *rexpr)
@@ -374,13 +362,12 @@ replace_outer_returning(PlannerInfo *root, ReturningExpr *rexpr)
 
 	Assert(rexpr->retlevelsup > 0 && rexpr->retlevelsup < root->query_level);
 
-	/* Find the query level the ReturningExpr belongs to */
+	/* 查找该 ReturningExpr 所属的查询层级 */
 	for (levelsup = rexpr->retlevelsup; levelsup > 0; levelsup--)
 		root = root->parent_root;
 
 	/*
-	 * It does not seem worthwhile to try to de-duplicate references to outer
-	 * ReturningExprs.  Just make a new slot every time.
+	 * 似乎不值得尝试对外部 ReturningExpr 的引用进行去重。每次直接分配一个新槽。
 	 */
 	rexpr = copyObject(rexpr);
 	IncrementVarSublevelsUp((Node *) rexpr, -((int) rexpr->retlevelsup), 0);
@@ -406,9 +393,9 @@ replace_outer_returning(PlannerInfo *root, ReturningExpr *rexpr)
 }
 
 /*
- * Generate a Param node to replace the given Var,
- * which is expected to come from some upper NestLoop plan node.
- * Record the need for the Var in root->curOuterParams.
+ * 生成一个 Param 节点以替换给定的 Var，预期它来自某个上层 NestLoop
+ * 计划节点。
+ * 在 root->curOuterParams 中记录对该 Var 的需求。
  */
 Param *
 replace_nestloop_param_var(PlannerInfo *root, Var *var)
@@ -417,13 +404,13 @@ replace_nestloop_param_var(PlannerInfo *root, Var *var)
 	NestLoopParam *nlp;
 	ListCell   *lc;
 
-	/* Is this Var already listed in root->curOuterParams? */
+	/* 此 Var 是否已列在 root->curOuterParams 中？ */
 	foreach(lc, root->curOuterParams)
 	{
 		nlp = (NestLoopParam *) lfirst(lc);
 		if (equal(var, nlp->paramval))
 		{
-			/* Yes, so just make a Param referencing this NLP's slot */
+			/* 是的，因此直接创建一个引用此 NLP 槽的 Param */
 			param = makeNode(Param);
 			param->paramkind = PARAM_EXEC;
 			param->paramid = nlp->paramno;
@@ -435,29 +422,29 @@ replace_nestloop_param_var(PlannerInfo *root, Var *var)
 		}
 	}
 
-	/* No, so assign a PARAM_EXEC slot for a new NLP */
+	/* 否，因此为新的 NLP 分配一个 PARAM_EXEC 槽 */
 	param = generate_new_exec_param(root,
 									var->vartype,
 									var->vartypmod,
 									var->varcollid);
 	param->location = var->location;
 
-	/* Add it to the list of required NLPs */
+	/* 将其添加到必需的 NLP 列表中 */
 	nlp = makeNode(NestLoopParam);
 	nlp->paramno = param->paramid;
 	nlp->paramval = copyObject(var);
 	root->curOuterParams = lappend(root->curOuterParams, nlp);
 
-	/* And return the replacement Param */
+	/* 并返回替换 Param */
 	return param;
 }
 
 /*
- * Generate a Param node to replace the given PlaceHolderVar,
- * which is expected to come from some upper NestLoop plan node.
- * Record the need for the PHV in root->curOuterParams.
+ * 生成一个 Param 节点以替换给定的 PlaceHolderVar，预期它来自某个上层
+ * NestLoop 计划节点。
+ * 在 root->curOuterParams 中记录对该 PHV 的需求。
  *
- * This is just like replace_nestloop_param_var, except for PlaceHolderVars.
+ * 这与 replace_nestloop_param_var 类似，只是针对 PlaceHolderVar。
  */
 Param *
 replace_nestloop_param_placeholdervar(PlannerInfo *root, PlaceHolderVar *phv)
@@ -466,13 +453,13 @@ replace_nestloop_param_placeholdervar(PlannerInfo *root, PlaceHolderVar *phv)
 	NestLoopParam *nlp;
 	ListCell   *lc;
 
-	/* Is this PHV already listed in root->curOuterParams? */
+	/* 此 PHV 是否已列在 root->curOuterParams 中？ */
 	foreach(lc, root->curOuterParams)
 	{
 		nlp = (NestLoopParam *) lfirst(lc);
 		if (equal(phv, nlp->paramval))
 		{
-			/* Yes, so just make a Param referencing this NLP's slot */
+			/* 是的，因此直接创建一个引用此 NLP 槽的 Param */
 			param = makeNode(Param);
 			param->paramkind = PARAM_EXEC;
 			param->paramid = nlp->paramno;
@@ -484,44 +471,40 @@ replace_nestloop_param_placeholdervar(PlannerInfo *root, PlaceHolderVar *phv)
 		}
 	}
 
-	/* No, so assign a PARAM_EXEC slot for a new NLP */
+	/* 否，因此为新的 NLP 分配一个 PARAM_EXEC 槽 */
 	param = generate_new_exec_param(root,
 									exprType((Node *) phv->phexpr),
 									exprTypmod((Node *) phv->phexpr),
 									exprCollation((Node *) phv->phexpr));
 
-	/* Add it to the list of required NLPs */
+	/* 将其添加到必需的 NLP 列表中 */
 	nlp = makeNode(NestLoopParam);
 	nlp->paramno = param->paramid;
 	nlp->paramval = (Var *) copyObject(phv);
 	root->curOuterParams = lappend(root->curOuterParams, nlp);
 
-	/* And return the replacement Param */
+	/* 并返回替换 Param */
 	return param;
 }
 
 /*
  * process_subquery_nestloop_params
- *	  Handle params of a parameterized subquery that need to be fed
- *	  from an outer nestloop.
+ * 	  处理参数化子查询中需要由外层嵌套循环提供的参数。
  *
- * Currently, that would be *all* params that a subquery in FROM has demanded
- * from the current query level, since they must be LATERAL references.
+ * 目前，这包括 FROM 中子查询向当前查询层级请求的所有参数，
+ * 因为它们必须是 LATERAL 引用。
  *
- * subplan_params is a list of PlannerParamItems that we intend to pass to
- * a subquery-in-FROM.  (This was constructed in root->plan_params while
- * planning the subquery, but isn't there anymore when this is called.)
+ * subplan_params 是打算传递给 FROM 中子查询的 PlannerParamItem 列表。
+ * （它是在规划该子查询期间在 root->plan_params 中构建的，但在调用
+ * 本函数时已不再位于那里。）
  *
- * The subplan's references to the outer variables are already represented
- * as PARAM_EXEC Params, since that conversion was done by the routines above
- * while planning the subquery.  So we need not modify the subplan or the
- * PlannerParamItems here.  What we do need to do is add entries to
- * root->curOuterParams to signal the parent nestloop plan node that it must
- * provide these values.  This differs from replace_nestloop_param_var in
- * that the PARAM_EXEC slots to use have already been determined.
+ * 子计划对外层变量的引用已表示为 PARAM_EXEC Param，因为该转换已由
+ * 上述例程在规划子查询期间完成。因此此处无需修改子计划或
+ * PlannerParamItem。需要做的是向 root->curOuterParams 添加条目，
+ * 以通知父嵌套循环计划节点必须提供这些值。这与 replace_nestloop_param_var
+ * 的不同之处在于，要使用的 PARAM_EXEC 槽已经确定。
  *
- * Note that we also use root->curOuterRels as an implicit parameter for
- * sanity checks.
+ * 注意，我们还将 root->curOuterRels 用作合理性检查的隐式参数。
  */
 void
 process_subquery_nestloop_params(PlannerInfo *root, List *subplan_params)
@@ -538,24 +521,24 @@ process_subquery_nestloop_params(PlannerInfo *root, List *subplan_params)
 			NestLoopParam *nlp;
 			ListCell   *lc2;
 
-			/* If not from a nestloop outer rel, complain */
+			/* 如果不来自嵌套循环的外关系，则报错 */
 			if (!bms_is_member(var->varno, root->curOuterRels))
 				elog(ERROR, "non-LATERAL parameter required by subquery");
 
-			/* Is this param already listed in root->curOuterParams? */
+			/* 此参数是否已列在 root->curOuterParams 中？ */
 			foreach(lc2, root->curOuterParams)
 			{
 				nlp = (NestLoopParam *) lfirst(lc2);
 				if (nlp->paramno == pitem->paramId)
 				{
 					Assert(equal(var, nlp->paramval));
-					/* Present, so nothing to do */
+					/* 已存在，因此无需操作 */
 					break;
 				}
 			}
 			if (lc2 == NULL)
 			{
-				/* No, so add it */
+				/* 不存在，因此添加它 */
 				nlp = makeNode(NestLoopParam);
 				nlp->paramno = pitem->paramId;
 				nlp->paramval = copyObject(var);
@@ -568,25 +551,25 @@ process_subquery_nestloop_params(PlannerInfo *root, List *subplan_params)
 			NestLoopParam *nlp;
 			ListCell   *lc2;
 
-			/* If not from a nestloop outer rel, complain */
+			/* 如果不来自嵌套循环的外关系，则报错 */
 			if (!bms_is_subset(find_placeholder_info(root, phv)->ph_eval_at,
 							   root->curOuterRels))
 				elog(ERROR, "non-LATERAL parameter required by subquery");
 
-			/* Is this param already listed in root->curOuterParams? */
+			/* 此参数是否已列在 root->curOuterParams 中？ */
 			foreach(lc2, root->curOuterParams)
 			{
 				nlp = (NestLoopParam *) lfirst(lc2);
 				if (nlp->paramno == pitem->paramId)
 				{
 					Assert(equal(phv, nlp->paramval));
-					/* Present, so nothing to do */
+					/* 已存在，因此无需操作 */
 					break;
 				}
 			}
 			if (lc2 == NULL)
 			{
-				/* No, so add it */
+				/* 不存在，因此添加它 */
 				nlp = makeNode(NestLoopParam);
 				nlp->paramno = pitem->paramId;
 				nlp->paramval = (Var *) copyObject(phv);
@@ -599,24 +582,19 @@ process_subquery_nestloop_params(PlannerInfo *root, List *subplan_params)
 }
 
 /*
- * Identify any NestLoopParams that should be supplied by a NestLoop
- * plan node with the specified lefthand rels and required-outer rels.
- * Remove them from the active root->curOuterParams list and return
- * them as the result list.
+ * 识别应由具有指定左侧关系和 required-outer 关系的 NestLoop 计划节点
+ * 提供的所有 NestLoopParam。将它们从活动的 root->curOuterParams 列表中
+ * 移除，并作为结果列表返回。
  *
- * Vars and PHVs appearing in the result list must have nullingrel sets
- * that could validly appear in the lefthand rel's output.  Ordinarily that
- * would be true already, but if we have applied outer join identity 3,
- * there could be more or fewer nullingrel bits in the nodes appearing in
- * curOuterParams than are in the nominal leftrelids.  We deal with that by
- * forcing their nullingrel sets to include exactly the outer-join relids
- * that appear in leftrelids and can null the respective Var or PHV.
- * This fix is a bit ad-hoc and intellectually unsatisfactory, because it's
- * essentially jumping to the conclusion that we've placed evaluation of
- * the nestloop parameters correctly, and thus it defeats the intent of the
- * subsequent nullingrel cross-checks in setrefs.c.  But the alternative
- * seems to be to generate multiple versions of each laterally-parameterized
- * subquery, which'd be unduly expensive.
+ * 结果列表中出现的 Var 和 PHV 必须具有可合法出现在左侧关系输出中的
+ * nullingrel 集合。通常情况本已如此，但如果应用了外连接恒等式 3，
+ * curOuterParams 中节点上的 nullingrel 位可能比名义上的 leftrelids
+ * 更多或更少。我们通过强制它们的 nullingrel 集合精确包含出现在
+ * leftrelids 中且能置空相应 Var 或 PHV 的外连接 relid 来处理这一问题。
+ * 这种修复略显权宜且在理论上不够令人满意，因为它实质上提前断定我们已经
+ * 正确放置了嵌套循环参数的求值位置，从而削弱了后续 setrefs.c 中
+ * nullingrel 交叉检查的本意。但替代方案似乎是为每个 LATERAL 参数化子查询
+ * 生成多个版本，这代价过高。
  */
 List *
 identify_current_nestloop_params(PlannerInfo *root,
@@ -628,11 +606,10 @@ identify_current_nestloop_params(PlannerInfo *root,
 	ListCell   *cell;
 
 	/*
-	 * We'll be able to evaluate a PHV in the lefthand path if it uses the
-	 * lefthand rels plus any available required-outer rels.  But don't do so
-	 * if it uses *only* required-outer rels; in that case it should be
-	 * evaluated higher in the tree.  For Vars, no such hair-splitting is
-	 * necessary since they depend on only one relid.
+	 * 如果 PHV 使用左侧关系加上任何可用的 required-outer 关系，我们将能够
+	 * 在左侧路径中求值该 PHV。但如果它仅使用 required-outer 关系，则不要
+	 * 这样做；此时它应在树的更高处求值。对于 Var 则无需如此吹毛求疵，
+	 * 因为它们仅依赖一个 relid。
 	 */
 	if (outerrelids)
 		allleftrelids = bms_union(leftrelids, outerrelids);
@@ -645,10 +622,8 @@ identify_current_nestloop_params(PlannerInfo *root,
 		NestLoopParam *nlp = (NestLoopParam *) lfirst(cell);
 
 		/*
-		 * We are looking for Vars and PHVs that can be supplied by the
-		 * lefthand rels.  When we find one, it's okay to modify it in-place
-		 * because all the routines above make a fresh copy to put into
-		 * curOuterParams.
+		 * 我们正在寻找可由左侧关系提供的 Var 和 PHV。找到后，可以就地修改它，
+		 * 因为上述所有例程都会创建一个新副本放入 curOuterParams。
 		 */
 		if (IsA(nlp->paramval, Var) &&
 			bms_is_member(nlp->paramval->varno, leftrelids))
@@ -675,18 +650,13 @@ identify_current_nestloop_params(PlannerInfo *root,
 															  cell);
 
 				/*
-				 * Deal with an edge case: if the PHV was pulled up out of a
-				 * subquery and it contains a subquery that was originally
-				 * pushed down from this query level, then the copy of the PHV
-				 * we got from the subquery has its own SubPlan for that,
-				 * distinct from the one in the current query level's
-				 * placeholder_list.  We'd rather use the placeholder_list's
-				 * version of the PHV, so that we don't end up evaluating
-				 * duplicate SubPlans.
+				 * 处理一个边角情形：如果该 PHV 是从子查询中上拉出来的，且它包含一个
+				 * 原本从当前查询层级下推下去的子查询，那么我们从子查询获得的 PHV 副本
+				 * 拥有自己的 SubPlan，不同于当前查询层级的 placeholder_list 中的那个。
+				 * 我们更希望使用 placeholder_list 版本的 PHV，以免最终求值重复的 SubPlan。
 				 *
-				 * Note that the subquery's copy cannot contain any SubLinks:
-				 * subquery_planner preprocessed the PHVs of this query level
-				 * within the subquery before the subquery was planned.
+				 * 注意，子查询的副本不可能包含任何 SubLink：在规划子查询之前，
+				 * subquery_planner 已经预处理过子查询内本查询层级的 PHV。
 				 */
 				Assert(!checkExprHasSubLink((Node *) phv));
 				if (root->parse->hasSubLinks)
@@ -694,9 +664,8 @@ identify_current_nestloop_params(PlannerInfo *root,
 					phv = copyObject(phinfo->ph_var);
 
 					/*
-					 * The ph_var will have empty nullingrels, but that
-					 * doesn't matter since we're about to overwrite
-					 * phv->phnullingrels.  Other fields should be OK already.
+					 * ph_var 的 nullingrels 为空，但这无关紧要，因为我们马上就要覆盖
+					 * phv->phnullingrels。其他字段应当已经正确。
 					 */
 					nlp->paramval = (Var *) phv;
 				}
@@ -713,14 +682,12 @@ identify_current_nestloop_params(PlannerInfo *root,
 }
 
 /*
- * Generate a new Param node that will not conflict with any other.
+ * 生成一个不与任何其他 Param 冲突的新 Param 节点。
  *
- * This is used to create Params representing subplan outputs or
- * NestLoop parameters.
+ * 这用于创建表示子计划输出或 NestLoop 参数的 Param。
  *
- * We don't need to build a PlannerParamItem for such a Param, but we do
- * need to make sure we record the type in paramExecTypes (otherwise,
- * there won't be a slot allocated for it).
+ * 不需要为这样的 Param 构建 PlannerParamItem，但必须确保在
+ * paramExecTypes 中记录其类型（否则不会为它分配槽）。
  */
 Param *
 generate_new_exec_param(PlannerInfo *root, Oid paramtype, int32 paramtypmod,
@@ -742,12 +709,10 @@ generate_new_exec_param(PlannerInfo *root, Oid paramtype, int32 paramtypmod,
 }
 
 /*
- * Assign a (nonnegative) PARAM_EXEC ID for a special parameter (one that
- * is not actually used to carry a value at runtime).  Such parameters are
- * used for special runtime signaling purposes, such as connecting a
- * recursive union node to its worktable scan node or forcing plan
- * re-evaluation within the EvalPlanQual mechanism.  No actual Param node
- * exists with this ID, however.
+ * 分配一个（非负的）PARAM_EXEC ID 用于特殊参数（即在运行时实际不用于
+ * 携带值的参数）。此类参数用于特殊的运行时信号传递目的，例如将递归并集
+ * 节点与其工作表扫描节点连接起来，或在 EvalPlanQual 机制内强制重新求值
+ * 计划。不过，并不存在使用该 ID 的实际 Param 节点。
  */
 int
 assign_special_exec_param(PlannerInfo *root)

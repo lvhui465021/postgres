@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * nodeGather.c
- *	  Support routines for scanning a plan via multiple workers.
+ * 	  通过多个工作进程扫描计划的支持例程。
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -47,7 +47,7 @@ static void ExecShutdownGatherWorkers(GatherState *node);
 
 
 /* ----------------------------------------------------------------
- *		ExecInitGather
+ * 		ExecInitGather
  * ----------------------------------------------------------------
  */
 GatherState *
@@ -57,11 +57,11 @@ ExecInitGather(Gather *node, EState *estate, int eflags)
 	Plan	   *outerNode;
 	TupleDesc	tupDesc;
 
-	/* Gather node doesn't have innerPlan node. */
+	/* Gather 节点没有 innerPlan 节点。 */
 	Assert(innerPlan(node) == NULL);
 
 	/*
-	 * create state structure
+	 * 创建状态结构体
 	 */
 	gatherstate = makeNode(GatherState);
 	gatherstate->ps.plan = (Plan *) node;
@@ -74,37 +74,35 @@ ExecInitGather(Gather *node, EState *estate, int eflags)
 	gatherstate->tuples_needed = -1;
 
 	/*
-	 * Miscellaneous initialization
+	 * 杂项初始化
 	 *
-	 * create expression context for node
+	 * 为节点创建表达式上下文
 	 */
 	ExecAssignExprContext(estate, &gatherstate->ps);
 
 	/*
-	 * now initialize outer plan
+	 * 现在初始化外层计划
 	 */
 	outerNode = outerPlan(node);
 	outerPlanState(gatherstate) = ExecInitNode(outerNode, estate, eflags);
 	tupDesc = ExecGetResultType(outerPlanState(gatherstate));
 
 	/*
-	 * Leader may access ExecProcNode result directly (if
-	 * need_to_scan_locally), or from workers via tuple queue.  So we can't
-	 * trivially rely on the slot type being fixed for expressions evaluated
-	 * within this node.
+	 * 主进程可能直接访问 ExecProcNode 的结果（如果 need_to_scan_locally
+	 * 为真），也可能通过元组队列从工作进程获取。因此，我们无法简单地依赖
+	 * 槽类型在该节点内求值的表达式中保持固定。
 	 */
 	gatherstate->ps.outeropsset = true;
 	gatherstate->ps.outeropsfixed = false;
 
 	/*
-	 * Initialize result type and projection.
+	 * 初始化结果类型与投影。
 	 */
 	ExecInitResultTypeTL(&gatherstate->ps);
 	ExecConditionalAssignProjectionInfo(&gatherstate->ps, tupDesc, OUTER_VAR);
 
 	/*
-	 * Without projections result slot type is not trivially known, see
-	 * comment above.
+	 * 没有投影时，结果槽类型无法简单得知，参见上方注释。
 	 */
 	if (gatherstate->ps.ps_ProjInfo == NULL)
 	{
@@ -113,14 +111,13 @@ ExecInitGather(Gather *node, EState *estate, int eflags)
 	}
 
 	/*
-	 * Initialize funnel slot to same tuple descriptor as outer plan.
+	 * 将 funnel 槽初始化为与外层计划相同的元组描述符。
 	 */
 	gatherstate->funnel_slot = ExecInitExtraTupleSlot(estate, tupDesc,
 													  &TTSOpsMinimalTuple);
 
 	/*
-	 * Gather doesn't support checking a qual (it's always more efficient to
-	 * do it in the child node).
+	 * Gather 不支持检查 qual（放在子节点中执行总是更高效）。
 	 */
 	Assert(!node->plan.qual);
 
@@ -128,10 +125,9 @@ ExecInitGather(Gather *node, EState *estate, int eflags)
 }
 
 /* ----------------------------------------------------------------
- *		ExecGather(node)
+ * 		ExecGather(node)
  *
- *		Scans the relation via multiple workers and returns
- *		the next qualifying tuple.
+ * 		通过多个工作进程扫描关系并返回下一个符合条件的元组。
  * ----------------------------------------------------------------
  */
 static TupleTableSlot *
@@ -144,10 +140,9 @@ ExecGather(PlanState *pstate)
 	CHECK_FOR_INTERRUPTS();
 
 	/*
-	 * Initialize the parallel context and workers on first execution. We do
-	 * this on first execution rather than during node initialization, as it
-	 * needs to allocate a large dynamic segment, so it is better to do it
-	 * only if it is really needed.
+	 * 在首次执行时初始化并行上下文和工作进程。之所以放到首次执行而非
+	 * 节点初始化期间，是因为它需要分配较大的动态段，最好仅在确实需要时
+	 * 才执行。
 	 */
 	if (!node->initialized)
 	{
@@ -155,14 +150,14 @@ ExecGather(PlanState *pstate)
 		Gather	   *gather = (Gather *) node->ps.plan;
 
 		/*
-		 * Sometimes we might have to run without parallelism; but if parallel
-		 * mode is active then we can try to fire up some workers.
+		 * 有时我们可能不得不以非并行方式运行；但如果并行模式已启用，就可以
+		 * 尝试启动一些工作进程。
 		 */
 		if (gather->num_workers > 0 && estate->es_use_parallel_mode)
 		{
 			ParallelContext *pcxt;
 
-			/* Initialize, or re-initialize, shared state needed by workers. */
+			/* 初始化或重新初始化工作进程所需的共享状态。 */
 			if (!node->pei)
 				node->pei = ExecInitParallelPlan(outerPlanState(node),
 												 estate,
@@ -175,26 +170,25 @@ ExecGather(PlanState *pstate)
 										 gather->initParam);
 
 			/*
-			 * Register backend workers. We might not get as many as we
-			 * requested, or indeed any at all.
+			 * 注册后端工作进程。我们可能无法获得请求数量的全部工作进程，甚至可能
+			 * 一个都得不到。
 			 */
 			pcxt = node->pei->pcxt;
 			LaunchParallelWorkers(pcxt);
-			/* We save # workers launched for the benefit of EXPLAIN */
+			/* 保存已启动工作进程数，供 EXPLAIN 使用 */
 			node->nworkers_launched = pcxt->nworkers_launched;
 
 			/*
-			 * Count number of workers originally wanted and actually
-			 * launched.
+			 * 统计最初期望启动和实际已启动的工作进程数。
 			 */
 			estate->es_parallel_workers_to_launch += pcxt->nworkers_to_launch;
 			estate->es_parallel_workers_launched += pcxt->nworkers_launched;
 
-			/* Set up tuple queue readers to read the results. */
+			/* 建立元组队列读取器以读取结果。 */
 			if (pcxt->nworkers_launched > 0)
 			{
 				ExecParallelCreateReaders(node->pei);
-				/* Make a working array showing the active readers */
+				/* 创建记录活跃读取器的工作数组 */
 				node->nreaders = pcxt->nworkers_launched;
 				node->reader = (TupleQueueReader **)
 					palloc(node->nreaders * sizeof(TupleQueueReader *));
@@ -203,62 +197,61 @@ ExecGather(PlanState *pstate)
 			}
 			else
 			{
-				/* No workers?	Then never mind. */
+				/* 没有工作进程？那就不用管了。 */
 				node->nreaders = 0;
 				node->reader = NULL;
 			}
 			node->nextreader = 0;
 		}
 
-		/* Run plan locally if no workers or enabled and not single-copy. */
+		/* 如果没有工作进程，或已启用本地扫描且非 single-copy，则在本地运行计划。 */
 		node->need_to_scan_locally = (node->nreaders == 0)
 			|| (!gather->single_copy && parallel_leader_participation);
 		node->initialized = true;
 	}
 
 	/*
-	 * Reset per-tuple memory context to free any expression evaluation
-	 * storage allocated in the previous tuple cycle.
+	 * 重置每元组内存上下文，以释放上一元组周期中分配的所有表达式求值
+	 * 存储空间。
 	 */
 	econtext = node->ps.ps_ExprContext;
 	ResetExprContext(econtext);
 
 	/*
-	 * Get next tuple, either from one of our workers, or by running the plan
-	 * ourselves.
+	 * 获取下一个元组，来源可以是某个工作进程，也可以是我们在本地运行计划。
 	 */
 	slot = gather_getnext(node);
 	if (TupIsNull(slot))
 		return NULL;
 
-	/* If no projection is required, we're done. */
+	/* 如果不需要投影，则完成。 */
 	if (node->ps.ps_ProjInfo == NULL)
 		return slot;
 
 	/*
-	 * Form the result tuple using ExecProject(), and return it.
+	 * 使用 ExecProject() 构造结果元组并返回。
 	 */
 	econtext->ecxt_outertuple = slot;
 	return ExecProject(node->ps.ps_ProjInfo);
 }
 
 /* ----------------------------------------------------------------
- *		ExecEndGather
+ * 		ExecEndGather
  *
- *		frees any storage allocated through C routines.
+ * 		释放通过 C 例程分配的所有存储空间。
  * ----------------------------------------------------------------
  */
 void
 ExecEndGather(GatherState *node)
 {
-	ExecEndNode(outerPlanState(node));	/* let children clean up first */
+	ExecEndNode(outerPlanState(node));	/* 先让子节点完成清理 */
 	ExecShutdownGather(node);
 }
 
 /*
- * Read the next tuple.  We might fetch a tuple from one of the tuple queues
- * using gather_readnext, or if no tuple queue contains a tuple and the
- * single_copy flag is not set, we might generate one locally instead.
+ * 读取下一个元组。我们可能通过 gather_readnext 从某个元组队列中获取
+ * 元组，或者在没有元组队列包含元组且未设置 single_copy 标志时，改为
+ * 在本地生成一个元组。
  */
 static TupleTableSlot *
 gather_getnext(GatherState *gatherstate)
@@ -278,9 +271,9 @@ gather_getnext(GatherState *gatherstate)
 
 			if (HeapTupleIsValid(tup))
 			{
-				ExecStoreMinimalTuple(tup,	/* tuple to store */
-									  fslot,	/* slot to store the tuple */
-									  false);	/* don't pfree tuple  */
+				ExecStoreMinimalTuple(tup,	/* 要存储的元组 */
+									  fslot,	/* 用于存储元组的槽 */
+									  false);	/* 不要 pfree 元组 */
 				return fslot;
 			}
 		}
@@ -289,7 +282,7 @@ gather_getnext(GatherState *gatherstate)
 		{
 			EState	   *estate = gatherstate->ps.state;
 
-			/* Install our DSA area while executing the plan. */
+			/* 在执行计划期间挂载我们的 DSA 区域。 */
 			estate->es_query_dsa =
 				gatherstate->pei ? gatherstate->pei->area : NULL;
 			outerTupleSlot = ExecProcNode(outerPlan);
@@ -306,7 +299,7 @@ gather_getnext(GatherState *gatherstate)
 }
 
 /*
- * Attempt to read a tuple from one of our parallel workers.
+ * 尝试从某个并行工作进程读取一个元组。
  */
 static MinimalTuple
 gather_readnext(GatherState *gatherstate)
@@ -319,24 +312,23 @@ gather_readnext(GatherState *gatherstate)
 		MinimalTuple tup;
 		bool		readerdone;
 
-		/* Check for async events, particularly messages from workers. */
+		/* 检查异步事件，尤其是来自工作进程的消息。 */
 		CHECK_FOR_INTERRUPTS();
 
 		/*
-		 * Attempt to read a tuple, but don't block if none is available.
+		 * 尝试读取一个元组，但如果无可用元组则不阻塞。
 		 *
-		 * Note that TupleQueueReaderNext will just return NULL for a worker
-		 * which fails to initialize.  We'll treat that worker as having
-		 * produced no tuples; WaitForParallelWorkersToFinish will error out
-		 * when we get there.
+		 * 注意，对于初始化失败的工作进程，TupleQueueReaderNext 只会返回 NULL。
+		 * 我们会将该工作进程视为未产生任何元组；等我们执行到
+		 * WaitForParallelWorkersToFinish 时再报错退出。
 		 */
 		Assert(gatherstate->nextreader < gatherstate->nreaders);
 		reader = gatherstate->reader[gatherstate->nextreader];
 		tup = TupleQueueReaderNext(reader, true, &readerdone);
 
 		/*
-		 * If this reader is done, remove it from our working array of active
-		 * readers.  If all readers are done, we're outta here.
+		 * 如果此读取器已完成，则将其从活跃读取器工作数组中移除。如果所有
+		 * 读取器均已完成，我们就退出。
 		 */
 		if (readerdone)
 		{
@@ -356,33 +348,32 @@ gather_readnext(GatherState *gatherstate)
 			continue;
 		}
 
-		/* If we got a tuple, return it. */
+		/* 如果获取到了元组，则返回它。 */
 		if (tup)
 			return tup;
 
 		/*
-		 * Advance nextreader pointer in round-robin fashion.  Note that we
-		 * only reach this code if we weren't able to get a tuple from the
-		 * current worker.  We used to advance the nextreader pointer after
-		 * every tuple, but it turns out to be much more efficient to keep
-		 * reading from the same queue until that would require blocking.
+		 * 以轮询（round-robin）方式推进 nextreader 指针。注意，只有在无法从
+		 * 当前工作进程获取元组时，才会执行到此代码。我们过去在每个元组之后
+		 * 都会推进 nextreader 指针，但事实证明，持续从同一队列读取直到需要
+		 * 阻塞为止要高效得多。
 		 */
 		gatherstate->nextreader++;
 		if (gatherstate->nextreader >= gatherstate->nreaders)
 			gatherstate->nextreader = 0;
 
-		/* Have we visited every (surviving) TupleQueueReader? */
+		/* 是否已访问过每一个（存活的）TupleQueueReader？ */
 		nvisited++;
 		if (nvisited >= gatherstate->nreaders)
 		{
 			/*
-			 * If (still) running plan locally, return NULL so caller can
-			 * generate another tuple from the local copy of the plan.
+			 * 如果（仍）在本地运行计划，则返回 NULL，以便调用方可以从本地计划
+			 * 副本再生成一个元组。
 			 */
 			if (gatherstate->need_to_scan_locally)
 				return NULL;
 
-			/* Nothing to do except wait for developments. */
+			/* 除了等待进展之外无事可做。 */
 			(void) WaitLatch(MyLatch, WL_LATCH_SET | WL_EXIT_ON_PM_DEATH, 0,
 							 WAIT_EVENT_EXECUTE_GATHER);
 			ResetLatch(MyLatch);
@@ -392,9 +383,9 @@ gather_readnext(GatherState *gatherstate)
 }
 
 /* ----------------------------------------------------------------
- *		ExecShutdownGatherWorkers
+ * 		ExecShutdownGatherWorkers
  *
- *		Stop all the parallel workers.
+ * 		停止所有并行工作进程。
  * ----------------------------------------------------------------
  */
 static void
@@ -403,16 +394,16 @@ ExecShutdownGatherWorkers(GatherState *node)
 	if (node->pei != NULL)
 		ExecParallelFinish(node->pei);
 
-	/* Flush local copy of reader array */
+	/* 刷新读取器数组的本地副本 */
 	if (node->reader)
 		pfree(node->reader);
 	node->reader = NULL;
 }
 
 /* ----------------------------------------------------------------
- *		ExecShutdownGather
+ * 		ExecShutdownGather
  *
- *		Destroy the setup for parallel workers including parallel context.
+ * 		销毁并行工作进程相关设置，包括并行上下文。
  * ----------------------------------------------------------------
  */
 void
@@ -420,7 +411,7 @@ ExecShutdownGather(GatherState *node)
 {
 	ExecShutdownGatherWorkers(node);
 
-	/* Now destroy the parallel context. */
+	/* 现在销毁并行上下文。 */
 	if (node->pei != NULL)
 	{
 		ExecParallelCleanup(node->pei);
@@ -429,14 +420,14 @@ ExecShutdownGather(GatherState *node)
 }
 
 /* ----------------------------------------------------------------
- *						Join Support
+ * 						连接支持
  * ----------------------------------------------------------------
  */
 
 /* ----------------------------------------------------------------
- *		ExecReScanGather
+ * 		ExecReScanGather
  *
- *		Prepare to re-scan the result of a Gather.
+ * 		准备重新扫描 Gather 的结果。
  * ----------------------------------------------------------------
  */
 void
@@ -445,32 +436,29 @@ ExecReScanGather(GatherState *node)
 	Gather	   *gather = (Gather *) node->ps.plan;
 	PlanState  *outerPlan = outerPlanState(node);
 
-	/* Make sure any existing workers are gracefully shut down */
+	/* 确保所有现有工作进程均已优雅关闭 */
 	ExecShutdownGatherWorkers(node);
 
-	/* Mark node so that shared state will be rebuilt at next call */
+	/* 标记节点，以便在下次调用时重建共享状态 */
 	node->initialized = false;
 
 	/*
-	 * Set child node's chgParam to tell it that the next scan might deliver a
-	 * different set of rows within the leader process.  (The overall rowset
-	 * shouldn't change, but the leader process's subset might; hence nodes
-	 * between here and the parallel table scan node mustn't optimize on the
-	 * assumption of an unchanging rowset.)
+	 * 设置子节点的 chgParam，以通知它下次扫描在主进程内可能交付不同的
+	 * 行集。（整体行集不应变化，但主进程负责的子集可能不同；因此位于此处
+	 * 与并行表扫描节点之间的节点不得基于行集不变的假设进行优化。）
 	 */
 	if (gather->rescan_param >= 0)
 		outerPlan->chgParam = bms_add_member(outerPlan->chgParam,
 											 gather->rescan_param);
 
 	/*
-	 * If chgParam of subnode is not null then plan will be re-scanned by
-	 * first ExecProcNode.  Note: because this does nothing if we have a
-	 * rescan_param, it's currently guaranteed that parallel-aware child nodes
-	 * will not see a ReScan call until after they get a ReInitializeDSM call.
-	 * That ordering might not be something to rely on, though.  A good rule
-	 * of thumb is that ReInitializeDSM should reset only shared state, ReScan
-	 * should reset only local state, and anything that depends on both of
-	 * those steps being finished must wait until the first ExecProcNode call.
+	 * 如果子节点的 chgParam 非 NULL，则计划会在第一次调用 ExecProcNode
+	 * 时重新扫描。注意：由于在存在 rescan_param 时此处不执行任何操作，
+	 * 目前可以保证并行感知（parallel-aware）子节点在收到 ReInitializeDSM
+	 * 调用之前不会收到 ReScan 调用。不过，这种顺序或许不应作为依赖依据。
+	 * 一个好的经验法则是：ReInitializeDSM 应仅重置共享状态，ReScan 应仅
+	 * 重置本地状态，而任何依赖这两步均已完成的操作必须等到第一次调用
+	 * ExecProcNode 时再执行。
 	 */
 	if (outerPlan->chgParam == NULL)
 		ExecReScan(outerPlan);

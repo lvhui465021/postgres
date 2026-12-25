@@ -1,8 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * indxpath.c
- *	  Routines to determine which indexes are usable for scanning a
- *	  given relation, and create Paths accordingly.
+ * 	  用于确定哪些索引可用于扫描给定关系，并据此创建 Path 的例程。
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -37,41 +36,41 @@
 #include "utils/selfuncs.h"
 
 
-/* XXX see PartCollMatchesExprColl */
+/* XXX 参见 PartCollMatchesExprColl */
 #define IndexCollMatchesExprColl(idxcollation, exprcollation) \
 	((idxcollation) == InvalidOid || (idxcollation) == (exprcollation))
 
-/* Whether we are looking for plain indexscan, bitmap scan, or either */
+/* 指明要查找普通索引扫描、位图扫描，还是两者皆可 */
 typedef enum
 {
-	ST_INDEXSCAN,				/* must support amgettuple */
-	ST_BITMAPSCAN,				/* must support amgetbitmap */
-	ST_ANYSCAN,					/* either is okay */
+	ST_INDEXSCAN,				/* 必须支持 amgettuple */
+	ST_BITMAPSCAN,				/* 必须支持 amgetbitmap */
+	ST_ANYSCAN,					/* 两者皆可 */
 } ScanTypeControl;
 
-/* Data structure for collecting qual clauses that match an index */
+/* 用于收集匹配某个索引的过滤条件子句的数据结构 */
 typedef struct
 {
-	bool		nonempty;		/* True if lists are not all empty */
-	/* Lists of IndexClause nodes, one list per index column */
+	bool		nonempty;		/* 如果各列表不全为空，则为 true */
+	/* IndexClause 节点列表数组，每个索引列对应一个列表 */
 	List	   *indexclauses[INDEX_MAX_KEYS];
 } IndexClauseSet;
 
-/* Per-path data used within choose_bitmap_and() */
+/* choose_bitmap_and() 内部使用的每路径数据 */
 typedef struct
 {
-	Path	   *path;			/* IndexPath, BitmapAndPath, or BitmapOrPath */
-	List	   *quals;			/* the WHERE clauses it uses */
-	List	   *preds;			/* predicates of its partial index(es) */
-	Bitmapset  *clauseids;		/* quals+preds represented as a bitmapset */
-	bool		unclassifiable; /* has too many quals+preds to process? */
+	Path	   *path;			/* IndexPath、BitmapAndPath 或 BitmapOrPath */
+	List	   *quals;			/* 它所使用的 WHERE 子句 */
+	List	   *preds;			/* 其部分索引的谓词 */
+	Bitmapset  *clauseids;		/* 以位图集合表示的 quals+preds */
+	bool		unclassifiable; /* 是否包含过多的 quals+preds 而无法处理？ */
 } PathClauseUsage;
 
-/* Callback argument for ec_member_matches_indexcol */
+/* ec_member_matches_indexcol 的回调参数 */
 typedef struct
 {
-	IndexOptInfo *index;		/* index we're considering */
-	int			indexcol;		/* index column we want to match to */
+	IndexOptInfo *index;		/* 当前考虑的索引 */
+	int			indexcol;		/* 期望匹配的索引列 */
 } ec_member_matches_arg;
 
 
@@ -200,40 +199,32 @@ static bool ec_member_matches_indexcol(PlannerInfo *root, RelOptInfo *rel,
 
 /*
  * create_index_paths()
- *	  Generate all interesting index paths for the given relation.
- *	  Candidate paths are added to the rel's pathlist (using add_path).
+ * 	  为给定关系生成所有有价值的索引路径。
+ * 	  候选路径会添加到该关系的 pathlist 中（使用 add_path）。
  *
- * To be considered for an index scan, an index must match one or more
- * restriction clauses or join clauses from the query's qual condition,
- * or match the query's ORDER BY condition, or have a predicate that
- * matches the query's qual condition.
+ * 要被纳入索引扫描的考量，索引必须匹配查询过滤条件中的一个或多个
+ * 约束子句或连接子句，或者匹配查询的 ORDER BY 条件，或者具有与查询
+ * 过滤条件相匹配的谓词。
  *
- * There are two basic kinds of index scans.  A "plain" index scan uses
- * only restriction clauses (possibly none at all) in its indexqual,
- * so it can be applied in any context.  A "parameterized" index scan uses
- * join clauses (plus restriction clauses, if available) in its indexqual.
- * When joining such a scan to one of the relations supplying the other
- * variables used in its indexqual, the parameterized scan must appear as
- * the inner relation of a nestloop join; it can't be used on the outer side,
- * nor in a merge or hash join.  In that context, values for the other rels'
- * attributes are available and fixed during any one scan of the indexpath.
+ * 索引扫描有两种基本类型。"普通"索引扫描在其 indexqual 中仅使用约束子句
+ * （也可能完全没有），因此可应用于任何上下文。"参数化"索引扫描在其 indexqual
+ * 中使用连接子句（如有可用约束子句也会一并使用）。当将此类扫描与提供其
+ * indexqual 中其余变量的关系之一进行连接时，参数化扫描必须作为嵌套循环连接的
+ * 内表关系出现；它不能用于外侧，也不能用于归并连接或哈希连接。在该上下文中，
+ * 在 indexpath 的任何一次扫描期间，其他关系的属性值都是可用且固定的。
  *
- * An IndexPath is generated and submitted to add_path() for each plain or
- * parameterized index scan this routine deems potentially interesting for
- * the current query.
+ * 对于本例程认为对当前查询可能有价值的每种普通或参数化索引扫描，都会生成
+ * 一个 IndexPath 并提交给 add_path()。
  *
- * 'rel' is the relation for which we want to generate index paths
+ * 'rel' 是要为其生成索引路径的关系
  *
- * Note: check_index_predicates() must have been run previously for this rel.
+ * 注意：此前必须已对该关系运行过 check_index_predicates()。
  *
- * Note: in cases involving LATERAL references in the relation's tlist, it's
- * possible that rel->lateral_relids is nonempty.  Currently, we include
- * lateral_relids into the parameterization reported for each path, but don't
- * take it into account otherwise.  The fact that any such rels *must* be
- * available as parameter sources perhaps should influence our choices of
- * index quals ... but for now, it doesn't seem worth troubling over.
- * In particular, comments below about "unparameterized" paths should be read
- * as meaning "unparameterized so far as the indexquals are concerned".
+ * 注意：在关系的目标列表涉及 LATERAL 引用的情况下，rel->lateral_relids 可能
+ * 非空。目前，我们会将 lateral_relids 纳入为每条路径报告的参数化信息中，但
+ * 除此之外不再考虑它。任何此类关系都*必须*作为参数来源可用，这一事实也许应该
+ * 影响我们对索引过滤条件的选择……不过目前看来似乎不值得为此费心。特别是，
+ * 下文关于"非参数化"路径的注释，应理解为"就 indexquals 而言是非参数化的"。
  */
 void
 create_index_paths(PlannerInfo *root, RelOptInfo *rel)
@@ -247,64 +238,62 @@ create_index_paths(PlannerInfo *root, RelOptInfo *rel)
 	IndexClauseSet eclauseset;
 	ListCell   *lc;
 
-	/* Skip the whole mess if no indexes */
+	/* 如果没有索引，直接跳过整个流程 */
 	if (rel->indexlist == NIL)
 		return;
 
-	/* Bitmap paths are collected and then dealt with at the end */
+	/* 先收集位图路径，最后再统一处理 */
 	bitindexpaths = bitjoinpaths = joinorclauses = NIL;
 
-	/* Examine each index in turn */
+	/* 依次检查每个索引 */
 	foreach(lc, rel->indexlist)
 	{
 		IndexOptInfo *index = (IndexOptInfo *) lfirst(lc);
 
-		/* Protect limited-size array in IndexClauseSets */
+		/* 保护 IndexClauseSets 中大小受限的数组 */
 		Assert(index->nkeycolumns <= INDEX_MAX_KEYS);
 
 		/*
-		 * Ignore partial indexes that do not match the query.
-		 * (generate_bitmap_or_paths() might be able to do something with
-		 * them, but that's of no concern here.)
+		 * 忽略与查询不匹配的部分索引。
+		 * （generate_bitmap_or_paths() 或许能利用它们做些什么，
+		 * 但这里无需关心。）
 		 */
 		if (index->indpred != NIL && !index->predOK)
 			continue;
 
 		/*
-		 * Identify the restriction clauses that can match the index.
+		 * 识别能够匹配该索引的约束子句。
 		 */
 		MemSet(&rclauseset, 0, sizeof(rclauseset));
 		match_restriction_clauses_to_index(root, index, &rclauseset);
 
 		/*
-		 * Build index paths from the restriction clauses.  These will be
-		 * non-parameterized paths.  Plain paths go directly to add_path(),
-		 * bitmap paths are added to bitindexpaths to be handled below.
+		 * 根据约束子句构建索引路径。这些将是
+		 * 非参数化路径。普通路径直接交给 add_path()，
+		 * 位图路径则添加到 bitindexpaths 中供下文处理。
 		 */
 		get_index_paths(root, rel, index, &rclauseset,
 						&bitindexpaths);
 
 		/*
-		 * Identify the join clauses that can match the index.  For the moment
-		 * we keep them separate from the restriction clauses.  Note that this
-		 * step finds only "loose" join clauses that have not been merged into
-		 * EquivalenceClasses.  Also, collect join OR clauses for later.
+		 * 识别能够匹配该索引的连接子句。目前我们将它们与约束子句
+		 * 分开保存。注意，此步骤仅查找尚未归并到 EquivalenceClass 中的
+		 * "松散"连接子句。此外，还会收集连接 OR 子句留待后用。
 		 */
 		MemSet(&jclauseset, 0, sizeof(jclauseset));
 		match_join_clauses_to_index(root, rel, index,
 									&jclauseset, &joinorclauses);
 
 		/*
-		 * Look for EquivalenceClasses that can generate joinclauses matching
-		 * the index.
+		 * 查找能够生成匹配该索引的连接子句的 EquivalenceClass。
 		 */
 		MemSet(&eclauseset, 0, sizeof(eclauseset));
 		match_eclass_clauses_to_index(root, index,
 									  &eclauseset);
 
 		/*
-		 * If we found any plain or eclass join clauses, build parameterized
-		 * index paths using them.
+		 * 如果找到任何普通或等价类连接子句，则使用它们构建
+		 * 参数化索引路径。
 		 */
 		if (jclauseset.nonempty || eclauseset.nonempty)
 			consider_index_join_clauses(root, rel, index,
@@ -315,27 +304,26 @@ create_index_paths(PlannerInfo *root, RelOptInfo *rel)
 	}
 
 	/*
-	 * Generate BitmapOrPaths for any suitable OR-clauses present in the
-	 * restriction list.  Add these to bitindexpaths.
+	 * 为约束列表中出现的任何合适 OR 子句生成 BitmapOrPath。
+	 * 将它们添加到 bitindexpaths。
 	 */
 	indexpaths = generate_bitmap_or_paths(root, rel,
 										  rel->baserestrictinfo, NIL);
 	bitindexpaths = list_concat(bitindexpaths, indexpaths);
 
 	/*
-	 * Likewise, generate BitmapOrPaths for any suitable OR-clauses present in
-	 * the joinclause list.  Add these to bitjoinpaths.
+	 * 同样地，为连接子句列表中出现的任何合适 OR 子句生成
+	 * BitmapOrPath。将它们添加到 bitjoinpaths。
 	 */
 	indexpaths = generate_bitmap_or_paths(root, rel,
 										  joinorclauses, rel->baserestrictinfo);
 	bitjoinpaths = list_concat(bitjoinpaths, indexpaths);
 
 	/*
-	 * If we found anything usable, generate a BitmapHeapPath for the most
-	 * promising combination of restriction bitmap index paths.  Note there
-	 * will be only one such path no matter how many indexes exist.  This
-	 * should be sufficient since there's basically only one figure of merit
-	 * (total cost) for such a path.
+	 * 如果找到任何可用的路径，就为最有希望的约束位图索引路径组合
+	 * 生成一个 BitmapHeapPath。注意，无论存在多少个索引，这类路径
+	 * 只会有一条。由于此类路径基本上只有一个衡量指标（总代价），
+	 * 这样做应当足够了。
 	 */
 	if (bitindexpaths != NIL)
 	{
@@ -347,26 +335,23 @@ create_index_paths(PlannerInfo *root, RelOptInfo *rel)
 										rel->lateral_relids, 1.0, 0);
 		add_path(rel, (Path *) bpath);
 
-		/* create a partial bitmap heap path */
+		/* 创建部分位图堆路径 */
 		if (rel->consider_parallel && rel->lateral_relids == NULL)
 			create_partial_bitmap_paths(root, rel, bitmapqual);
 	}
 
 	/*
-	 * Likewise, if we found anything usable, generate BitmapHeapPaths for the
-	 * most promising combinations of join bitmap index paths.  Our strategy
-	 * is to generate one such path for each distinct parameterization seen
-	 * among the available bitmap index paths.  This may look pretty
-	 * expensive, but usually there won't be very many distinct
-	 * parameterizations.  (This logic is quite similar to that in
-	 * consider_index_join_clauses, but we're working with whole paths not
-	 * individual clauses.)
+	 * 同样地，如果找到任何可用的路径，就为最有希望的连接位图索引路径组合
+	 * 生成 BitmapHeapPath。我们的策略是：针对可用位图索引路径中出现的每一种
+	 * 不同的参数化方案各生成一条这样的路径。这看起来可能代价很高，但通常
+	 * 不同的参数化方案不会太多。（该逻辑与 consider_index_join_clauses 中的
+	 * 非常相似，只是我们这里处理的是整条路径而非单个子句。）
 	 */
 	if (bitjoinpaths != NIL)
 	{
 		List	   *all_path_outers;
 
-		/* Identify each distinct parameterization seen in bitjoinpaths */
+		/* 识别 bitjoinpaths 中出现的每一种不同的参数化方案 */
 		all_path_outers = NIL;
 		foreach(lc, bitjoinpaths)
 		{
@@ -377,7 +362,7 @@ create_index_paths(PlannerInfo *root, RelOptInfo *rel)
 												 required_outer);
 		}
 
-		/* Now, for each distinct parameterization set ... */
+		/* 现在，对于每一种不同的参数化集合... */
 		foreach(lc, all_path_outers)
 		{
 			Relids		max_outers = (Relids) lfirst(lc);
@@ -388,7 +373,7 @@ create_index_paths(PlannerInfo *root, RelOptInfo *rel)
 			BitmapHeapPath *bpath;
 			ListCell   *lcp;
 
-			/* Identify all the bitmap join paths needing no more than that */
+			/* 找出所有需求不超过该参数化集合的连接位图路径 */
 			this_path_set = NIL;
 			foreach(lcp, bitjoinpaths)
 			{
@@ -399,15 +384,15 @@ create_index_paths(PlannerInfo *root, RelOptInfo *rel)
 			}
 
 			/*
-			 * Add in restriction bitmap paths, since they can be used
-			 * together with any join paths.
+			 * 加入约束位图路径，因为它们可以与任何
+			 * 连接路径一起使用。
 			 */
 			this_path_set = list_concat(this_path_set, bitindexpaths);
 
-			/* Select best AND combination for this parameterization */
+			/* 为当前参数化方案选择最佳 AND 组合 */
 			bitmapqual = choose_bitmap_and(root, rel, this_path_set);
 
-			/* And push that path into the mix */
+			/* 并将该路径加入候选集合 */
 			required_outer = PATH_REQ_OUTER(bitmapqual);
 			loop_count = get_loop_count(root, rel->relid, required_outer);
 			bpath = create_bitmap_heap_path(root, rel, bitmapqual,
@@ -419,18 +404,17 @@ create_index_paths(PlannerInfo *root, RelOptInfo *rel)
 
 /*
  * consider_index_join_clauses
- *	  Given sets of join clauses for an index, decide which parameterized
- *	  index paths to build.
+ * 	  给定某个索引的连接子句集合，决定要构建哪些参数化索引路径。
  *
- * Plain indexpaths are sent directly to add_path, while potential
- * bitmap indexpaths are added to *bitindexpaths for later processing.
+ * 普通索引路径直接发送给 add_path，而潜在的位图索引路径则添加到
+ * *bitindexpaths 中供后续处理。
  *
- * 'rel' is the index's heap relation
- * 'index' is the index for which we want to generate paths
- * 'rclauseset' is the collection of indexable restriction clauses
- * 'jclauseset' is the collection of indexable simple join clauses
- * 'eclauseset' is the collection of indexable clauses from EquivalenceClasses
- * '*bitindexpaths' is the list to add bitmap paths to
+ * 'rel' 是该索引对应的堆关系
+ * 'index' 是要为其生成路径的索引
+ * 'rclauseset' 是可索引约束子句的集合
+ * 'jclauseset' 是可索引简单连接子句的集合
+ * 'eclauseset' 是来自 EquivalenceClass 的可索引子句的集合
+ * '*bitindexpaths' 是用于添加位图路径的列表
  */
 static void
 consider_index_join_clauses(PlannerInfo *root, RelOptInfo *rel,
@@ -445,29 +429,24 @@ consider_index_join_clauses(PlannerInfo *root, RelOptInfo *rel,
 	int			indexcol;
 
 	/*
-	 * The strategy here is to identify every potentially useful set of outer
-	 * rels that can provide indexable join clauses.  For each such set,
-	 * select all the join clauses available from those outer rels, add on all
-	 * the indexable restriction clauses, and generate plain and/or bitmap
-	 * index paths for that set of clauses.  This is based on the assumption
-	 * that it's always better to apply a clause as an indexqual than as a
-	 * filter (qpqual); which is where an available clause would end up being
-	 * applied if we omit it from the indexquals.
+	 * 这里的策略是识别每一组可能有用且能提供可索引连接子句的外表关系集合。
+	 * 对于每一个这样的集合，选出这些外表关系提供的所有连接子句，加上所有
+	 * 可索引的约束子句，然后为该子句集合生成普通和/或位图索引路径。这基于
+	 * 如下假设：将子句作为 indexqual 应用总是优于作为过滤器（qpqual）应用；
+	 * 如果将其排除在 indexquals 之外，可用子句最终就会作为过滤器应用。
 	 *
-	 * This looks expensive, but in most practical cases there won't be very
-	 * many distinct sets of outer rels to consider.  As a safety valve when
-	 * that's not true, we use a heuristic: limit the number of outer rel sets
-	 * considered to a multiple of the number of clauses considered.  (We'll
-	 * always consider using each individual join clause, though.)
+	 * 这看起来开销很大，但在大多数实际情况下，需要考虑的外表关系集合数量
+	 * 并不会太多。作为不满足该情况时的安全阀，我们使用一条启发式规则：将
+	 * 所考虑的外表关系集合数量限制为所考虑子句数量的倍数。（不过，我们始终
+	 * 会考虑单独使用每一个连接子句。）
 	 *
-	 * For simplicity in selecting relevant clauses, we represent each set of
-	 * outer rels as a maximum set of clause_relids --- that is, the indexed
-	 * relation itself is also included in the relids set.  considered_relids
-	 * lists all relids sets we've already tried.
+	 * 为简化相关子句的选择，我们将每组外表关系表示为最大 clause_relids 集合——
+	 * 也就是说，被索引的关系本身也包含在 relids 集合中。considered_relids
+	 * 列出了我们已经尝试过的所有 relids 集合。
 	 */
 	for (indexcol = 0; indexcol < index->nkeycolumns; indexcol++)
 	{
-		/* Consider each applicable simple join clause */
+		/* 考虑每个适用的简单连接子句 */
 		considered_clauses += list_length(jclauseset->indexclauses[indexcol]);
 		consider_index_join_outer_rels(root, rel, index,
 									   rclauseset, jclauseset, eclauseset,
@@ -475,7 +454,7 @@ consider_index_join_clauses(PlannerInfo *root, RelOptInfo *rel,
 									   jclauseset->indexclauses[indexcol],
 									   considered_clauses,
 									   &considered_relids);
-		/* Consider each applicable eclass join clause */
+		/* 考虑每个适用的等价类连接子句 */
 		considered_clauses += list_length(eclauseset->indexclauses[indexcol]);
 		consider_index_join_outer_rels(root, rel, index,
 									   rclauseset, jclauseset, eclauseset,
@@ -488,15 +467,15 @@ consider_index_join_clauses(PlannerInfo *root, RelOptInfo *rel,
 
 /*
  * consider_index_join_outer_rels
- *	  Generate parameterized paths based on clause relids in the clause list.
+ * 	  根据子句列表中的子句 relids 生成参数化路径。
  *
- * Workhorse for consider_index_join_clauses; see notes therein for rationale.
+ * 这是 consider_index_join_clauses 的核心实现；设计依据见其注释。
  *
- * 'rel', 'index', 'rclauseset', 'jclauseset', 'eclauseset', and
- *		'bitindexpaths' as above
- * 'indexjoinclauses' is a list of IndexClauses for join clauses
- * 'considered_clauses' is the total number of clauses considered (so far)
- * '*considered_relids' is a list of all relids sets already considered
+ * 'rel'、'index'、'rclauseset'、'jclauseset'、'eclauseset' 和
+ * 		'bitindexpaths' 的含义同上
+ * 'indexjoinclauses' 是连接子句对应的 IndexClause 列表
+ * 'considered_clauses' 是（截至目前）已考虑的子句总数
+ * '*considered_relids' 是所有已考虑过的 relids 集合的列表
  */
 static void
 consider_index_join_outer_rels(PlannerInfo *root, RelOptInfo *rel,
@@ -511,7 +490,7 @@ consider_index_join_outer_rels(PlannerInfo *root, RelOptInfo *rel,
 {
 	ListCell   *lc;
 
-	/* Examine relids of each joinclause in the given list */
+	/* 检查给定列表中每个连接子句的 relids */
 	foreach(lc, indexjoinclauses)
 	{
 		IndexClause *iclause = (IndexClause *) lfirst(lc);
@@ -519,22 +498,18 @@ consider_index_join_outer_rels(PlannerInfo *root, RelOptInfo *rel,
 		EquivalenceClass *parent_ec = iclause->rinfo->parent_ec;
 		int			num_considered_relids;
 
-		/* If we already tried its relids set, no need to do so again */
+		/* 如果已经尝试过该 relids 集合，则无需重试 */
 		if (list_member(*considered_relids, clause_relids))
 			continue;
 
 		/*
-		 * Generate the union of this clause's relids set with each
-		 * previously-tried set.  This ensures we try this clause along with
-		 * every interesting subset of previous clauses.  However, to avoid
-		 * exponential growth of planning time when there are many clauses,
-		 * limit the number of relid sets accepted to 10 * considered_clauses.
+		 * 生成该子句的 relids 集合与每个此前已尝试集合的并集。这确保我们会将
+		 * 该子句与先前子句的每个有价值子集组合尝试。然而，为避免子句众多时
+		 * 规划时间呈指数级增长，将接受的 relid 集合数量限制为 10 * considered_clauses。
 		 *
-		 * Note: get_join_index_paths appends entries to *considered_relids,
-		 * but we do not need to visit such newly-added entries within this
-		 * loop, so we don't use foreach() here.  No real harm would be done
-		 * if we did visit them, since the subset check would reject them; but
-		 * it would waste some cycles.
+		 * 注意：get_join_index_paths 会向 *considered_relids 追加条目，但我们
+		 * 无需在此循环内访问这些新添加的条目，因此这里不使用 foreach()。即使
+		 * 访问了它们也无大碍，因为子集检查会拒绝它们；但这会浪费一些 CPU 周期。
 		 */
 		num_considered_relids = list_length(*considered_relids);
 		for (int pos = 0; pos < num_considered_relids; pos++)
@@ -542,21 +517,18 @@ consider_index_join_outer_rels(PlannerInfo *root, RelOptInfo *rel,
 			Relids		oldrelids = (Relids) list_nth(*considered_relids, pos);
 
 			/*
-			 * If either is a subset of the other, no new set is possible.
-			 * This isn't a complete test for redundancy, but it's easy and
-			 * cheap.  get_join_index_paths will check more carefully if we
-			 * already generated the same relids set.
+			 * 如果其中任一集合是另一集合的子集，则不可能产生新集合。
+			 * 这并非完整的冗余检测，但简单且开销低。get_join_index_paths
+			 * 会更仔细地检查是否已经生成过相同的 relids 集合。
 			 */
 			if (bms_subset_compare(clause_relids, oldrelids) != BMS_DIFFERENT)
 				continue;
 
 			/*
-			 * If this clause was derived from an equivalence class, the
-			 * clause list may contain other clauses derived from the same
-			 * eclass.  We should not consider that combining this clause with
-			 * one of those clauses generates a usefully different
-			 * parameterization; so skip if any clause derived from the same
-			 * eclass would already have been included when using oldrelids.
+			 * 如果此子句派生自某个等价类，子句列表中可能还包含派生自同一等价类的
+			 * 其他子句。我们不应认为将此子句与其中某个子句组合能产生有价值的
+			 * 不同参数化方案；因此，如果使用 oldrelids 时本已包含派生自同一等价类的
+			 * 任何子句，则直接跳过。
 			 */
 			if (parent_ec &&
 				eclass_already_used(parent_ec, oldrelids,
@@ -564,14 +536,13 @@ consider_index_join_outer_rels(PlannerInfo *root, RelOptInfo *rel,
 				continue;
 
 			/*
-			 * If the number of relid sets considered exceeds our heuristic
-			 * limit, stop considering combinations of clauses.  We'll still
-			 * consider the current clause alone, though (below this loop).
+			 * 如果已考虑的 relid 集合数量超出我们的启发式上限，则停止考虑
+			 * 子句组合。不过，我们仍会单独考虑当前子句（见此循环下方）。
 			 */
 			if (list_length(*considered_relids) >= 10 * considered_clauses)
 				break;
 
-			/* OK, try the union set */
+			/* 好的，尝试并集集合 */
 			get_join_index_paths(root, rel, index,
 								 rclauseset, jclauseset, eclauseset,
 								 bitindexpaths,
@@ -579,7 +550,7 @@ consider_index_join_outer_rels(PlannerInfo *root, RelOptInfo *rel,
 								 considered_relids);
 		}
 
-		/* Also try this set of relids by itself */
+		/* 同时单独尝试此 relids 集合 */
 		get_join_index_paths(root, rel, index,
 							 rclauseset, jclauseset, eclauseset,
 							 bitindexpaths,
@@ -590,16 +561,15 @@ consider_index_join_outer_rels(PlannerInfo *root, RelOptInfo *rel,
 
 /*
  * get_join_index_paths
- *	  Generate index paths using clauses from the specified outer relations.
- *	  In addition to generating paths, relids is added to *considered_relids
- *	  if not already present.
+ * 	  使用来自指定外表关系的子句生成索引路径。
+ * 	  除了生成路径外，如果 relids 尚未在 *considered_relids 中，
+ * 	  还会将其加入。
  *
- * Workhorse for consider_index_join_clauses; see notes therein for rationale.
+ * 这是 consider_index_join_clauses 的核心实现；设计依据见其注释。
  *
- * 'rel', 'index', 'rclauseset', 'jclauseset', 'eclauseset',
- *		'bitindexpaths', 'considered_relids' as above
- * 'relids' is the current set of relids to consider (the target rel plus
- *		one or more outer rels)
+ * 'rel'、'index'、'rclauseset'、'jclauseset'、'eclauseset'、
+ * 		'bitindexpaths'、'considered_relids' 的含义同上
+ * 'relids' 是当前要考虑的 relids 集合（目标关系加上一个或多个外表关系）
  */
 static void
 get_join_index_paths(PlannerInfo *root, RelOptInfo *rel,
@@ -614,18 +584,18 @@ get_join_index_paths(PlannerInfo *root, RelOptInfo *rel,
 	IndexClauseSet clauseset;
 	int			indexcol;
 
-	/* If we already considered this relids set, don't repeat the work */
+	/* 如果已经考虑过该 relids 集合，不要重复劳动 */
 	if (list_member(*considered_relids, relids))
 		return;
 
-	/* Identify indexclauses usable with this relids set */
+	/* 识别可用于此 relids 集合的索引子句 */
 	MemSet(&clauseset, 0, sizeof(clauseset));
 
 	for (indexcol = 0; indexcol < index->nkeycolumns; indexcol++)
 	{
 		ListCell   *lc;
 
-		/* First find applicable simple join clauses */
+		/* 先找出适用的简单连接子句 */
 		foreach(lc, jclauseset->indexclauses[indexcol])
 		{
 			IndexClause *iclause = (IndexClause *) lfirst(lc);
@@ -636,10 +606,9 @@ get_join_index_paths(PlannerInfo *root, RelOptInfo *rel,
 		}
 
 		/*
-		 * Add applicable eclass join clauses.  The clauses generated for each
-		 * column are redundant (cf generate_implied_equalities_for_column),
-		 * so we need at most one.  This is the only exception to the general
-		 * rule of using all available index clauses.
+		 * 添加适用的等价类连接子句。为每个列生成的子句彼此冗余
+		 * （参见 generate_implied_equalities_for_column），因此我们至多只需要
+		 * 一个。这是"使用所有可用索引子句"这一通用规则的唯一例外。
 		 */
 		foreach(lc, eclauseset->indexclauses[indexcol])
 		{
@@ -653,7 +622,7 @@ get_join_index_paths(PlannerInfo *root, RelOptInfo *rel,
 			}
 		}
 
-		/* Add restriction clauses */
+		/* 添加约束子句 */
 		clauseset.indexclauses[indexcol] =
 			list_concat(clauseset.indexclauses[indexcol],
 						rclauseset->indexclauses[indexcol]);
@@ -662,22 +631,21 @@ get_join_index_paths(PlannerInfo *root, RelOptInfo *rel,
 			clauseset.nonempty = true;
 	}
 
-	/* We should have found something, else caller passed silly relids */
+	/* 应当已经找到某些子句，否则是调用方传入了不合理的 relids */
 	Assert(clauseset.nonempty);
 
-	/* Build index path(s) using the collected set of clauses */
+	/* 使用收集到的子句集合构建索引路径 */
 	get_index_paths(root, rel, index, &clauseset, bitindexpaths);
 
 	/*
-	 * Remember we considered paths for this set of relids.
+	 * 记录我们已经考虑过该 relids 集合的路径。
 	 */
 	*considered_relids = lappend(*considered_relids, relids);
 }
 
 /*
  * eclass_already_used
- *		True if any join clause usable with oldrelids was generated from
- *		the specified equivalence class.
+ * 		如果任何可用于 oldrelids 的连接子句派生自指定的等价类，则返回 true。
  */
 static bool
 eclass_already_used(EquivalenceClass *parent_ec, Relids oldrelids,
@@ -700,16 +668,15 @@ eclass_already_used(EquivalenceClass *parent_ec, Relids oldrelids,
 
 /*
  * get_index_paths
- *	  Given an index and a set of index clauses for it, construct IndexPaths.
+ * 	  给定一个索引及其一组索引子句，构建 IndexPath。
  *
- * Plain indexpaths are sent directly to add_path, while potential
- * bitmap indexpaths are added to *bitindexpaths for later processing.
+ * 普通索引路径直接发送给 add_path，而潜在的位图索引路径则添加到
+ * *bitindexpaths 中供后续处理。
  *
- * This is a fairly simple frontend to build_index_paths().  Its reason for
- * existence is mainly to handle ScalarArrayOpExpr quals properly.  If the
- * index AM supports them natively, we should just include them in simple
- * index paths.  If not, we should exclude them while building simple index
- * paths, and then make a separate attempt to include them in bitmap paths.
+ * 这是 build_index_paths() 的一个相当简单的前端。其存在理由主要是为了
+ * 正确处理 ScalarArrayOpExpr 过滤条件。如果索引访问方法（AM）原生支持
+ * 它们，我们只需将其包含在简单索引路径中；否则，应在构建简单索引路径时
+ * 排除它们，然后再单独尝试将其包含在位图路径中。
  */
 static void
 get_index_paths(PlannerInfo *root, RelOptInfo *rel,
@@ -721,8 +688,8 @@ get_index_paths(PlannerInfo *root, RelOptInfo *rel,
 	ListCell   *lc;
 
 	/*
-	 * Build simple index paths using the clauses.  Allow ScalarArrayOpExpr
-	 * clauses only if the index AM supports them natively.
+	 * 使用这些子句构建简单索引路径。仅当索引访问方法原生支持时，
+	 * 才允许 ScalarArrayOpExpr 子句。
 	 */
 	indexpaths = build_index_paths(root, rel,
 								   index, clauses,
@@ -731,16 +698,14 @@ get_index_paths(PlannerInfo *root, RelOptInfo *rel,
 								   &skip_nonnative_saop);
 
 	/*
-	 * Submit all the ones that can form plain IndexScan plans to add_path. (A
-	 * plain IndexPath can represent either a plain IndexScan or an
-	 * IndexOnlyScan, but for our purposes here that distinction does not
-	 * matter.  However, some of the indexes might support only bitmap scans,
-	 * and those we mustn't submit to add_path here.)
+	 * 将所有能够构成普通 IndexScan 计划的路径提交给 add_path。（一条
+	 * 普通 IndexPath 既可以表示普通的 IndexScan，也可以表示 IndexOnlyScan，
+	 * 但就此处目的而言该区别无关紧要。不过，某些索引可能仅支持位图扫描，
+	 * 对于这些路径不得在此提交给 add_path。）
 	 *
-	 * Also, pick out the ones that are usable as bitmap scans.  For that, we
-	 * must discard indexes that don't support bitmap scans, and we also are
-	 * only interested in paths that have some selectivity; we should discard
-	 * anything that was generated solely for ordering purposes.
+	 * 此外，挑出可用作位图扫描的路径。为此，必须丢弃不支持位图扫描的索引，
+	 * 并且我们也只对具有一定选择率的路径感兴趣；应当丢弃仅为满足排序目的
+	 * 而生成的路径。
 	 */
 	foreach(lc, indexpaths)
 	{
@@ -756,9 +721,8 @@ get_index_paths(PlannerInfo *root, RelOptInfo *rel,
 	}
 
 	/*
-	 * If there were ScalarArrayOpExpr clauses that the index can't handle
-	 * natively, generate bitmap scan paths relying on executor-managed
-	 * ScalarArrayOpExpr.
+	 * 如果存在索引无法原生处理的 ScalarArrayOpExpr 子句，则生成依赖
+	 * 执行器管理的 ScalarArrayOpExpr 的位图扫描路径。
 	 */
 	if (skip_nonnative_saop)
 	{
@@ -773,37 +737,34 @@ get_index_paths(PlannerInfo *root, RelOptInfo *rel,
 
 /*
  * build_index_paths
- *	  Given an index and a set of index clauses for it, construct zero
- *	  or more IndexPaths. It also constructs zero or more partial IndexPaths.
+ * 	  给定一个索引及其一组索引子句，构建零个或多个 IndexPath。
+ * 	  它还会构建零个或多个部分 IndexPath。
  *
- * We return a list of paths because (1) this routine checks some cases
- * that should cause us to not generate any IndexPath, and (2) in some
- * cases we want to consider both a forward and a backward scan, so as
- * to obtain both sort orders.  Note that the paths are just returned
- * to the caller and not immediately fed to add_path().
+ * 我们返回一个路径列表，原因在于：(1) 此例程会检查某些导致不应生成
+ * 任何 IndexPath 的情形；(2) 在某些情况下，我们希望同时考虑正向扫描和
+ * 反向扫描，以获得两种排序顺序。注意，路径只是返回给调用方，并不会立即
+ * 提交给 add_path()。
  *
- * At top level, useful_predicate should be exactly the index's predOK flag
- * (ie, true if it has a predicate that was proven from the restriction
- * clauses).  When working on an arm of an OR clause, useful_predicate
- * should be true if the predicate required the current OR list to be proven.
- * Note that this routine should never be called at all if the index has an
- * unprovable predicate.
+ * 在顶层，useful_predicate 应当恰好等于该索引的 predOK 标志（即，若索引
+ * 具有可由约束子句证明的谓词，则为 true）。在处理 OR 子句的某个分支时，
+ * 如果谓词的证明依赖于当前 OR 列表，则 useful_predicate 应为 true。
+ * 注意，如果索引具有无法证明的谓词，绝不应调用此例程。
  *
- * scantype indicates whether we want to create plain indexscans, bitmap
- * indexscans, or both.  When it's ST_BITMAPSCAN, we will not consider
- * index ordering while deciding if a Path is worth generating.
+ * scantype 指明我们要创建普通索引扫描、位图索引扫描，还是两者都要。
+ * 当其值为 ST_BITMAPSCAN 时，我们在决定一条 Path 是否值得生成时不会
+ * 考虑索引顺序。
  *
- * If skip_nonnative_saop is non-NULL, we ignore ScalarArrayOpExpr clauses
- * unless the index AM supports them directly, and we set *skip_nonnative_saop
- * to true if we found any such clauses (caller must initialize the variable
- * to false).  If it's NULL, we do not ignore ScalarArrayOpExpr clauses.
+ * 如果 skip_nonnative_saop 非 NULL，我们会忽略索引访问方法不直接支持的
+ * ScalarArrayOpExpr 子句；如果找到任何此类子句，会将 *skip_nonnative_saop
+ * 设为 true（调用方必须将该变量初始化为 false）。如果它为 NULL，则不忽略
+ * ScalarArrayOpExpr 子句。
  *
- * 'rel' is the index's heap relation
- * 'index' is the index for which we want to generate paths
- * 'clauses' is the collection of indexable clauses (IndexClause nodes)
- * 'useful_predicate' indicates whether the index has a useful predicate
- * 'scantype' indicates whether we need plain or bitmap scan support
- * 'skip_nonnative_saop' indicates whether to accept SAOP if index AM doesn't
+ * 'rel' 是该索引对应的堆关系
+ * 'index' 是要为其生成路径的索引
+ * 'clauses' 是可索引子句（IndexClause 节点）的集合
+ * 'useful_predicate' 指明索引是否具有有用的谓词
+ * 'scantype' 指明我们需要普通扫描还是位图扫描支持
+ * 'skip_nonnative_saop' 指明当索引 AM 不支持时是否接受 SAOP
  */
 static List *
 build_index_paths(PlannerInfo *root, RelOptInfo *rel,
@@ -829,7 +790,7 @@ build_index_paths(PlannerInfo *root, RelOptInfo *rel,
 	Assert(skip_nonnative_saop != NULL || scantype == ST_BITMAPSCAN);
 
 	/*
-	 * Check that index supports the desired scan type(s)
+	 * 检查索引是否支持所需的扫描类型
 	 */
 	switch (scantype)
 	{
@@ -842,21 +803,19 @@ build_index_paths(PlannerInfo *root, RelOptInfo *rel,
 				return NIL;
 			break;
 		case ST_ANYSCAN:
-			/* either or both are OK */
+			/* 两者之一或全部皆可 */
 			break;
 	}
 
 	/*
-	 * 1. Combine the per-column IndexClause lists into an overall list.
+	 * 1. 将按列划分的 IndexClause 列表合并为一个总列表。
 	 *
-	 * In the resulting list, clauses are ordered by index key, so that the
-	 * column numbers form a nondecreasing sequence.  (This order is depended
-	 * on by btree and possibly other places.)  The list can be empty, if the
-	 * index AM allows that.
+	 * 在结果列表中，子句按索引键排序，使列号构成非递减序列。
+	 * （B-树及其他地方可能依赖这一顺序。）如果索引访问方法允许，
+	 * 该列表可以为空。
 	 *
-	 * We also build a Relids set showing which outer rels are required by the
-	 * selected clauses.  Any lateral_relids are included in that, but not
-	 * otherwise accounted for.
+	 * 我们同时构建一个 Relids 集合，指明所选子句需要哪些外表关系。
+	 * 任何 lateral_relids 也会包含在其中，除此之外不做其他处理。
 	 */
 	index_clauses = NIL;
 	outer_relids = bms_copy(rel->lateral_relids);
@@ -873,44 +832,40 @@ build_index_paths(PlannerInfo *root, RelOptInfo *rel,
 				IsA(rinfo->clause, ScalarArrayOpExpr))
 			{
 				/*
-				 * Caller asked us to generate IndexPaths that omit any
-				 * ScalarArrayOpExpr clauses when the underlying index AM
-				 * lacks native support.
+				 * 调用方要求我们生成省略所有底层索引访问方法缺乏原生支持的
+				 * ScalarArrayOpExpr 子句的 IndexPath。
 				 *
-				 * We must omit this clause (and tell caller about it).
+				 * 我们必须省略此子句（并告知调用方）。
 				 */
 				*skip_nonnative_saop = true;
 				continue;
 			}
 
-			/* OK to include this clause */
+			/* 允许包含此子句 */
 			index_clauses = lappend(index_clauses, iclause);
 			outer_relids = bms_add_members(outer_relids,
 										   rinfo->clause_relids);
 		}
 
 		/*
-		 * If no clauses match the first index column, check for amoptionalkey
-		 * restriction.  We can't generate a scan over an index with
-		 * amoptionalkey = false unless there's at least one index clause.
-		 * (When working on columns after the first, this test cannot fail. It
-		 * is always okay for columns after the first to not have any
-		 * clauses.)
+		 * 如果没有子句匹配第一个索引列，则检查 amoptionalkey 限制。
+		 * 对于 amoptionalkey = false 的索引，除非至少有一个索引子句，
+		 * 否则不能在其上生成扫描。（在处理第一列之后的列时，该检查不会失败；
+		 * 第一列之后的列没有任何子句始终是可以的。）
 		 */
 		if (index_clauses == NIL && !index->amoptionalkey)
 			return NIL;
 	}
 
-	/* We do not want the index's rel itself listed in outer_relids */
+	/* 我们不希望索引自身的关系出现在 outer_relids 中 */
 	outer_relids = bms_del_member(outer_relids, rel->relid);
 
-	/* Compute loop_count for cost estimation purposes */
+	/* 出于代价估算目的计算 loop_count */
 	loop_count = get_loop_count(root, rel->relid, outer_relids);
 
 	/*
-	 * 2. Compute pathkeys describing index's ordering, if any, then see how
-	 * many of them are actually useful for this query.  This is not relevant
-	 * if we are only trying to build bitmap indexscans.
+	 * 2. 计算描述索引顺序的路径键（如果有），然后查看其中有多少
+	 * 对当前查询实际有用。如果我们只是尝试构建位图索引扫描，则此步骤无关紧要。
 	 */
 	pathkeys_possibly_useful = (scantype != ST_BITMAPSCAN &&
 								has_useful_pathkeys(root, rel));
@@ -927,10 +882,9 @@ build_index_paths(PlannerInfo *root, RelOptInfo *rel,
 	else if (index->amcanorderbyop && pathkeys_possibly_useful)
 	{
 		/*
-		 * See if we can generate ordering operators for query_pathkeys or at
-		 * least some prefix thereof.  Matching to just a prefix of the
-		 * query_pathkeys will allow an incremental sort to be considered on
-		 * the index's partially sorted results.
+		 * 检查是否能为 query_pathkeys 或至少其某个前缀生成排序操作符。
+		 * 仅匹配 query_pathkeys 的前缀也允许在索引的部分有序结果上考虑
+		 * 增量排序。
 		 */
 		match_pathkeys_to_index(index, root->query_pathkeys,
 								&orderbyclauses,
@@ -949,18 +903,16 @@ build_index_paths(PlannerInfo *root, RelOptInfo *rel,
 	}
 
 	/*
-	 * 3. Check if an index-only scan is possible.  If we're not building
-	 * plain indexscans, this isn't relevant since bitmap scans don't support
-	 * index data retrieval anyway.
+	 * 3. 检查是否可行使用仅索引扫描。如果我们不是在构建普通索引扫描，
+	 * 则无需关心，因为位图扫描本来就不支持从索引直接获取数据。
 	 */
 	index_only_scan = (scantype != ST_BITMAPSCAN &&
 					   check_index_only(rel, index));
 
 	/*
-	 * 4. Generate an indexscan path if there are relevant restriction clauses
-	 * in the current clauses, OR the index ordering is potentially useful for
-	 * later merging or final output ordering, OR the index has a useful
-	 * predicate, OR an index-only scan is possible.
+	 * 4. 若满足以下任一条件，则生成索引扫描路径：当前子句中存在相关约束子句，
+	 * 或索引顺序对后续归并或最终输出排序可能有用，或索引具有有用的谓词，
+	 * 或可以使用仅索引扫描。
 	 */
 	if (index_clauses != NIL || useful_pathkeys != NIL || useful_predicate ||
 		index_only_scan)
@@ -978,8 +930,7 @@ build_index_paths(PlannerInfo *root, RelOptInfo *rel,
 		result = lappend(result, ipath);
 
 		/*
-		 * If appropriate, consider parallel index scan.  We don't allow
-		 * parallel index scan for bitmap index scans.
+		 * 如果合适，考虑并行索引扫描。我们不允许为位图索引扫描使用并行索引扫描。
 		 */
 		if (index->amcanparallel &&
 			rel->consider_parallel && outer_relids == NULL &&
@@ -997,8 +948,7 @@ build_index_paths(PlannerInfo *root, RelOptInfo *rel,
 									  true);
 
 			/*
-			 * if, after costing the path, we find that it's not worth using
-			 * parallel workers, just free it.
+			 * 如果对路径估算代价后发现不值得使用并行工作进程，就直接释放它。
 			 */
 			if (ipath->path.parallel_workers > 0)
 				add_partial_path(rel, (Path *) ipath);
@@ -1008,7 +958,7 @@ build_index_paths(PlannerInfo *root, RelOptInfo *rel,
 	}
 
 	/*
-	 * 5. If the index is ordered, a backwards scan might be interesting.
+	 * 5. 如果索引是有序的，反向扫描可能也会有价值。
 	 */
 	if (index_is_ordered && pathkeys_possibly_useful)
 	{
@@ -1030,7 +980,7 @@ build_index_paths(PlannerInfo *root, RelOptInfo *rel,
 									  false);
 			result = lappend(result, ipath);
 
-			/* If appropriate, consider parallel index scan */
+			/* 如果合适，考虑并行索引扫描 */
 			if (index->amcanparallel &&
 				rel->consider_parallel && outer_relids == NULL &&
 				scantype != ST_BITMAPSCAN)
@@ -1047,8 +997,7 @@ build_index_paths(PlannerInfo *root, RelOptInfo *rel,
 										  true);
 
 				/*
-				 * if, after costing the path, we find that it's not worth
-				 * using parallel workers, just free it.
+				 * 如果对路径估算代价后发现不值得使用并行工作进程，就直接释放它。
 				 */
 				if (ipath->path.parallel_workers > 0)
 					add_partial_path(rel, (Path *) ipath);
@@ -1063,36 +1012,31 @@ build_index_paths(PlannerInfo *root, RelOptInfo *rel,
 
 /*
  * build_paths_for_OR
- *	  Given a list of restriction clauses from one arm of an OR clause,
- *	  construct all matching IndexPaths for the relation.
+ * 	  给定来自某个 OR 子句的一个分支的约束子句列表，
+ * 	  为该关系构建所有匹配的 IndexPath。
  *
- * Here we must scan all indexes of the relation, since a bitmap OR tree
- * can use multiple indexes.
+ * 这里必须扫描关系的所有索引，因为位图 OR 树可以使用多个索引。
  *
- * The caller actually supplies two lists of restriction clauses: some
- * "current" ones and some "other" ones.  Both lists can be used freely
- * to match keys of the index, but an index must use at least one of the
- * "current" clauses to be considered usable.  The motivation for this is
- * examples like
- *		WHERE (x = 42) AND (... OR (y = 52 AND z = 77) OR ....)
- * While we are considering the y/z subclause of the OR, we can use "x = 42"
- * as one of the available index conditions; but we shouldn't match the
- * subclause to any index on x alone, because such a Path would already have
- * been generated at the upper level.  So we could use an index on x,y,z
- * or an index on x,y for the OR subclause, but not an index on just x.
- * When dealing with a partial index, a match of the index predicate to
- * one of the "current" clauses also makes the index usable.
+ * 调用方实际提供了两个约束子句列表：一些"当前"子句和一些"其他"子句。
+ * 这两个列表都可以自由用于匹配索引键，但索引必须至少使用一个"当前"子句
+ * 才被视为可用。这样做的动机来自如下示例：
+ * 		WHERE (x = 42) AND (... OR (y = 52 AND z = 77) OR ....)
+ * 在考虑 OR 的 y/z 子句时，我们可以将 "x = 42" 作为可用索引条件之一；
+ * 但不应将该子句匹配到仅包含 x 的索引，因为此类 Path 在上层就已经生成了。
+ * 因此，对于该 OR 子句，我们可以使用 (x, y, z) 索引或 (x, y) 索引，
+ * 但不能使用仅含 x 的索引。处理部分索引时，如果索引谓词匹配到某个"当前"子句，
+ * 同样会使该索引变为可用。
  *
- * 'rel' is the relation for which we want to generate index paths
- * 'clauses' is the current list of clauses (RestrictInfo nodes)
- * 'other_clauses' is the list of additional upper-level clauses
+ * 'rel' 是要为其生成索引路径的关系
+ * 'clauses' 是当前的子句列表（RestrictInfo 节点）
+ * 'other_clauses' 是额外的上层子句列表
  */
 static List *
 build_paths_for_OR(PlannerInfo *root, RelOptInfo *rel,
 				   List *clauses, List *other_clauses)
 {
 	List	   *result = NIL;
-	List	   *all_clauses = NIL;	/* not computed till needed */
+	List	   *all_clauses = NIL;	/* 直到需要时才计算 */
 	ListCell   *lc;
 
 	foreach(lc, rel->indexlist)
@@ -1102,37 +1046,35 @@ build_paths_for_OR(PlannerInfo *root, RelOptInfo *rel,
 		List	   *indexpaths;
 		bool		useful_predicate;
 
-		/* Ignore index if it doesn't support bitmap scans */
+		/* 如果索引不支持位图扫描，则忽略它 */
 		if (!index->amhasgetbitmap)
 			continue;
 
 		/*
-		 * Ignore partial indexes that do not match the query.  If a partial
-		 * index is marked predOK then we know it's OK.  Otherwise, we have to
-		 * test whether the added clauses are sufficient to imply the
-		 * predicate. If so, we can use the index in the current context.
+		 * 忽略与查询不匹配的部分索引。如果部分索引被标记为 predOK，我们知道它是
+		 * 可用的。否则，必须测试新增子句是否足以蕴含该谓词。如果是，就可以在当前
+		 * 上下文中使用该索引。
 		 *
-		 * We set useful_predicate to true iff the predicate was proven using
-		 * the current set of clauses.  This is needed to prevent matching a
-		 * predOK index to an arm of an OR, which would be a legal but
-		 * pointlessly inefficient plan.  (A better plan will be generated by
-		 * just scanning the predOK index alone, no OR.)
+		 * 当且仅当谓词是使用当前子句集合证明出来的，我们才将 useful_predicate
+		 * 设为 true。这是为了防止将 predOK 索引匹配到 OR 的某个分支，那虽是合法
+		 * 但毫无意义的低效计划。（直接单独扫描该 predOK 索引即可得到更好的计划，
+		 * 无需使用 OR。）
 		 */
 		useful_predicate = false;
 		if (index->indpred != NIL)
 		{
 			if (index->predOK)
 			{
-				/* Usable, but don't set useful_predicate */
+				/* 可用，但不要设置 useful_predicate */
 			}
 			else
 			{
-				/* Form all_clauses if not done already */
+				/* 如果尚未构造 all_clauses，则构造它 */
 				if (all_clauses == NIL)
 					all_clauses = list_concat_copy(clauses, other_clauses);
 
 				if (!predicate_implied_by(index->indpred, all_clauses, false))
-					continue;	/* can't use it at all */
+					continue;	/* 完全无法使用该索引 */
 
 				if (!predicate_implied_by(index->indpred, other_clauses, false))
 					useful_predicate = true;
@@ -1140,25 +1082,24 @@ build_paths_for_OR(PlannerInfo *root, RelOptInfo *rel,
 		}
 
 		/*
-		 * Identify the restriction clauses that can match the index.
+		 * 识别能够匹配该索引的约束子句。
 		 */
 		MemSet(&clauseset, 0, sizeof(clauseset));
 		match_clauses_to_index(root, clauses, index, &clauseset);
 
 		/*
-		 * If no matches so far, and the index predicate isn't useful, we
-		 * don't want it.
+		 * 如果到目前为止没有匹配项，且索引谓词也没有用，则不需要它。
 		 */
 		if (!clauseset.nonempty && !useful_predicate)
 			continue;
 
 		/*
-		 * Add "other" restriction clauses to the clauseset.
+		 * 将"其他"约束子句添加到 clauseset 中。
 		 */
 		match_clauses_to_index(root, other_clauses, index, &clauseset);
 
 		/*
-		 * Construct paths if possible.
+		 * 如果可能，构建路径。
 		 */
 		indexpaths = build_index_paths(root, rel,
 									   index, &clauseset,
@@ -1172,28 +1113,21 @@ build_paths_for_OR(PlannerInfo *root, RelOptInfo *rel,
 }
 
 /*
- * Utility structure used to group similar OR-clause arguments in
- * group_similar_or_args().  It represents information about the OR-clause
- * argument and its matching index key.
+ * 在 group_similar_or_args() 中用于分组相似 OR 子句参数的辅助结构体。
+ * 它表示有关 OR 子句参数及其匹配索引键的信息。
  */
 typedef struct
 {
-	int			indexnum;		/* index of the matching index, or -1 if no
-								 * matching index */
-	int			colnum;			/* index of the matching column, or -1 if no
-								 * matching index */
-	Oid			opno;			/* OID of the OpClause operator, or InvalidOid
-								 * if not an OpExpr */
-	Oid			inputcollid;	/* OID of the OpClause input collation */
-	int			argindex;		/* index of the clause in the list of
-								 * arguments */
-	int			groupindex;		/* value of argindex for the first clause in
-								 * the group of similar clauses */
+	int			indexnum;		/* 匹配索引的下标；若无匹配索引，则为 -1 */
+	int			colnum;			/* 匹配列的下标；若无匹配索引，则为 -1 */
+	Oid			opno;			/* OpClause 操作符的 OID；若不是 OpExpr，则为 InvalidOid */
+	Oid			inputcollid;	/* OpClause 输入排序规则的 OID */
+	int			argindex;		/* 该子句在参数列表中的下标 */
+	int			groupindex;		/* 相似子句组中第一个子句的 argindex 值 */
 } OrArgIndexMatch;
 
 /*
- * Comparison function for OrArgIndexMatch which provides sort order placing
- * similar OR-clause arguments together.
+ * OrArgIndexMatch 的比较函数，用于提供将相似 OR 子句参数排在一起的排序顺序。
  */
 static int
 or_arg_index_match_cmp(const void *a, const void *b)
@@ -1230,8 +1164,8 @@ or_arg_index_match_cmp(const void *a, const void *b)
 }
 
 /*
- * Another comparison function for OrArgIndexMatch.  It sorts groups together
- * using groupindex.  The group items are then sorted by argindex.
+ * OrArgIndexMatch 的另一个比较函数。它先按 groupindex 将各组排在一起，
+ * 再按 argindex 对组内项进行排序。
  */
 static int
 or_arg_index_match_cmp_group(const void *a, const void *b)
@@ -1254,17 +1188,14 @@ or_arg_index_match_cmp_group(const void *a, const void *b)
 
 /*
  * group_similar_or_args
- *		Transform incoming OR-restrictinfo into a list of sub-restrictinfos,
- *		each of them containing a subset of similar OR-clause arguments from
- *		the source rinfo.
+ * 		将传入的 OR-restrictinfo 转换为子 restrictinfo 列表，
+ * 		每个子 restrictinfo 包含源 rinfo 中一组相似的 OR 子句参数。
  *
- * Similar OR-clause arguments are of the form "indexkey op constant" having
- * the same indexkey, operator, and collation.  Constant may comprise either
- * Const or Param.  It may be employed later, during the
- * match_clause_to_indexcol() to transform the whole OR-sub-rinfo to an SAOP
- * clause.
+ * 相似 OR 子句参数的形式为 "indexkey op constant"，并具有相同的 indexkey、
+ * 操作符和排序规则。常量可以是 Const 或 Param。它可能会在稍后的
+ * match_clause_to_indexcol() 中被用来将整个 OR-sub-rinfo 转换为 SAOP 子句。
  *
- * Returns the processed list of OR-clause arguments.
+ * 返回处理后的 OR 子句参数列表。
  */
 static List *
 group_similar_or_args(PlannerInfo *root, RelOptInfo *rel, RestrictInfo *rinfo)
@@ -1285,9 +1216,8 @@ group_similar_or_args(PlannerInfo *root, RelOptInfo *rel, RestrictInfo *rinfo)
 	n = list_length(orargs);
 
 	/*
-	 * To avoid N^2 behavior, take utility pass along the list of OR-clause
-	 * arguments.  For each argument, fill the OrArgIndexMatch structure,
-	 * which will be used to sort these arguments at the next step.
+	 * 为避免 N^2 行为，先沿 OR 子句参数列表做一次辅助遍历。
+	 * 对于每个参数，填充 OrArgIndexMatch 结构体，供下一步排序这些参数使用。
 	 */
 	i = -1;
 	matches = palloc_array(OrArgIndexMatch, n);
@@ -1316,22 +1246,21 @@ group_similar_or_args(PlannerInfo *root, RelOptInfo *rel, RestrictInfo *rinfo)
 
 		argrinfo = castNode(RestrictInfo, arg);
 
-		/* Only operator clauses can match  */
+		/* 只有操作符子句才能匹配 */
 		if (!IsA(argrinfo->clause, OpExpr))
 			continue;
 
 		clause = (OpExpr *) argrinfo->clause;
 		opno = clause->opno;
 
-		/* Only binary operators can match  */
+		/* 只有二元操作符才能匹配 */
 		if (list_length(clause->args) != 2)
 			continue;
 
 		/*
-		 * Ignore any RelabelType node above the operands.  This is needed to
-		 * be able to apply indexscanning in binary-compatible-operator cases.
-		 * Note: we can assume there is at most one RelabelType node;
-		 * eval_const_expressions() will have simplified if more than one.
+		 * 忽略操作数上方的任何 RelabelType 节点。在二进制兼容操作符的情况下，
+		 * 为了能够应用索引扫描需要这样做。注意：我们可以假设至多只有一个
+		 * RelabelType 节点；如果有多个，eval_const_expressions() 会将其化简。
 		 */
 		leftop = get_leftop(clause);
 		if (IsA(leftop, RelabelType))
@@ -1342,11 +1271,9 @@ group_similar_or_args(PlannerInfo *root, RelOptInfo *rel, RestrictInfo *rinfo)
 			rightop = (Node *) ((RelabelType *) rightop)->arg;
 
 		/*
-		 * Check for clauses of the form: (indexkey operator constant) or
-		 * (constant operator indexkey).  But we don't know a particular index
-		 * yet.  Therefore, we try to distinguish the potential index key and
-		 * constant first, then search for a matching index key among all
-		 * indexes.
+		 * 检查形如 (indexkey operator constant) 或 (constant operator indexkey) 的子句。
+		 * 不过此时我们还不知道具体针对哪个索引。因此，先尝试区分潜在的索引键和常量，
+		 * 再在所有索引中搜索匹配的索引键。
 		 */
 		if (bms_is_member(relid, argrinfo->right_relids) &&
 			!bms_is_member(relid, argrinfo->left_relids) &&
@@ -1356,7 +1283,7 @@ group_similar_or_args(PlannerInfo *root, RelOptInfo *rel, RestrictInfo *rinfo)
 
 			if (!OidIsValid(opno))
 			{
-				/* commutator doesn't exist, we can't reverse the order */
+				/* 不存在交换子操作符，无法反转操作数顺序 */
 				continue;
 			}
 			nonConstExpr = rightop;
@@ -1373,11 +1300,9 @@ group_similar_or_args(PlannerInfo *root, RelOptInfo *rel, RestrictInfo *rinfo)
 		}
 
 		/*
-		 * Match non-constant part to the index key.  It's possible that a
-		 * single non-constant part matches multiple index keys.  It's OK, we
-		 * just stop with first matching index key.  Given that this choice is
-		 * determined the same for every clause, we will group similar clauses
-		 * together anyway.
+		 * 将非常量部分匹配到索引键。单个非常量部分可能会匹配多个索引键。
+		 * 这没关系，我们停在第一个匹配的索引键即可。由于每个子句都会以相同方式
+		 * 做出这一选择，相似子句无论如何都会被分到一起。
 		 */
 		indexnum = 0;
 		foreach(lc2, rel->indexlist)
@@ -1385,8 +1310,7 @@ group_similar_or_args(PlannerInfo *root, RelOptInfo *rel, RestrictInfo *rinfo)
 			IndexOptInfo *index = (IndexOptInfo *) lfirst(lc2);
 
 			/*
-			 * Ignore index if it doesn't support bitmap scans or SAOP
-			 * clauses.
+			 * 如果索引不支持位图扫描或 SAOP 子句，则忽略它。
 			 */
 			if (!index->amhasgetbitmap || !index->amsearcharray)
 				continue;
@@ -1405,8 +1329,7 @@ group_similar_or_args(PlannerInfo *root, RelOptInfo *rel, RestrictInfo *rinfo)
 			}
 
 			/*
-			 * Stop looping through the indexes, if we managed to match
-			 * nonConstExpr to any index column.
+			 * 一旦成功将 nonConstExpr 匹配到某个索引列，就停止遍历索引。
 			 */
 			if (matches[i].indexnum >= 0)
 				break;
@@ -1415,8 +1338,8 @@ group_similar_or_args(PlannerInfo *root, RelOptInfo *rel, RestrictInfo *rinfo)
 	}
 
 	/*
-	 * Fast-path check: if no clause is matching to the index column, we can
-	 * just give up at this stage and return the clause list as-is.
+	 * 快速路径检查：如果没有子句匹配到索引列，在此阶段就可以直接放弃
+	 * 并原样返回子句列表。
 	 */
 	if (!matched)
 	{
@@ -1425,27 +1348,22 @@ group_similar_or_args(PlannerInfo *root, RelOptInfo *rel, RestrictInfo *rinfo)
 	}
 
 	/*
-	 * Sort clauses to make similar clauses go together.  But at the same
-	 * time, we would like to change the order of clauses as little as
-	 * possible.  To do so, we reorder each group of similar clauses so that
-	 * the first item of the group stays in place, and all the other items are
-	 * moved after it.  So, if there are no similar clauses, the order of
-	 * clauses stays the same.  When there are some groups, required
-	 * reordering happens while the rest of the clauses remain in their
-	 * places.  That is achieved by assigning a 'groupindex' to each clause:
-	 * the number of the first item in the group in the original clause list.
+	 * 对子句排序，使相似子句排在一起。但与此同时，我们希望尽可能少地
+	 * 改变子句的顺序。为此，我们对每组相似子句重新排序，使组内第一项保持
+	 * 在原位，其余项移至其后。因此，如果没有相似子句，子句顺序保持不变。
+	 * 当存在一些分组时，必要的重排会发生，而其余子句仍留在各自原位。
+	 * 这是通过为每个子句分配一个 'groupindex' 实现的：即该组第一项在
+	 * 原始子句列表中的序号。
 	 */
 	qsort(matches, n, sizeof(OrArgIndexMatch), or_arg_index_match_cmp);
 
-	/* Assign groupindex to the sorted clauses */
+	/* 为排序后的子句分配 groupindex */
 	for (i = 1; i < n; i++)
 	{
 		/*
-		 * When two clauses are similar and should belong to the same group,
-		 * copy the 'groupindex' from the previous clause.  Given we are
-		 * considering clauses in direct order, all the clauses would have a
-		 * 'groupindex' equal to the 'groupindex' of the first clause in the
-		 * group.
+		 * 当两个子句相似且应属于同一组时，从前一个子句复制 'groupindex'。
+		 * 由于我们按正向顺序遍历子句，所有子句的 'groupindex' 都会等于
+		 * 组内第一个子句的 'groupindex'。
 		 */
 		if (matches[i].indexnum == matches[i - 1].indexnum &&
 			matches[i].colnum == matches[i - 1].colnum &&
@@ -1455,17 +1373,17 @@ group_similar_or_args(PlannerInfo *root, RelOptInfo *rel, RestrictInfo *rinfo)
 			matches[i].groupindex = matches[i - 1].groupindex;
 	}
 
-	/* Re-sort clauses first by groupindex then by argindex */
+	/* 先按 groupindex、再按 argindex 对子句重新排序 */
 	qsort(matches, n, sizeof(OrArgIndexMatch), or_arg_index_match_cmp_group);
 
 	/*
-	 * Group similar clauses into single sub-restrictinfo. Side effect: the
-	 * resulting list of restrictions will be sorted by indexnum and colnum.
+	 * 将相似子句归入单个子 restrictinfo。副作用：生成的约束列表将按
+	 * indexnum 和 colnum 排序。
 	 */
 	group_start = 0;
 	for (i = 1; i <= n; i++)
 	{
-		/* Check if it's a group boundary */
+		/* 检查是否为组边界 */
 		if (group_start >= 0 &&
 			(i == n ||
 			 matches[i].indexnum != matches[group_start].indexnum ||
@@ -1475,7 +1393,7 @@ group_similar_or_args(PlannerInfo *root, RelOptInfo *rel, RestrictInfo *rinfo)
 			 matches[i].indexnum == -1))
 		{
 			/*
-			 * One clause in group: add it "as is" to the upper-level OR.
+			 * 组内只有一个子句：将其"原样"添加到上层 OR 中。
 			 */
 			if (i - group_start == 1)
 			{
@@ -1486,7 +1404,7 @@ group_similar_or_args(PlannerInfo *root, RelOptInfo *rel, RestrictInfo *rinfo)
 			else
 			{
 				/*
-				 * Two or more clauses in a group: create a nested OR.
+				 * 组内有两个或更多子句：创建一个嵌套 OR。
 				 */
 				List	   *args = NIL;
 				List	   *rargs = NIL;
@@ -1495,7 +1413,7 @@ group_similar_or_args(PlannerInfo *root, RelOptInfo *rel, RestrictInfo *rinfo)
 
 				Assert(i - group_start >= 2);
 
-				/* Construct the list of nested OR arguments */
+				/* 构建嵌套 OR 的参数列表 */
 				for (j = group_start; j < i; j++)
 				{
 					Node	   *arg = list_nth(orargs, matches[j].argindex);
@@ -1507,7 +1425,7 @@ group_similar_or_args(PlannerInfo *root, RelOptInfo *rel, RestrictInfo *rinfo)
 						args = lappend(args, arg);
 				}
 
-				/* Construct the nested OR and wrap it with RestrictInfo */
+				/* 构建嵌套 OR 并用 RestrictInfo 封装 */
 				subrinfo = make_plain_restrictinfo(root,
 												   make_orclause(args),
 												   make_orclause(rargs),
@@ -1531,17 +1449,13 @@ group_similar_or_args(PlannerInfo *root, RelOptInfo *rel, RestrictInfo *rinfo)
 
 /*
  * make_bitmap_paths_for_or_group
- *		Generate bitmap paths for a group of similar OR-clause arguments
- *		produced by group_similar_or_args().
+ * 		为 group_similar_or_args() 生成的一组相似 OR 子句参数生成位图路径。
  *
- * This function considers two cases: (1) matching a group of clauses to
- * the index as a whole, and (2) matching the individual clauses one-by-one.
- * (1) typically comprises an optimal solution.  If not, (2) typically
- * comprises fair alternative.
+ * 此函数考虑两种情况：(1) 将一组子句作为整体匹配到索引；(2) 将各个子句
+ * 逐个匹配。(1) 通常是最优解；如果不是，(2) 通常是较好的替代方案。
  *
- * Ideally, we could consider all arbitrary splits of arguments into
- * subgroups, but that could lead to unacceptable computational complexity.
- * This is why we only consider two cases of above.
+ * 理想情况下，我们可以考虑将参数任意拆分为子组，但这可能导致不可接受的
+ * 计算复杂度。因此我们只考虑上述两种情况。
  */
 static List *
 make_bitmap_paths_for_or_group(PlannerInfo *root, RelOptInfo *rel,
@@ -1558,7 +1472,7 @@ make_bitmap_paths_for_or_group(PlannerInfo *root, RelOptInfo *rel,
 	List	   *indlist;
 
 	/*
-	 * First, try to match the whole group to the one index.
+	 * 首先，尝试将整个组匹配到单个索引。
 	 */
 	orargs = list_make1(ri);
 	indlist = build_paths_for_OR(root, rel,
@@ -1572,16 +1486,15 @@ make_bitmap_paths_for_or_group(PlannerInfo *root, RelOptInfo *rel,
 	}
 
 	/*
-	 * If we manage to find a bitmap scan, which uses the group of OR-clause
-	 * arguments as a whole, we can skip matching OR-clause arguments
-	 * one-by-one as long as there are no other clauses, which can bring more
-	 * efficiency to one-by-one case.
+	 * 如果我们成功找到了一个将这组 OR 子句参数作为整体使用的位图扫描，
+	 * 只要没有可能让逐个匹配更高效的其他子句，就可以跳过逐个匹配
+	 * OR 子句参数的步骤。
 	 */
 	if (jointlist != NIL && other_clauses == NIL)
 		return jointlist;
 
 	/*
-	 * Also try to match all containing clauses one-by-one.
+	 * 同时也尝试逐个匹配所包含的全部子句。
 	 */
 	foreach(lc, args)
 	{
@@ -1603,7 +1516,7 @@ make_bitmap_paths_for_or_group(PlannerInfo *root, RelOptInfo *rel,
 	}
 
 	/*
-	 * Pick the best option.
+	 * 选择最佳方案。
 	 */
 	if (splitlist == NIL)
 		return jointlist;
@@ -1616,13 +1529,11 @@ make_bitmap_paths_for_or_group(PlannerInfo *root, RelOptInfo *rel,
 
 /*
  * generate_bitmap_or_paths
- *		Look through the list of clauses to find OR clauses, and generate
- *		a BitmapOrPath for each one we can handle that way.  Return a list
- *		of the generated BitmapOrPaths.
+ * 		遍历子句列表以查找 OR 子句，并为每个可以通过该方式处理的 OR 子句
+ * 		生成一个 BitmapOrPath。返回生成的 BitmapOrPath 列表。
  *
- * other_clauses is a list of additional clauses that can be assumed true
- * for the purpose of generating indexquals, but are not to be searched for
- * ORs.  (See build_paths_for_OR() for motivation.)
+ * other_clauses 是为生成 indexquals 而可假定为真的附加子句列表，但不在其中
+ * 搜索 OR。（动机参见 build_paths_for_OR()。）
  */
 static List *
 generate_bitmap_or_paths(PlannerInfo *root, RelOptInfo *rel,
@@ -1633,8 +1544,8 @@ generate_bitmap_or_paths(PlannerInfo *root, RelOptInfo *rel,
 	ListCell   *lc;
 
 	/*
-	 * We can use both the current and other clauses as context for
-	 * build_paths_for_OR; no need to remove ORs from the lists.
+	 * 我们可以同时使用当前子句和其他子句作为 build_paths_for_OR 的上下文；
+	 * 无需从列表中移除 OR。
 	 */
 	all_clauses = list_concat_copy(clauses, other_clauses);
 
@@ -1647,33 +1558,29 @@ generate_bitmap_or_paths(PlannerInfo *root, RelOptInfo *rel,
 		List	   *groupedArgs;
 		List	   *inner_other_clauses = NIL;
 
-		/* Ignore RestrictInfos that aren't ORs */
+		/* 忽略非 OR 的 RestrictInfo */
 		if (!restriction_is_or_clause(rinfo))
 			continue;
 
 		/*
-		 * We must be able to match at least one index to each of the arms of
-		 * the OR, else we can't use it.
+		 * 我们必须能够为 OR 的每个分支至少匹配一个索引，否则无法使用它。
 		 */
 		pathlist = NIL;
 
 		/*
-		 * Group the similar OR-clause arguments into dedicated RestrictInfos,
-		 * because each of those RestrictInfos has a chance to match the index
-		 * as a whole.
+		 * 将相似的 OR 子句参数分组到专用的 RestrictInfo 中，因为这些
+		 * RestrictInfo 中的每一个都有机会作为整体匹配索引。
 		 */
 		groupedArgs = group_similar_or_args(root, rel, rinfo);
 
 		if (groupedArgs != ((BoolExpr *) rinfo->orclause)->args)
 		{
 			/*
-			 * Some parts of the rinfo were probably grouped.  In this case,
-			 * we have a set of sub-rinfos that together are an exact
-			 * duplicate of rinfo.  Thus, we need to remove the rinfo from
-			 * other clauses. match_clauses_to_index detects duplicated
-			 * iclauses by comparing pointers to original rinfos that would be
-			 * different.  So, we must delete rinfo to avoid de-facto
-			 * duplicated clauses in the index clauses list.
+			 * rinfo 的某些部分可能已被分组。在这种情况下，我们有一组子 rinfo，
+			 * 它们合起来与 rinfo 完全等价。因此，需要从其他子句中移除 rinfo。
+			 * match_clauses_to_index 通过比较指向原始 rinfo 的指针来检测重复的
+			 * iclause，而这些指针会不相同。所以，必须删除 rinfo 以避免索引子句
+			 * 列表中出现事实上的重复子句。
 			 */
 			inner_other_clauses = list_delete(list_copy(all_clauses), rinfo);
 		}
@@ -1683,7 +1590,7 @@ generate_bitmap_or_paths(PlannerInfo *root, RelOptInfo *rel,
 			Node	   *orarg = (Node *) lfirst(j);
 			List	   *indlist;
 
-			/* OR arguments should be ANDs or sub-RestrictInfos */
+			/* OR 参数应当是 AND 或子 RestrictInfo */
 			if (is_andclause(orarg))
 			{
 				List	   *andargs = ((BoolExpr *) orarg)->args;
@@ -1692,7 +1599,7 @@ generate_bitmap_or_paths(PlannerInfo *root, RelOptInfo *rel,
 											 andargs,
 											 all_clauses);
 
-				/* Recurse in case there are sub-ORs */
+				/* 递归处理，以防存在子 OR */
 				indlist = list_concat(indlist,
 									  generate_bitmap_or_paths(root, rel,
 															   andargs,
@@ -1703,8 +1610,7 @@ generate_bitmap_or_paths(PlannerInfo *root, RelOptInfo *rel,
 				RestrictInfo *ri = castNode(RestrictInfo, orarg);
 
 				/*
-				 * Generate bitmap paths for the group of similar OR-clause
-				 * arguments.
+				 * 为这组相似的 OR 子句参数生成位图路径。
 				 */
 				indlist = make_bitmap_paths_for_or_group(root,
 														 rel, ri,
@@ -1734,8 +1640,7 @@ generate_bitmap_or_paths(PlannerInfo *root, RelOptInfo *rel,
 			}
 
 			/*
-			 * If nothing matched this arm, we can't do anything with this OR
-			 * clause.
+			 * 如果没有任何项匹配该分支，我们就无法处理此 OR 子句。
 			 */
 			if (indlist == NIL)
 			{
@@ -1744,8 +1649,7 @@ generate_bitmap_or_paths(PlannerInfo *root, RelOptInfo *rel,
 			}
 
 			/*
-			 * OK, pick the most promising AND combination, and add it to
-			 * pathlist.
+			 * 好的，选出最有希望的 AND 组合，并将其添加到 pathlist。
 			 */
 			bitmapqual = choose_bitmap_and(root, rel, indlist);
 			pathlist = lappend(pathlist, bitmapqual);
@@ -1755,8 +1659,7 @@ generate_bitmap_or_paths(PlannerInfo *root, RelOptInfo *rel,
 			list_free(inner_other_clauses);
 
 		/*
-		 * If we have a match for every arm, then turn them into a
-		 * BitmapOrPath, and add to result list.
+		 * 如果每个分支都有匹配项，则将它们转换为 BitmapOrPath 并添加到结果列表。
 		 */
 		if (pathlist != NIL)
 		{
@@ -1771,14 +1674,12 @@ generate_bitmap_or_paths(PlannerInfo *root, RelOptInfo *rel,
 
 /*
  * choose_bitmap_and
- *		Given a nonempty list of bitmap paths, AND them into one path.
+ * 		给定非空的位图路径列表，用 AND 将它们合并为一条路径。
  *
- * This is a nontrivial decision since we can legally use any subset of the
- * given path set.  We want to choose a good tradeoff between selectivity
- * and cost of computing the bitmap.
+ * 这是一个不平凡的决策，因为我们可以合法地使用给定路径集合的任意子集。
+ * 我们希望在选择率和计算位图的代价之间取得良好权衡。
  *
- * The result is either a single one of the inputs, or a BitmapAndPath
- * combining multiple inputs.
+ * 结果要么是某一条输入路径，要么是组合多条输入路径的 BitmapAndPath。
  */
 static Path *
 choose_bitmap_and(PlannerInfo *root, RelOptInfo *rel, List *paths)
@@ -1793,64 +1694,49 @@ choose_bitmap_and(PlannerInfo *root, RelOptInfo *rel, List *paths)
 				j;
 	ListCell   *l;
 
-	Assert(npaths > 0);			/* else caller error */
+	Assert(npaths > 0);			/* 否则属于调用方错误 */
 	if (npaths == 1)
-		return (Path *) linitial(paths);	/* easy case */
+		return (Path *) linitial(paths);	/* 简单情况 */
 
 	/*
-	 * In theory we should consider every nonempty subset of the given paths.
-	 * In practice that seems like overkill, given the crude nature of the
-	 * estimates, not to mention the possible effects of higher-level AND and
-	 * OR clauses.  Moreover, it's completely impractical if there are a large
-	 * number of paths, since the work would grow as O(2^N).
+	 * 理论上，我们应当考虑给定路径的每一个非空子集。但在实践中，鉴于估算本身
+	 * 比较粗糙，更不必说高层 AND 和 OR 子句可能产生的影响，这样做似乎过于
+	 * 繁琐。此外，如果路径数量很大，由于工作量会按 O(2^N) 增长，这样做完全
+	 * 不切实际。
 	 *
-	 * As a heuristic, we first check for paths using exactly the same sets of
-	 * WHERE clauses + index predicate conditions, and reject all but the
-	 * cheapest-to-scan in any such group.  This primarily gets rid of indexes
-	 * that include the interesting columns but also irrelevant columns.  (In
-	 * situations where the DBA has gone overboard on creating variant
-	 * indexes, this can make for a very large reduction in the number of
-	 * paths considered further.)
+	 * 作为启发式策略，我们首先检查使用完全相同的 WHERE 子句 + 索引谓词条件
+	 * 集合的路径，并在每组中只保留扫描代价最低的路径，拒绝其余路径。这主要
+	 * 用于剔除那些虽然包含目标列、但也包含无关列的索引。（在 DBA 过度创建
+	 * 各种变体索引的情况下，这能大幅减少后续需要考虑的路径数量。）
 	 *
-	 * We then sort the surviving paths with the cheapest-to-scan first, and
-	 * for each path, consider using that path alone as the basis for a bitmap
-	 * scan.  Then we consider bitmap AND scans formed from that path plus
-	 * each subsequent (higher-cost) path, adding on a subsequent path if it
-	 * results in a reduction in the estimated total scan cost. This means we
-	 * consider about O(N^2) rather than O(2^N) path combinations, which is
-	 * quite tolerable, especially given than N is usually reasonably small
-	 * because of the prefiltering step.  The cheapest of these is returned.
+	 * 接着我们按扫描代价从低到高对保留下来的路径排序，并对每条路径考虑仅以
+	 * 该路径作为位图扫描的基础。然后，我们考虑由该路径加上后续（代价更高）
+	 * 的每条路径所构成的位图 AND 扫描；如果添加某条后续路径能降低估算的总扫描
+	 * 代价，就将其加入。这意味着我们考虑的路径组合数约为 O(N^2) 而非 O(2^N)，
+	 * 这相当可以接受，尤其是经过预过滤步骤后 N 通常已经比较小。最终返回这些
+	 * 组合中代价最低的一条。
 	 *
-	 * We will only consider AND combinations in which no two indexes use the
-	 * same WHERE clause.  This is a bit of a kluge: it's needed because
-	 * costsize.c and clausesel.c aren't very smart about redundant clauses.
-	 * They will usually double-count the redundant clauses, producing a
-	 * too-small selectivity that makes a redundant AND step look like it
-	 * reduces the total cost.  Perhaps someday that code will be smarter and
-	 * we can remove this limitation.  (But note that this also defends
-	 * against flat-out duplicate input paths, which can happen because
-	 * match_join_clauses_to_index will find the same OR join clauses that
-	 * extract_restriction_or_clauses has pulled OR restriction clauses out
-	 * of.)
+	 * 我们只考虑不包含两个索引使用同一 WHERE 子句的 AND 组合。这有点权宜之计：
+	 * 之所以需要这样做，是因为 costsize.c 和 clausesel.c 对冗余子句的处理还不够
+	 * 智能。它们通常会对冗余子句重复计算，产生过小的选择率，从而使一个冗余的
+	 * AND 步骤看起来像是降低了总代价。也许将来这些代码会更智能，届时我们就能
+	 * 移除此限制。（不过请注意，这也防范了完全重复的输入路径——这种情形可能
+	 * 发生，因为 match_join_clauses_to_index 会找到 extract_restriction_or_clauses
+	 * 从中提取出 OR 约束子句的同一组 OR 连接子句。）
 	 *
-	 * For the same reason, we reject AND combinations in which an index
-	 * predicate clause duplicates another clause.  Here we find it necessary
-	 * to be even stricter: we'll reject a partial index if any of its
-	 * predicate clauses are implied by the set of WHERE clauses and predicate
-	 * clauses used so far.  This covers cases such as a condition "x = 42"
-	 * used with a plain index, followed by a clauseless scan of a partial
-	 * index "WHERE x >= 40 AND x < 50".  The partial index has been accepted
-	 * only because "x = 42" was present, and so allowing it would partially
-	 * double-count selectivity.  (We could use predicate_implied_by on
-	 * regular qual clauses too, to have a more intelligent, but much more
-	 * expensive, check for redundancy --- but in most cases simple equality
-	 * seems to suffice.)
+	 * 出于同样的原因，我们也拒绝索引谓词子句与另一子句重复的 AND 组合。在这里，
+	 * 我们发现有必要更加严格：如果某个部分索引的任何谓词子句可由截至目前已使用
+	 * 的 WHERE 子句和谓词子句集合蕴含，就拒绝该部分索引。这覆盖了诸如：先在
+	 * 普通索引上使用条件 "x = 42"，再接着对部分索引 "WHERE x >= 40 AND x < 50"
+	 * 进行无子句扫描这样的情况。该部分索引之所以被接受，仅仅是因为存在 "x = 42"，
+	 * 因此允许它会导致部分重复计算选择率。（我们也可以在常规过滤条件子句上使用
+	 * predicate_implied_by，以实现更智能但代价高得多的冗余检查——但在大多数情况
+	 * 下，简单的相等比较似乎已足够。）
 	 */
 
 	/*
-	 * Extract clause usage info and detect any paths that use exactly the
-	 * same set of clauses; keep only the cheapest-to-scan of any such groups.
-	 * The surviving paths are put into an array for qsort'ing.
+	 * 提取子句使用信息，并检测使用完全相同子句集合的任何路径；在每组中
+	 * 仅保留扫描代价最低的一条。保留下来的路径放入数组以便使用 qsort 排序。
 	 */
 	pathinfoarray = palloc_array(PathClauseUsage *, npaths);
 	clauselist = NIL;
@@ -1861,7 +1747,7 @@ choose_bitmap_and(PlannerInfo *root, RelOptInfo *rel, List *paths)
 
 		pathinfo = classify_index_clause_usage(ipath, &clauselist);
 
-		/* If it's unclassifiable, treat it as distinct from all others */
+		/* 如果不可分类，则将其视为不同于所有其他路径 */
 		if (pathinfo->unclassifiable)
 		{
 			pathinfoarray[npaths++] = pathinfo;
@@ -1876,7 +1762,7 @@ choose_bitmap_and(PlannerInfo *root, RelOptInfo *rel, List *paths)
 		}
 		if (i < npaths)
 		{
-			/* duplicate clauseids, keep the cheaper one */
+			/* clauseids 重复，保留代价更低的一条 */
 			Cost		ncost;
 			Cost		ocost;
 			Selectivity nselec;
@@ -1889,27 +1775,25 @@ choose_bitmap_and(PlannerInfo *root, RelOptInfo *rel, List *paths)
 		}
 		else
 		{
-			/* not duplicate clauseids, add to array */
+			/* clauseids 不重复，加入数组 */
 			pathinfoarray[npaths++] = pathinfo;
 		}
 	}
 
-	/* If only one surviving path, we're done */
+	/* 如果只剩一条路径，处理完成 */
 	if (npaths == 1)
 		return pathinfoarray[0]->path;
 
-	/* Sort the surviving paths by index access cost */
+	/* 按索引访问代价对保留下来的路径排序 */
 	qsort(pathinfoarray, npaths, sizeof(PathClauseUsage *),
 		  path_usage_comparator);
 
 	/*
-	 * For each surviving index, consider it as an "AND group leader", and see
-	 * whether adding on any of the later indexes results in an AND path with
-	 * cheaper total cost than before.  Then take the cheapest AND group.
+	 * 对于每个保留下来的索引，将其视为"AND 组首领"，查看添加后续任意索引
+	 * 是否能生成总代价比之前更低的 AND 路径。然后选出代价最低的 AND 组。
 	 *
-	 * Note: paths that are either clauseless or unclassifiable will have
-	 * empty clauseids, so that they will not be rejected by the clauseids
-	 * filter here, nor will they cause later paths to be rejected by it.
+	 * 注意：无子句或不可分类的路径具有空的 clauseids，因此它们既不会被此处的
+	 * clauseids 过滤器拒绝，也不会导致后续路径被该过滤器拒绝。
 	 */
 	for (i = 0; i < npaths; i++)
 	{
@@ -1928,14 +1812,14 @@ choose_bitmap_and(PlannerInfo *root, RelOptInfo *rel, List *paths)
 			Cost		newcost;
 
 			pathinfo = pathinfoarray[j];
-			/* Check for redundancy */
+			/* 检查冗余 */
 			if (bms_overlap(pathinfo->clauseids, clauseidsofar))
-				continue;		/* consider it redundant */
+				continue;		/* 视为冗余 */
 			if (pathinfo->preds)
 			{
 				bool		redundant = false;
 
-				/* we check each predicate clause separately */
+				/* 我们分别检查每个谓词子句 */
 				foreach(l, pathinfo->preds)
 				{
 					Node	   *np = (Node *) lfirst(l);
@@ -1943,18 +1827,18 @@ choose_bitmap_and(PlannerInfo *root, RelOptInfo *rel, List *paths)
 					if (predicate_implied_by(list_make1(np), qualsofar, false))
 					{
 						redundant = true;
-						break;	/* out of inner foreach loop */
+						break;	/* 跳出内层 foreach 循环 */
 					}
 				}
 				if (redundant)
 					continue;
 			}
-			/* tentatively add new path to paths, so we can estimate cost */
+			/* 先试探性地将新路径加入 paths，以便估算代价 */
 			paths = lappend(paths, pathinfo->path);
 			newcost = bitmap_and_cost_est(root, rel, paths);
 			if (newcost < costsofar)
 			{
-				/* keep new path in paths, update subsidiary variables */
+				/* 在 paths 中保留新路径，更新辅助变量 */
 				costsofar = newcost;
 				qualsofar = list_concat(qualsofar, pathinfo->quals);
 				qualsofar = list_concat(qualsofar, pathinfo->preds);
@@ -1963,28 +1847,28 @@ choose_bitmap_and(PlannerInfo *root, RelOptInfo *rel, List *paths)
 			}
 			else
 			{
-				/* reject new path, remove it from paths list */
+				/* 拒绝新路径，将其从 paths 列表中移除 */
 				paths = list_truncate(paths, list_length(paths) - 1);
 			}
 		}
 
-		/* Keep the cheapest AND-group (or singleton) */
+		/* 保留代价最低的 AND 组（或单条路径） */
 		if (i == 0 || costsofar < bestcost)
 		{
 			bestpaths = paths;
 			bestcost = costsofar;
 		}
 
-		/* some easy cleanup (we don't try real hard though) */
+		/* 做些简单清理（不过我们也不强求彻底清理） */
 		list_free(qualsofar);
 	}
 
 	if (list_length(bestpaths) == 1)
-		return (Path *) linitial(bestpaths);	/* no need for AND */
+		return (Path *) linitial(bestpaths);	/* 无需 AND */
 	return (Path *) create_bitmap_and_path(root, rel, bestpaths);
 }
 
-/* qsort comparator to sort in increasing index access cost order */
+/* qsort 比较函数，按索引访问代价递增顺序排序 */
 static int
 path_usage_comparator(const void *a, const void *b)
 {
@@ -1999,7 +1883,7 @@ path_usage_comparator(const void *a, const void *b)
 	cost_bitmap_tree_node(pb->path, &bcost, &bselec);
 
 	/*
-	 * If costs are the same, sort by selectivity.
+	 * 如果代价相同，则按选择率排序。
 	 */
 	if (acost < bcost)
 		return -1;
@@ -2015,15 +1899,15 @@ path_usage_comparator(const void *a, const void *b)
 }
 
 /*
- * Estimate the cost of actually executing a bitmap scan with a single
- * index path (which could be a BitmapAnd or BitmapOr node).
+ * 估算使用单条索引路径（可能是 BitmapAnd 或 BitmapOr 节点）实际执行
+ * 位图扫描的代价。
  */
 static Cost
 bitmap_scan_cost_est(PlannerInfo *root, RelOptInfo *rel, Path *ipath)
 {
 	BitmapHeapPath bpath;
 
-	/* Set up a dummy BitmapHeapPath */
+	/* 设置一个临时的虚设 BitmapHeapPath */
 	bpath.path.type = T_BitmapHeapPath;
 	bpath.path.pathtype = T_BitmapHeapScan;
 	bpath.path.parent = rel;
@@ -2033,12 +1917,12 @@ bitmap_scan_cost_est(PlannerInfo *root, RelOptInfo *rel, Path *ipath)
 	bpath.bitmapqual = ipath;
 
 	/*
-	 * Check the cost of temporary path without considering parallelism.
-	 * Parallel bitmap heap path will be considered at later stage.
+	 * 在不考虑并行的情况下检查临时路径的代价。
+	 * 并行位图堆路径将在后续阶段考虑。
 	 */
 	bpath.path.parallel_workers = 0;
 
-	/* Now we can do cost_bitmap_heap_scan */
+	/* 现在可以调用 cost_bitmap_heap_scan 了 */
 	cost_bitmap_heap_scan(&bpath.path, root, rel,
 						  bpath.path.param_info,
 						  ipath,
@@ -2049,8 +1933,7 @@ bitmap_scan_cost_est(PlannerInfo *root, RelOptInfo *rel, Path *ipath)
 }
 
 /*
- * Estimate the cost of actually executing a BitmapAnd scan with the given
- * inputs.
+ * 估算使用给定输入实际执行 BitmapAnd 扫描的代价。
  */
 static Cost
 bitmap_and_cost_est(PlannerInfo *root, RelOptInfo *rel, List *paths)
@@ -2058,8 +1941,8 @@ bitmap_and_cost_est(PlannerInfo *root, RelOptInfo *rel, List *paths)
 	BitmapAndPath *apath;
 
 	/*
-	 * Might as well build a real BitmapAndPath here, as the work is slightly
-	 * too complicated to be worth repeating just to save one palloc.
+	 * 不如直接在这里构建一个真正的 BitmapAndPath，因为该工作稍显复杂，
+	 * 仅为了省一次 palloc 而重复编写并不划算。
 	 */
 	apath = create_bitmap_and_path(root, rel, paths);
 
@@ -2069,17 +1952,15 @@ bitmap_and_cost_est(PlannerInfo *root, RelOptInfo *rel, List *paths)
 
 /*
  * classify_index_clause_usage
- *		Construct a PathClauseUsage struct describing the WHERE clauses and
- *		index predicate clauses used by the given indexscan path.
- *		We consider two clauses the same if they are equal().
+ * 		构造一个 PathClauseUsage 结构体，用于描述给定索引扫描路径
+ * 		所使用的 WHERE 子句和索引谓词子句。如果两个子句满足 equal()，
+ * 		我们就认为它们相同。
  *
- * At some point we might want to migrate this info into the Path data
- * structure proper, but for the moment it's only needed within
- * choose_bitmap_and().
+ * 将来某天我们也许会想把这些信息迁入 Path 数据结构本身，但目前它仅在
+ * choose_bitmap_and() 内部需要。
  *
- * *clauselist is used and expanded as needed to identify all the distinct
- * clauses seen across successive calls.  Caller must initialize it to NIL
- * before first call of a set.
+ * *clauselist 按需使用并扩展，以标识连续多次调用中遇到的所有不同子句。
+ * 调用方在一组调用的第一次调用前必须将其初始化为 NIL。
  */
 static PathClauseUsage *
 classify_index_clause_usage(Path *path, List **clauselist)
@@ -2091,18 +1972,16 @@ classify_index_clause_usage(Path *path, List **clauselist)
 	result = palloc_object(PathClauseUsage);
 	result->path = path;
 
-	/* Recursively find the quals and preds used by the path */
+	/* 递归查找路径所使用的 quals 和 preds */
 	result->quals = NIL;
 	result->preds = NIL;
 	find_indexpath_quals(path, &result->quals, &result->preds);
 
 	/*
-	 * Some machine-generated queries have outlandish numbers of qual clauses.
-	 * To avoid getting into O(N^2) behavior even in this preliminary
-	 * classification step, we want to limit the number of entries we can
-	 * accumulate in *clauselist.  Treat any path with more than 100 quals +
-	 * preds as unclassifiable, which will cause calling code to consider it
-	 * distinct from all other paths.
+	 * 有些机器生成的查询包含数量离谱的过滤条件子句。为避免甚至在这一初步
+	 * 分类阶段就陷入 O(N^2) 行为，我们需要限制能在 *clauselist 中累积的
+	 * 条目数量。将任何 quals + preds 超过 100 个的路径视为不可分类，这会使
+	 * 调用代码将其视为不同于所有其他路径。
 	 */
 	if (list_length(result->quals) + list_length(result->preds) > 100)
 	{
@@ -2111,7 +1990,7 @@ classify_index_clause_usage(Path *path, List **clauselist)
 		return result;
 	}
 
-	/* Build up a bitmapset representing the quals and preds */
+	/* 构建一个表示 quals 和 preds 的位图集合 */
 	clauseids = NULL;
 	foreach(lc, result->quals)
 	{
@@ -2137,17 +2016,15 @@ classify_index_clause_usage(Path *path, List **clauselist)
 /*
  * find_indexpath_quals
  *
- * Given the Path structure for a plain or bitmap indexscan, extract lists
- * of all the index clauses and index predicate conditions used in the Path.
- * These are appended to the initial contents of *quals and *preds (hence
- * caller should initialize those to NIL).
+ * 给定普通或位图索引扫描的 Path 结构，提取该 Path 中使用的所有索引子句和
+ * 索引谓词条件列表。这些内容会追加到 *quals 和 *preds 的初始内容之后
+ * （因此调用方应将它们初始化为 NIL）。
  *
- * Note we are not trying to produce an accurate representation of the AND/OR
- * semantics of the Path, but just find out all the base conditions used.
+ * 注意，我们并非试图精确表达该 Path 的 AND/OR 语义，而只是找出所有用到的
+ * 基础条件。
  *
- * The result lists contain pointers to the expressions used in the Path,
- * but all the list cells are freshly built, so it's safe to destructively
- * modify the lists (eg, by concat'ing with other lists).
+ * 结果列表包含指向 Path 中所用表达式的指针，但所有列表单元都是新建的，
+ * 因此可以安全地对列表进行破坏性修改（例如与其他列表连接）。
  */
 static void
 find_indexpath_quals(Path *bitmapqual, List **quals, List **preds)
@@ -2192,9 +2069,8 @@ find_indexpath_quals(Path *bitmapqual, List **quals, List **preds)
 
 /*
  * find_list_position
- *		Return the given node's position (counting from 0) in the given
- *		list of nodes.  If it's not equal() to any existing list member,
- *		add it at the end, and return that position.
+ * 		返回给定节点在给定节点列表中的位置（从 0 开始计数）。如果它与
+ * 		列表中任何现有成员都不满足 equal()，则将其添加到末尾并返回该位置。
  */
 static int
 find_list_position(Node *node, List **nodelist)
@@ -2220,7 +2096,7 @@ find_list_position(Node *node, List **nodelist)
 
 /*
  * check_index_only
- *		Determine whether an index-only scan is possible for this index.
+ * 		确定该索引是否可以使用仅索引扫描。
  */
 static bool
 check_index_only(RelOptInfo *rel, IndexOptInfo *index)
@@ -2231,32 +2107,28 @@ check_index_only(RelOptInfo *rel, IndexOptInfo *index)
 	ListCell   *lc;
 	int			i;
 
-	/* If we're not allowed to consider index-only scans, give up now */
+	/* 如果不允许考虑仅索引扫描，直接放弃 */
 	if ((rel->pgs_mask & PGS_CONSIDER_INDEXONLY) == 0)
 		return false;
 
 	/*
-	 * Check that all needed attributes of the relation are available from the
-	 * index.
+	 * 检查关系所需的全部属性是否都可以从该索引获取。
 	 */
 
 	/*
-	 * First, identify all the attributes needed for joins or final output.
-	 * Note: we must look at rel's targetlist, not the attr_needed data,
-	 * because attr_needed isn't computed for inheritance child rels.
+	 * 首先，识别连接或最终输出所需的全部属性。
+	 * 注意：我们必须查看 rel 的目标列表，而不是 attr_needed 数据，因为
+	 * 继承子关系不会计算 attr_needed。
 	 */
 	pull_varattnos((Node *) rel->reltarget->exprs, rel->relid, &attrs_used);
 
 	/*
-	 * Add all the attributes used by restriction clauses; but consider only
-	 * those clauses not implied by the index predicate, since ones that are
-	 * so implied don't need to be checked explicitly in the plan.
+	 * 添加约束子句所使用的全部属性；但只考虑那些不被索引谓词所蕴含的子句，
+	 * 因为被蕴含的子句无需在计划中显式检查。
 	 *
-	 * Note: attributes used only in index quals would not be needed at
-	 * runtime either, if we are certain that the index is not lossy.  However
-	 * it'd be complicated to account for that accurately, and it doesn't
-	 * matter in most cases, since we'd conclude that such attributes are
-	 * available from the index anyway.
+	 * 注意：如果我们确定索引不是有损的，则仅在索引过滤条件中使用的属性在
+	 * 运行时也不需要。不过，要准确计入这一点比较复杂，而且在大多数情况下
+	 * 也无所谓，因为无论如何我们都会得出这些属性可从索引获取的结论。
 	 */
 	foreach(lc, index->indrestrictinfo)
 	{
@@ -2266,16 +2138,14 @@ check_index_only(RelOptInfo *rel, IndexOptInfo *index)
 	}
 
 	/*
-	 * Construct a bitmapset of columns that the index can return back in an
-	 * index-only scan.
+	 * 构造一个位图集合，表示该索引在仅索引扫描中可以返回的列。
 	 */
 	for (i = 0; i < index->ncolumns; i++)
 	{
 		int			attno = index->indexkeys[i];
 
 		/*
-		 * For the moment, we just ignore index expressions.  It might be nice
-		 * to do something with them, later.
+		 * 目前，我们直接忽略索引表达式。以后或许可以对它们做些处理。
 		 */
 		if (attno == 0)
 			continue;
@@ -2286,7 +2156,7 @@ check_index_only(RelOptInfo *rel, IndexOptInfo *index)
 							   attno - FirstLowInvalidHeapAttributeNumber);
 	}
 
-	/* Do we have all the necessary attributes? */
+	/* 是否已具备全部必需的属性？ */
 	result = bms_is_subset(attrs_used, index_canreturn_attrs);
 
 	bms_free(attrs_used);
@@ -2297,29 +2167,21 @@ check_index_only(RelOptInfo *rel, IndexOptInfo *index)
 
 /*
  * get_loop_count
- *		Choose the loop count estimate to use for costing a parameterized path
- *		with the given set of outer relids.
+ * 		选择用于为具有给定外表 relids 集合的参数化路径估算代价的循环次数估计值。
  *
- * Since we produce parameterized paths before we've begun to generate join
- * relations, it's impossible to predict exactly how many times a parameterized
- * path will be iterated; we don't know the size of the relation that will be
- * on the outside of the nestloop.  However, we should try to account for
- * multiple iterations somehow in costing the path.  The heuristic embodied
- * here is to use the rowcount of the smallest other base relation needed in
- * the join clauses used by the path.  (We could alternatively consider the
- * largest one, but that seems too optimistic.)  This is of course the right
- * answer for single-other-relation cases, and it seems like a reasonable
- * zero-order approximation for multiway-join cases.
+ * 由于我们在开始生成连接关系之前就生成了参数化路径，因此无法准确预测
+ * 参数化路径会被迭代多少次；我们不知道哪个关系会位于嵌套循环的外侧。
+ * 不过，我们仍应设法在路径代价估算中考虑多次迭代。这里体现的启发式策略
+ * 是使用该路径所用连接子句中所需的最小其他基关系的行数。（我们也可以考虑
+ * 最大的那个，但那似乎过于乐观。）对于只涉及一个其他关系的情况，这当然
+ * 是正确答案；对于多路连接的情况，它似乎也是一个合理的零阶近似。
  *
- * In addition, we check to see if the other side of each join clause is on
- * the inside of some semijoin that the current relation is on the outside of.
- * If so, the only way that a parameterized path could be used is if the
- * semijoin RHS has been unique-ified, so we should use the number of unique
- * RHS rows rather than using the relation's raw rowcount.
+ * 此外，我们还会检查每个连接子句的另一侧是否位于当前关系所在外侧的某个
+ * 半连接的内侧。如果是，参数化路径唯一可能被使用的方式就是半连接的右侧
+ * 已去重，因此我们应使用右侧的唯一行数，而不是该关系的原始行数。
  *
- * Note: for this to work, allpaths.c must establish all baserel size
- * estimates before it begins to compute paths, or at least before it
- * calls create_index_paths().
+ * 注意：为使之生效，allpaths.c 必须在开始计算路径之前，或至少在调用
+ * create_index_paths() 之前，建立全部基关系的大小估算。
  */
 static double
 get_loop_count(PlannerInfo *root, Index cur_relid, Relids outer_relids)
@@ -2327,7 +2189,7 @@ get_loop_count(PlannerInfo *root, Index cur_relid, Relids outer_relids)
 	double		result;
 	int			outer_relid;
 
-	/* For a non-parameterized path, just return 1.0 quickly */
+	/* 对于非参数化路径，直接快速返回 1.0 */
 	if (outer_relids == NULL)
 		return 1.0;
 
@@ -2338,41 +2200,39 @@ get_loop_count(PlannerInfo *root, Index cur_relid, Relids outer_relids)
 		RelOptInfo *outer_rel;
 		double		rowcount;
 
-		/* Paranoia: ignore bogus relid indexes */
+		/* 出于谨慎：忽略无效的 relid 下标 */
 		if (outer_relid >= root->simple_rel_array_size)
 			continue;
 		outer_rel = root->simple_rel_array[outer_relid];
 		if (outer_rel == NULL)
 			continue;
-		Assert(outer_rel->relid == outer_relid);	/* sanity check on array */
+		Assert(outer_rel->relid == outer_relid);	/* 对数组做合理性检查 */
 
-		/* Other relation could be proven empty, if so ignore */
+		/* 其他关系可能已被证明为空，若是如此则忽略 */
 		if (IS_DUMMY_REL(outer_rel))
 			continue;
 
-		/* Otherwise, rel's rows estimate should be valid by now */
+		/* 否则，该关系的 rows 估算此时应当已经有效 */
 		Assert(outer_rel->rows > 0);
 
-		/* Check to see if rel is on the inside of any semijoins */
+		/* 检查该关系是否位于任何半连接的内侧 */
 		rowcount = adjust_rowcount_for_semijoins(root,
 												 cur_relid,
 												 outer_relid,
 												 outer_rel->rows);
 
-		/* Remember smallest row count estimate among the outer rels */
+		/* 记住外表关系中最小的行数估算值 */
 		if (result == 0.0 || result > rowcount)
 			result = rowcount;
 	}
-	/* Return 1.0 if we found no valid relations (shouldn't happen) */
+	/* 如果未找到有效关系（不应发生），则返回 1.0 */
 	return (result > 0.0) ? result : 1.0;
 }
 
 /*
- * Check to see if outer_relid is on the inside of any semijoin that cur_relid
- * is on the outside of.  If so, replace rowcount with the estimated number of
- * unique rows from the semijoin RHS (assuming that's smaller, which it might
- * not be).  The estimate is crude but it's the best we can do at this stage
- * of the proceedings.
+ * 检查 outer_relid 是否位于 cur_relid 所在外侧的任何半连接的内侧。
+ * 如果是，则用半连接右侧估算的唯一行数替换 rowcount（前提是它更小，
+ * 当然也可能并非如此）。该估算比较粗糙，但这是当前阶段我们能做到的最佳结果。
  */
 static double
 adjust_rowcount_for_semijoins(PlannerInfo *root,
@@ -2390,7 +2250,7 @@ adjust_rowcount_for_semijoins(PlannerInfo *root,
 			bms_is_member(cur_relid, sjinfo->syn_lefthand) &&
 			bms_is_member(outer_relid, sjinfo->syn_righthand))
 		{
-			/* Estimate number of unique-ified rows */
+			/* 估算去重后的行数 */
 			double		nraw;
 			double		nunique;
 
@@ -2408,15 +2268,13 @@ adjust_rowcount_for_semijoins(PlannerInfo *root,
 }
 
 /*
- * Make an approximate estimate of the size of a joinrel.
+ * 对连接关系的大小做一个近似估算。
  *
- * We don't have enough info at this point to get a good estimate, so we
- * just multiply the base relation sizes together.  Fortunately, this is
- * the right answer anyway for the most common case with a single relation
- * on the RHS of a semijoin.  Also, estimate_num_groups() has only a weak
- * dependency on its input_rows argument (it basically uses it as a clamp).
- * So we might be able to get a fairly decent end result even with a severe
- * overestimate of the RHS's raw size.
+ * 此时我们还没有足够信息来得出精确估算，因此只是将各基关系的大小相乘。
+ * 幸运的是，对于半连接右侧只有一个关系的最常见情况，这本来就是正确答案。
+ * 此外，estimate_num_groups() 对其 input_rows 参数只有很弱的依赖（基本上
+ * 只将其用作上限）。因此，即使严重高估了右侧的原始大小，我们或许仍能获得
+ * 相当不错的最终结果。
  */
 static double
 approximate_joinrel_size(PlannerInfo *root, Relids relids)
@@ -2429,22 +2287,22 @@ approximate_joinrel_size(PlannerInfo *root, Relids relids)
 	{
 		RelOptInfo *rel;
 
-		/* Paranoia: ignore bogus relid indexes */
+		/* 出于谨慎：忽略无效的 relid 下标 */
 		if (relid >= root->simple_rel_array_size)
 			continue;
 		rel = root->simple_rel_array[relid];
 		if (rel == NULL)
 			continue;
-		Assert(rel->relid == relid);	/* sanity check on array */
+		Assert(rel->relid == relid);	/* 对数组做合理性检查 */
 
-		/* Relation could be proven empty, if so ignore */
+		/* 关系可能已被证明为空，若是如此则忽略 */
 		if (IS_DUMMY_REL(rel))
 			continue;
 
-		/* Otherwise, rel's rows estimate should be valid by now */
+		/* 否则，该关系的 rows 估算此时应当已经有效 */
 		Assert(rel->rows > 0);
 
-		/* Accumulate product */
+		/* 累积乘积 */
 		rowcount *= rel->rows;
 	}
 	return rowcount;
@@ -2452,29 +2310,29 @@ approximate_joinrel_size(PlannerInfo *root, Relids relids)
 
 
 /****************************************************************************
- *				----  ROUTINES TO CHECK QUERY CLAUSES  ----
+ * 				----  检查查询子句的例程  ----
  ****************************************************************************/
 
 /*
  * match_restriction_clauses_to_index
- *	  Identify restriction clauses for the rel that match the index.
- *	  Matching clauses are added to *clauseset.
+ * 	  识别与该索引匹配的关系约束子句。
+ * 	  匹配的子句添加到 *clauseset 中。
  */
 static void
 match_restriction_clauses_to_index(PlannerInfo *root,
 								   IndexOptInfo *index,
 								   IndexClauseSet *clauseset)
 {
-	/* We can ignore clauses that are implied by the index predicate */
+	/* 可以忽略被索引谓词蕴含的子句 */
 	match_clauses_to_index(root, index->indrestrictinfo, index, clauseset);
 }
 
 /*
  * match_join_clauses_to_index
- *	  Identify join clauses for the rel that match the index.
- *	  Matching clauses are added to *clauseset.
- *	  Also, add any potentially usable join OR clauses to *joinorclauses.
- *	  They also might be processed by match_clause_to_index() as a whole.
+ * 	  识别与该索引匹配的关系连接子句。
+ * 	  匹配的子句添加到 *clauseset 中。
+ * 	  此外，将任何可能可用的连接 OR 子句添加到 *joinorclauses 中。
+ * 	  它们也可能由 match_clause_to_index() 作为整体处理。
  */
 static void
 match_join_clauses_to_index(PlannerInfo *root,
@@ -2484,19 +2342,19 @@ match_join_clauses_to_index(PlannerInfo *root,
 {
 	ListCell   *lc;
 
-	/* Scan the rel's join clauses */
+	/* 扫描关系的连接子句 */
 	foreach(lc, rel->joininfo)
 	{
 		RestrictInfo *rinfo = (RestrictInfo *) lfirst(lc);
 
-		/* Check if clause can be moved to this rel */
+		/* 检查子句是否可以移动到此关系 */
 		if (!join_clause_is_movable_to(rinfo, rel))
 			continue;
 
 		/*
-		 * Potentially usable, so see if it matches the index or is an OR. Use
-		 * list_append_unique_ptr() here to avoid possible duplicates when
-		 * processing the same clauses with different indexes.
+		 * 可能可用，因此检查它是否匹配索引或是 OR 子句。这里使用
+		 * list_append_unique_ptr() 是为了避免在对不同索引处理相同子句时
+		 * 可能出现重复。
 		 */
 		if (restriction_is_or_clause(rinfo))
 			*joinorclauses = list_append_unique_ptr(*joinorclauses, rinfo);
@@ -2507,8 +2365,8 @@ match_join_clauses_to_index(PlannerInfo *root,
 
 /*
  * match_eclass_clauses_to_index
- *	  Identify EquivalenceClass join clauses for the rel that match the index.
- *	  Matching clauses are added to *clauseset.
+ * 	  识别与该索引匹配的等价类连接子句。
+ * 	  匹配的子句添加到 *clauseset 中。
  */
 static void
 match_eclass_clauses_to_index(PlannerInfo *root, IndexOptInfo *index,
@@ -2516,7 +2374,7 @@ match_eclass_clauses_to_index(PlannerInfo *root, IndexOptInfo *index,
 {
 	int			indexcol;
 
-	/* No work if rel is not in any such ECs */
+	/* 如果关系不在任何此类等价类中，则无需处理 */
 	if (!index->rel->has_eclass_joins)
 		return;
 
@@ -2525,7 +2383,7 @@ match_eclass_clauses_to_index(PlannerInfo *root, IndexOptInfo *index,
 		ec_member_matches_arg arg;
 		List	   *clauses;
 
-		/* Generate clauses, skipping any that join to lateral_referencers */
+		/* 生成子句，跳过任何连接到 lateral_referencers 的子句 */
 		arg.index = index;
 		arg.indexcol = indexcol;
 		clauses = generate_implied_equalities_for_column(root,
@@ -2535,9 +2393,8 @@ match_eclass_clauses_to_index(PlannerInfo *root, IndexOptInfo *index,
 														 index->rel->lateral_referencers);
 
 		/*
-		 * We have to check whether the results actually do match the index,
-		 * since for non-btree indexes the EC's equality operators might not
-		 * be in the index opclass (cf ec_member_matches_indexcol).
+		 * 我们必须检查结果是否确实匹配索引，因为对于非 B-树索引，等价类的相等
+		 * 操作符可能不在索引的操作符类中（参见 ec_member_matches_indexcol）。
 		 */
 		match_clauses_to_index(root, clauses, index, clauseset);
 	}
@@ -2545,8 +2402,8 @@ match_eclass_clauses_to_index(PlannerInfo *root, IndexOptInfo *index,
 
 /*
  * match_clauses_to_index
- *	  Perform match_clause_to_index() for each clause in a list.
- *	  Matching clauses are added to *clauseset.
+ * 	  对列表中的每个子句执行 match_clause_to_index()。
+ * 	  匹配的子句添加到 *clauseset 中。
  */
 static void
 match_clauses_to_index(PlannerInfo *root,
@@ -2566,20 +2423,16 @@ match_clauses_to_index(PlannerInfo *root,
 
 /*
  * match_clause_to_index
- *	  Test whether a qual clause can be used with an index.
+ * 	  测试某个过滤条件子句是否可用于索引。
  *
- * If the clause is usable, add an IndexClause entry for it to the appropriate
- * list in *clauseset.  (*clauseset must be initialized to zeroes before first
- * call.)
+ * 如果该子句可用，则在 *clauseset 的对应列表中添加一个 IndexClause 条目。
+ * （*clauseset 在首次调用前必须初始化为零。）
  *
- * Note: in some circumstances we may find the same RestrictInfos coming from
- * multiple places.  Defend against redundant outputs by refusing to add a
- * clause twice (pointer equality should be a good enough check for this).
+ * 注意：在某些情况下，我们可能会看到来自多处的相同 RestrictInfo。
+ * 通过拒绝重复添加同一个子句来防范冗余输出（指针相等作为检查已足够）。
  *
- * Note: it's possible that a badly-defined index could have multiple matching
- * columns.  We always select the first match if so; this avoids scenarios
- * wherein we get an inflated idea of the index's selectivity by using the
- * same clause multiple times with different index columns.
+ * 注意：定义不良的索引可能会有多个匹配的列。如果是这样，我们总是选择
+ * 第一个匹配项；这可以避免因将同一子句重复用于不同索引列而夸大索引选择率。
  */
 static void
 match_clause_to_index(PlannerInfo *root,
@@ -2590,28 +2443,27 @@ match_clause_to_index(PlannerInfo *root,
 	int			indexcol;
 
 	/*
-	 * Never match pseudoconstants to indexes.  (Normally a match could not
-	 * happen anyway, since a pseudoconstant clause couldn't contain a Var,
-	 * but what if someone builds an expression index on a constant? It's not
-	 * totally unreasonable to do so with a partial index, either.)
+	 * 绝不要将伪常量匹配到索引。（通常反正也不会发生匹配，因为伪常量子句
+	 * 不可能包含 Var，但如果有人在常量上建立表达式索引怎么办？在部分索引上
+	 * 这样做也不是完全没有道理。）
 	 */
 	if (rinfo->pseudoconstant)
 		return;
 
 	/*
-	 * If clause can't be used as an indexqual because it must wait till after
-	 * some lower-security-level restriction clause, reject it.
+	 * 如果子句因为必须等待某个安全级别更低的约束子句之后执行而无法用作
+	 * indexqual，则拒绝它。
 	 */
 	if (!restriction_is_securely_promotable(rinfo, index->rel))
 		return;
 
-	/* OK, check each index key column for a match */
+	/* 好的，检查每个索引键列是否匹配 */
 	for (indexcol = 0; indexcol < index->nkeycolumns; indexcol++)
 	{
 		IndexClause *iclause;
 		ListCell   *lc;
 
-		/* Ignore duplicates */
+		/* 忽略重复项 */
 		foreach(lc, clauseset->indexclauses[indexcol])
 		{
 			iclause = (IndexClause *) lfirst(lc);
@@ -2620,14 +2472,14 @@ match_clause_to_index(PlannerInfo *root,
 				return;
 		}
 
-		/* OK, try to match the clause to the index column */
+		/* 好的，尝试将该子句匹配到索引列 */
 		iclause = match_clause_to_indexcol(root,
 										   rinfo,
 										   indexcol,
 										   index);
 		if (iclause)
 		{
-			/* Success, so record it */
+			/* 成功，因此记录下来 */
 			clauseset->indexclauses[indexcol] =
 				lappend(clauseset->indexclauses[indexcol], iclause);
 			clauseset->nonempty = true;
@@ -2638,72 +2490,59 @@ match_clause_to_index(PlannerInfo *root,
 
 /*
  * match_clause_to_indexcol()
- *	  Determine whether a restriction clause matches a column of an index,
- *	  and if so, build an IndexClause node describing the details.
+ * 	  确定某个约束子句是否匹配索引的某一列，如果匹配，则构建一个
+ * 	  描述细节的 IndexClause 节点。
  *
- *	  To match an index normally, an operator clause:
+ * 	  正常情况下，要匹配索引，操作符子句：
  *
- *	  (1)  must be in the form (indexkey op const) or (const op indexkey);
- *		   and
- *	  (2)  must contain an operator which is in the index's operator family
- *		   for this column; and
- *	  (3)  must match the collation of the index, if collation is relevant.
+ * 	  (1)  必须形如 (indexkey op const) 或 (const op indexkey)；并且
+ * 	  (2)  必须包含属于该列对应索引操作符族的操作符；并且
+ * 	  (3)  如果排序规则相关，必须匹配索引的排序规则。
  *
- *	  Our definition of "const" is exceedingly liberal: we allow anything that
- *	  doesn't involve a volatile function or a Var of the index's relation.
- *	  In particular, Vars belonging to other relations of the query are
- *	  accepted here, since a clause of that form can be used in a
- *	  parameterized indexscan.  It's the responsibility of higher code levels
- *	  to manage restriction and join clauses appropriately.
+ * 	  我们对 "const" 的定义非常宽松：只要不涉及易失函数或该索引所属关系的
+ * 	  Var，任何表达式都允许。特别是，属于查询中其他关系的 Var 在这里是被
+ * 	  接受的，因为该形式的子句可以用于参数化索引扫描。妥善管理约束子句和
+ * 	  连接子句是上层代码的职责。
  *
- *	  Note: we do need to check for Vars of the index's relation on the
- *	  "const" side of the clause, since clauses like (a.f1 OP (b.f2 OP a.f3))
- *	  are not processable by a parameterized indexscan on a.f1, whereas
- *	  something like (a.f1 OP (b.f2 OP c.f3)) is.
+ * 	  注意：我们确实需要检查子句 "const" 一侧是否包含该索引所属关系的 Var，
+ * 	  因为像 (a.f1 OP (b.f2 OP a.f3)) 这样的子句无法通过 a.f1 上的参数化
+ * 	  索引扫描处理，而像 (a.f1 OP (b.f2 OP c.f3)) 这样的子句可以。
  *
- *	  Presently, the executor can only deal with indexquals that have the
- *	  indexkey on the left, so we can only use clauses that have the indexkey
- *	  on the right if we can commute the clause to put the key on the left.
- *	  We handle that by generating an IndexClause with the correctly-commuted
- *	  opclause as a derived indexqual.
+ * 	  目前，执行器只能处理 indexkey 在左侧的 indexqual，因此对于 indexkey
+ * 	  在右侧的子句，只有在能够交换操作数使键位于左侧时才能使用。我们通过
+ * 	  生成一个以正确交换后的操作符子句作为派生 indexqual 的 IndexClause
+ * 	  来处理这种情况。
  *
- *	  If the index has a collation, the clause must have the same collation.
- *	  For collation-less indexes, we assume it doesn't matter; this is
- *	  necessary for cases like "hstore ? text", wherein hstore's operators
- *	  don't care about collation but the clause will get marked with a
- *	  collation anyway because of the text argument.  (This logic is
- *	  embodied in the macro IndexCollMatchesExprColl.)
+ * 	  如果索引具有排序规则，则子句必须具有相同的排序规则。对于无排序规则的
+ * 	  索引，我们假定这无关紧要；对于像 "hstore ? text" 这样的情况这是必需的，
+ * 	  其中 hstore 的操作符不关心排序规则，但子句仍会因 text 参数而被标记上
+ * 	  排序规则。（该逻辑体现在宏 IndexCollMatchesExprColl 中。）
  *
- *	  It is also possible to match RowCompareExpr clauses to indexes (but
- *	  currently, only btree indexes handle this).
+ * 	  也可以将 RowCompareExpr 子句匹配到索引（不过目前只有 B-树索引处理它）。
  *
- *	  It is also possible to match ScalarArrayOpExpr clauses to indexes, when
- *	  the clause is of the form "indexkey op ANY (arrayconst)".
+ * 	  当子句形如 "indexkey op ANY (arrayconst)" 时，也可以将 ScalarArrayOpExpr
+ * 	  子句匹配到索引。
  *
- *	  It is also possible to match a list of OR clauses if it might be
- *	  transformed into a single ScalarArrayOpExpr clause.  On success,
- *	  the returning index clause will contain a transformed clause.
+ * 	  如果某个 OR 子句列表可能被转换为单个 ScalarArrayOpExpr 子句，也可以
+ * 	  将其匹配到索引。成功后，返回的索引子句将包含转换后的子句。
  *
- *	  For boolean indexes, it is also possible to match the clause directly
- *	  to the indexkey; or perhaps the clause is (NOT indexkey).
+ * 	  对于布尔索引，也可以将子句直接匹配到 indexkey；或者子句可能是
+ * 	  (NOT indexkey)。
  *
- *	  And, last but not least, some operators and functions can be processed
- *	  to derive (typically lossy) indexquals from a clause that isn't in
- *	  itself indexable.  If we see that any operand of an OpExpr or FuncExpr
- *	  matches the index key, and the function has a planner support function
- *	  attached to it, we'll invoke the support function to see if such an
- *	  indexqual can be built.
+ * 	  最后但同样重要的是，某些操作符和函数可以通过处理，从一个本身不可索引的
+ * 	  子句中推导出（通常是有损的）indexqual。如果我们看到 OpExpr 或 FuncExpr
+ * 	  的任意操作数匹配索引键，且该函数附带有规划器支持函数，我们就会调用该
+ * 	  支持函数以查看是否能构建出这样的 indexqual。
  *
- * 'rinfo' is the clause to be tested (as a RestrictInfo node).
- * 'indexcol' is a column number of 'index' (counting from 0).
- * 'index' is the index of interest.
+ * 'rinfo' 是待测试的子句（作为 RestrictInfo 节点）。
+ * 'indexcol' 是 'index' 的列号（从 0 开始计数）。
+ * 'index' 是目标索引。
  *
- * Returns an IndexClause if the clause can be used with this index key,
- * or NULL if not.
+ * 如果该子句可用于此索引键，则返回对应的 IndexClause；否则返回 NULL。
  *
- * NOTE:  This routine always returns NULL if the clause is an AND clause.
- * Higher-level routines deal with OR and AND clauses. OR clause can be
- * matched as a whole by match_orclause_to_indexcol() though.
+ * 注意：如果子句是 AND 子句，本例程始终返回 NULL。
+ * 上层例程负责处理 OR 和 AND 子句。不过，OR 子句可以通过
+ * match_orclause_to_indexcol() 作为整体匹配。
  */
 static IndexClause *
 match_clause_to_indexcol(PlannerInfo *root,
@@ -2718,13 +2557,13 @@ match_clause_to_indexcol(PlannerInfo *root,
 	Assert(indexcol < index->nkeycolumns);
 
 	/*
-	 * Historically this code has coped with NULL clauses.  That's probably
-	 * not possible anymore, but we might as well continue to cope.
+	 * 历史上这段代码一直处理 NULL 子句。现在大概不会再出现了，
+	 * 不过我们继续保留处理也无妨。
 	 */
 	if (clause == NULL)
 		return NULL;
 
-	/* First check for boolean-index cases. */
+	/* 先检查布尔索引的情况。 */
 	opfamily = index->opfamily[indexcol];
 	if (IsBooleanOpfamily(opfamily))
 	{
@@ -2734,9 +2573,9 @@ match_clause_to_indexcol(PlannerInfo *root,
 	}
 
 	/*
-	 * Clause must be an opclause, funcclause, ScalarArrayOpExpr,
-	 * RowCompareExpr, or OR-clause that could be converted to SAOP.  Or, if
-	 * the index supports it, we can handle IS NULL/NOT NULL clauses.
+	 * 子句必须是操作符子句、函数子句、ScalarArrayOpExpr、RowCompareExpr，
+	 * 或者可转换为 SAOP 的 OR 子句。另外，如果索引支持，我们还可以处理
+	 * IS NULL/NOT NULL 子句。
 	 */
 	if (IsA(clause, OpExpr))
 	{
@@ -2780,11 +2619,10 @@ match_clause_to_indexcol(PlannerInfo *root,
 
 /*
  * IsBooleanOpfamily
- *	  Detect whether an opfamily supports boolean equality as an operator.
+ * 	  检测某个操作符族是否支持布尔相等作为操作符。
  *
- * If the opfamily OID is in the range of built-in objects, we can rely
- * on hard-wired knowledge of which built-in opfamilies support this.
- * For extension opfamilies, there's no choice but to do a catcache lookup.
+ * 如果操作符族 OID 位于内置对象范围内，我们可以依赖关于哪些内置操作符族
+ * 支持此功能的硬编码知识。对于扩展操作符族，则别无选择，只能执行 catcache 查找。
  */
 static bool
 IsBooleanOpfamily(Oid opfamily)
@@ -2797,19 +2635,16 @@ IsBooleanOpfamily(Oid opfamily)
 
 /*
  * match_boolean_index_clause
- *	  Recognize restriction clauses that can be matched to a boolean index.
+ * 	  识别可匹配到布尔索引的约束子句。
  *
- * The idea here is that, for an index on a boolean column that supports the
- * BooleanEqualOperator, we can transform a plain reference to the indexkey
- * into "indexkey = true", or "NOT indexkey" into "indexkey = false", etc,
- * so as to make the expression indexable using the index's "=" operator.
- * Since Postgres 8.1, we must do this because constant simplification does
- * the reverse transformation; without this code there'd be no way to use
- * such an index at all.
+ * 这里的思路是，对于支持 BooleanEqualOperator 的布尔列索引，我们可以将
+ * 对 indexkey 的直接引用转换为 "indexkey = true"，将 "NOT indexkey" 转换为
+ * "indexkey = false" 等，从而能够使用索引的 "=" 操作符对该表达式进行索引。
+ * 自 Postgres 8.1 起，我们必须这样做，因为常量化简会执行反向变换；没有这段
+ * 代码，就完全无法使用此类索引。
  *
- * This should be called only when IsBooleanOpfamily() recognizes the
- * index's operator family.  We check to see if the clause matches the
- * index's key, and if so, build a suitable IndexClause.
+ * 仅当 IsBooleanOpfamily() 识别出该索引的操作符族时才应调用此函数。
+ * 我们检查子句是否匹配索引键，如果匹配，则构建合适的 IndexClause。
  */
 static IndexClause *
 match_boolean_index_clause(PlannerInfo *root,
@@ -2820,23 +2655,23 @@ match_boolean_index_clause(PlannerInfo *root,
 	Node	   *clause = (Node *) rinfo->clause;
 	Expr	   *op = NULL;
 
-	/* Direct match? */
+	/* 直接匹配？ */
 	if (match_index_to_operand(clause, indexcol, index))
 	{
-		/* convert to indexkey = TRUE */
+		/* 转换为 indexkey = TRUE */
 		op = make_opclause(BooleanEqualOperator, BOOLOID, false,
 						   (Expr *) clause,
 						   (Expr *) makeBoolConst(true, false),
 						   InvalidOid, InvalidOid);
 	}
-	/* NOT clause? */
+	/* NOT 子句？ */
 	else if (is_notclause(clause))
 	{
 		Node	   *arg = (Node *) get_notclausearg((Expr *) clause);
 
 		if (match_index_to_operand(arg, indexcol, index))
 		{
-			/* convert to indexkey = FALSE */
+			/* 转换为 indexkey = FALSE */
 			op = make_opclause(BooleanEqualOperator, BOOLOID, false,
 							   (Expr *) arg,
 							   (Expr *) makeBoolConst(false, false),
@@ -2845,9 +2680,8 @@ match_boolean_index_clause(PlannerInfo *root,
 	}
 
 	/*
-	 * Since we only consider clauses at top level of WHERE, we can convert
-	 * indexkey IS TRUE and indexkey IS FALSE to index searches as well.  The
-	 * different meaning for NULL isn't important.
+	 * 由于我们只考虑 WHERE 顶层的子句，因此也可以将 indexkey IS TRUE 和
+	 * indexkey IS FALSE 转换为索引搜索。对 NULL 的不同语义并不重要。
 	 */
 	else if (clause && IsA(clause, BooleanTest))
 	{
@@ -2857,7 +2691,7 @@ match_boolean_index_clause(PlannerInfo *root,
 		if (btest->booltesttype == IS_TRUE &&
 			match_index_to_operand(arg, indexcol, index))
 		{
-			/* convert to indexkey = TRUE */
+			/* 转换为 indexkey = TRUE */
 			op = make_opclause(BooleanEqualOperator, BOOLOID, false,
 							   (Expr *) arg,
 							   (Expr *) makeBoolConst(true, false),
@@ -2866,7 +2700,7 @@ match_boolean_index_clause(PlannerInfo *root,
 		else if (btest->booltesttype == IS_FALSE &&
 				 match_index_to_operand(arg, indexcol, index))
 		{
-			/* convert to indexkey = FALSE */
+			/* 转换为 indexkey = FALSE */
 			op = make_opclause(BooleanEqualOperator, BOOLOID, false,
 							   (Expr *) arg,
 							   (Expr *) makeBoolConst(false, false),
@@ -2875,8 +2709,8 @@ match_boolean_index_clause(PlannerInfo *root,
 	}
 
 	/*
-	 * If we successfully made an operator clause from the given qual, we must
-	 * wrap it in an IndexClause.  It's not lossy.
+	 * 如果成功从给定过滤条件构造出了操作符子句，就必须将其封装在 IndexClause 中。
+	 * 它不是有损的。
 	 */
 	if (op)
 	{
@@ -2895,8 +2729,8 @@ match_boolean_index_clause(PlannerInfo *root,
 
 /*
  * match_opclause_to_indexcol()
- *	  Handles the OpExpr case for match_clause_to_indexcol(),
- *	  which see for comments.
+ * 	  处理 match_clause_to_indexcol() 的 OpExpr 情况，
+ * 	  相关注释请参见该函数。
  */
 static IndexClause *
 match_opclause_to_indexcol(PlannerInfo *root,
@@ -2915,9 +2749,8 @@ match_opclause_to_indexcol(PlannerInfo *root,
 	Oid			idxcollation;
 
 	/*
-	 * Only binary operators need apply.  (In theory, a planner support
-	 * function could do something with a unary operator, but it seems
-	 * unlikely to be worth the cycles to check.)
+	 * 只处理二元操作符。（理论上，规划器支持函数可以处理一元操作符，
+	 * 但检查它的开销似乎不太值得。）
 	 */
 	if (list_length(clause->args) != 2)
 		return NULL;
@@ -2932,13 +2765,11 @@ match_opclause_to_indexcol(PlannerInfo *root,
 	idxcollation = index->indexcollations[indexcol];
 
 	/*
-	 * Check for clauses of the form: (indexkey operator constant) or
-	 * (constant operator indexkey).  See match_clause_to_indexcol's notes
-	 * about const-ness.
+	 * 检查形如 (indexkey operator constant) 或 (constant operator indexkey) 的子句。
+	 * 关于常量性的说明，参见 match_clause_to_indexcol 的注释。
 	 *
-	 * Note that we don't ask the support function about clauses that don't
-	 * have one of these forms.  Again, in principle it might be possible to
-	 * do something, but it seems unlikely to be worth the cycles to check.
+	 * 注意，我们不会就非此形式的子句询问支持函数。同样，原则上也许可以做点什么，
+	 * 但似乎不值得花费 CPU 周期去检查。
 	 */
 	if (match_index_to_operand(leftop, indexcol, index) &&
 		!bms_is_member(index_relid, rinfo->right_relids) &&
@@ -2957,14 +2788,13 @@ match_opclause_to_indexcol(PlannerInfo *root,
 		}
 
 		/*
-		 * If we didn't find a member of the index's opfamily, try the support
-		 * function for the operator's underlying function.
+		 * 如果未找到该索引操作符族的成员，则尝试该操作符底层函数的支持函数。
 		 */
-		set_opfuncid(clause);	/* make sure we have opfuncid */
+		set_opfuncid(clause);	/* 确保我们已拥有 opfuncid */
 		return get_index_clause_from_support(root,
 											 rinfo,
 											 clause->opfuncid,
-											 0, /* indexarg on left */
+											 0, /* indexarg 在左侧 */
 											 indexcol,
 											 index);
 	}
@@ -2982,10 +2812,10 @@ match_opclause_to_indexcol(PlannerInfo *root,
 			{
 				RestrictInfo *commrinfo;
 
-				/* Build a commuted OpExpr and RestrictInfo */
+				/* 构建交换后的 OpExpr 和 RestrictInfo */
 				commrinfo = commute_restrictinfo(rinfo, comm_op);
 
-				/* Make an IndexClause showing that as a derived qual */
+				/* 构造一个 IndexClause，将其标记为派生过滤条件 */
 				iclause = makeNode(IndexClause);
 				iclause->rinfo = rinfo;
 				iclause->indexquals = list_make1(commrinfo);
@@ -2997,14 +2827,13 @@ match_opclause_to_indexcol(PlannerInfo *root,
 		}
 
 		/*
-		 * If we didn't find a member of the index's opfamily, try the support
-		 * function for the operator's underlying function.
+		 * 如果未找到该索引操作符族的成员，则尝试该操作符底层函数的支持函数。
 		 */
-		set_opfuncid(clause);	/* make sure we have opfuncid */
+		set_opfuncid(clause);	/* 确保我们已拥有 opfuncid */
 		return get_index_clause_from_support(root,
 											 rinfo,
 											 clause->opfuncid,
-											 1, /* indexarg on right */
+											 1, /* indexarg 在右侧 */
 											 indexcol,
 											 index);
 	}
@@ -3014,8 +2843,8 @@ match_opclause_to_indexcol(PlannerInfo *root,
 
 /*
  * match_funcclause_to_indexcol()
- *	  Handles the FuncExpr case for match_clause_to_indexcol(),
- *	  which see for comments.
+ * 	  处理 match_clause_to_indexcol() 的 FuncExpr 情况，
+ * 	  相关注释请参见该函数。
  */
 static IndexClause *
 match_funcclause_to_indexcol(PlannerInfo *root,
@@ -3028,14 +2857,12 @@ match_funcclause_to_indexcol(PlannerInfo *root,
 	ListCell   *lc;
 
 	/*
-	 * We have no built-in intelligence about function clauses, but if there's
-	 * a planner support function, it might be able to do something.  But, to
-	 * cut down on wasted planning cycles, only call the support function if
-	 * at least one argument matches the target index column.
+	 * 我们对函数子句没有内置的处理能力，但如果存在规划器支持函数，它也许能
+	 * 做些处理。不过，为了减少浪费的规划开销，仅在至少有一个参数匹配目标
+	 * 索引列时才调用支持函数。
 	 *
-	 * Note that we don't insist on the other arguments being pseudoconstants;
-	 * the support function has to check that.  This is to allow cases where
-	 * only some of the other arguments need to be included in the indexqual.
+	 * 注意，我们不要求其他参数一定是伪常量；这必须由支持函数自行检查。
+	 * 这是为了允许只有部分其他参数需要包含在 indexqual 中的情况。
 	 */
 	indexarg = 0;
 	foreach(lc, clause->args)
@@ -3060,8 +2887,8 @@ match_funcclause_to_indexcol(PlannerInfo *root,
 
 /*
  * get_index_clause_from_support()
- *		If the function has a planner support function, try to construct
- *		an IndexClause using indexquals created by the support function.
+ * 		如果函数具有规划器支持函数，则尝试使用该支持函数创建的
+ * 		indexqual 构造 IndexClause。
  */
 static IndexClause *
 get_index_clause_from_support(PlannerInfo *root,
@@ -3088,7 +2915,7 @@ get_index_clause_from_support(PlannerInfo *root,
 	req.opfamily = index->opfamily[indexcol];
 	req.indexcollation = index->indexcollations[indexcol];
 
-	req.lossy = true;			/* default assumption */
+	req.lossy = true;			/* 默认假设 */
 
 	sresult = (List *)
 		DatumGetPointer(OidFunctionCall1(prosupport,
@@ -3101,8 +2928,8 @@ get_index_clause_from_support(PlannerInfo *root,
 		ListCell   *lc;
 
 		/*
-		 * The support function API says it should just give back bare
-		 * clauses, so here we must wrap each one in a RestrictInfo.
+		 * 支持函数 API 规定它应直接返回裸子句，因此此处我们必须将每个子句
+		 * 封装在 RestrictInfo 中。
 		 */
 		foreach(lc, sresult)
 		{
@@ -3126,8 +2953,8 @@ get_index_clause_from_support(PlannerInfo *root,
 
 /*
  * match_saopclause_to_indexcol()
- *	  Handles the ScalarArrayOpExpr case for match_clause_to_indexcol(),
- *	  which see for comments.
+ * 	  处理 match_clause_to_indexcol() 的 ScalarArrayOpExpr 情况，
+ * 	  相关注释请参见该函数。
  */
 static IndexClause *
 match_saopclause_to_indexcol(PlannerInfo *root,
@@ -3145,7 +2972,7 @@ match_saopclause_to_indexcol(PlannerInfo *root,
 	Oid			opfamily;
 	Oid			idxcollation;
 
-	/* We only accept ANY clauses, not ALL */
+	/* 我们只接受 ANY 子句，不接受 ALL */
 	if (!saop->useOr)
 		return NULL;
 	leftop = (Node *) linitial(saop->args);
@@ -3159,7 +2986,7 @@ match_saopclause_to_indexcol(PlannerInfo *root,
 	idxcollation = index->indexcollations[indexcol];
 
 	/*
-	 * We must have indexkey on the left and a pseudo-constant array argument.
+	 * 必须使 indexkey 位于左侧，且数组参数为伪常量。
 	 */
 	if (match_index_to_operand(leftop, indexcol, index) &&
 		!bms_is_member(index_relid, right_relids) &&
@@ -3179,8 +3006,7 @@ match_saopclause_to_indexcol(PlannerInfo *root,
 		}
 
 		/*
-		 * We do not currently ask support functions about ScalarArrayOpExprs,
-		 * though in principle we could.
+		 * 目前我们不就 ScalarArrayOpExpr 询问支持函数，尽管原则上可以这样做。
 		 */
 	}
 
@@ -3189,13 +3015,12 @@ match_saopclause_to_indexcol(PlannerInfo *root,
 
 /*
  * match_rowcompare_to_indexcol()
- *	  Handles the RowCompareExpr case for match_clause_to_indexcol(),
- *	  which see for comments.
+ * 	  处理 match_clause_to_indexcol() 的 RowCompareExpr 情况，
+ * 	  相关注释请参见该函数。
  *
- * In this routine we check whether the first column of the row comparison
- * matches the target index column.  This is sufficient to guarantee that some
- * index condition can be constructed from the RowCompareExpr --- the rest
- * is handled by expand_indexqual_rowcompare().
+ * 在本例程中，我们检查行比较的第一列是否匹配目标索引列。这足以保证
+ * 能够从 RowCompareExpr 构造出某种索引条件——其余部分由
+ * expand_indexqual_rowcompare() 处理。
  */
 static IndexClause *
 match_rowcompare_to_indexcol(PlannerInfo *root,
@@ -3213,7 +3038,7 @@ match_rowcompare_to_indexcol(PlannerInfo *root,
 	Oid			expr_op;
 	Oid			expr_coll;
 
-	/* Forget it if we're not dealing with a btree index */
+	/* 如果不是处理 B-树索引，直接放弃 */
 	if (index->relam != BTREE_AM_OID)
 		return NULL;
 
@@ -3222,39 +3047,36 @@ match_rowcompare_to_indexcol(PlannerInfo *root,
 	idxcollation = index->indexcollations[indexcol];
 
 	/*
-	 * We could do the matching on the basis of insisting that the opfamily
-	 * shown in the RowCompareExpr be the same as the index column's opfamily,
-	 * but that could fail in the presence of reverse-sort opfamilies: it'd be
-	 * a matter of chance whether RowCompareExpr had picked the forward or
-	 * reverse-sort family.  So look only at the operator, and match if it is
-	 * a member of the index's opfamily (after commutation, if the indexkey is
-	 * on the right).  We'll worry later about whether any additional
-	 * operators are matchable to the index.
+	 * 我们本来可以要求 RowCompareExpr 中记录的操作符族与索引列的操作符族
+	 * 相同来执行匹配，但在存在逆序排序操作符族时这可能会失败：RowCompareExpr
+	 * 选择了正向还是逆序排序族带有偶然性。因此只查看操作符，只要它是索引
+	 * 操作符族的成员（如果 indexkey 在右侧，则先交换）就认为匹配。其余操作符
+	 * 是否也能匹配索引，我们留待稍后处理。
 	 */
 	leftop = (Node *) linitial(clause->largs);
 	rightop = (Node *) linitial(clause->rargs);
 	expr_op = linitial_oid(clause->opnos);
 	expr_coll = linitial_oid(clause->inputcollids);
 
-	/* Collations must match, if relevant */
+	/* 如果相关，排序规则必须匹配 */
 	if (!IndexCollMatchesExprColl(idxcollation, expr_coll))
 		return NULL;
 
 	/*
-	 * These syntactic tests are the same as in match_opclause_to_indexcol()
+	 * 这些语法检查与 match_opclause_to_indexcol() 中的相同
 	 */
 	if (match_index_to_operand(leftop, indexcol, index) &&
 		!bms_is_member(index_relid, pull_varnos(root, rightop)) &&
 		!contain_volatile_functions(rightop))
 	{
-		/* OK, indexkey is on left */
+		/* 好的，indexkey 在左侧 */
 		var_on_left = true;
 	}
 	else if (match_index_to_operand(rightop, indexcol, index) &&
 			 !bms_is_member(index_relid, pull_varnos(root, leftop)) &&
 			 !contain_volatile_functions(leftop))
 	{
-		/* indexkey is on right, so commute the operator */
+		/* indexkey 在右侧，因此交换操作符 */
 		expr_op = get_commutator(expr_op);
 		if (expr_op == InvalidOid)
 			return NULL;
@@ -3263,7 +3085,7 @@ match_rowcompare_to_indexcol(PlannerInfo *root,
 	else
 		return NULL;
 
-	/* We're good if the operator is the right type of opfamily member */
+	/* 如果操作符是操作符族中正确类型的成员，就没问题 */
 	switch (get_op_opfamily_strategy(expr_op, opfamily))
 	{
 		case BTLessStrategyNumber:
@@ -3283,13 +3105,12 @@ match_rowcompare_to_indexcol(PlannerInfo *root,
 
 /*
  * match_orclause_to_indexcol()
- *	  Handles the OR-expr case for match_clause_to_indexcol() in the case
- *	  when it could be transformed to ScalarArrayOpExpr.
+ * 	  在 OR 表达式可转换为 ScalarArrayOpExpr 的情况下，处理
+ * 	  match_clause_to_indexcol() 的 OR-expr 情况。
  *
- * In this routine, we attempt to transform a list of OR-clause args into a
- * single SAOP expression matching the target index column.  On success,
- * return an IndexClause containing the transformed expression.
- * Return NULL if the transformation fails.
+ * 在本例程中，我们尝试将 OR 子句参数列表转换为匹配目标索引列的单个
+ * SAOP 表达式。成功时返回一个包含转换后表达式的 IndexClause。
+ * 转换失败则返回 NULL。
  */
 static IndexClause *
 match_orclause_to_indexcol(PlannerInfo *root,
@@ -3311,16 +3132,15 @@ match_orclause_to_indexcol(PlannerInfo *root,
 	IndexClause *iclause;
 	ListCell   *lc;
 
-	/* Forget it if index doesn't support SAOP clauses */
+	/* 如果索引不支持 SAOP 子句，直接放弃 */
 	if (!index->amsearcharray)
 		return NULL;
 
 	/*
-	 * Try to convert a list of OR-clauses to a single SAOP expression. Each
-	 * OR entry must be in the form: (indexkey operator constant) or (constant
-	 * operator indexkey).  Operators of all the entries must match.  On
-	 * discovery of anything unsupported, we give up by breaking out of the
-	 * loop immediately and returning NULL.
+	 * 尝试将一组 OR 子句转换为单个 SAOP 表达式。每个 OR 项必须形如：
+	 * (indexkey operator constant) 或 (constant operator indexkey)。
+	 * 所有项的操作符必须匹配。一旦发现任何不支持的情况，立即跳出循环
+	 * 放弃处理并返回 NULL。
 	 */
 	foreach(lc, orclause->args)
 	{
@@ -3331,25 +3151,24 @@ match_orclause_to_indexcol(PlannerInfo *root,
 				   *rightop;
 		Node	   *constExpr;
 
-		/* If it's not a RestrictInfo (i.e. it's a sub-AND), we can't use it */
+		/* 如果不是 RestrictInfo（即它是子 AND），则无法使用 */
 		if (!IsA(subRinfo, RestrictInfo))
 			break;
 
-		/* Only operator clauses can match */
+		/* 只有操作符子句才能匹配 */
 		if (!IsA(subRinfo->clause, OpExpr))
 			break;
 
 		subClause = (OpExpr *) subRinfo->clause;
 		opno = subClause->opno;
 
-		/* Only binary operators can match */
+		/* 只有二元操作符才能匹配 */
 		if (list_length(subClause->args) != 2)
 			break;
 
 		/*
-		 * Check for clauses of the form: (indexkey operator constant) or
-		 * (constant operator indexkey).  These tests should agree with
-		 * match_opclause_to_indexcol.
+		 * 检查形如 (indexkey operator constant) 或 (constant operator indexkey) 的子句。
+		 * 这些检查应当与 match_opclause_to_indexcol 保持一致。
 		 */
 		leftop = (Node *) linitial(subClause->args);
 		rightop = (Node *) lsecond(subClause->args);
@@ -3367,7 +3186,7 @@ match_orclause_to_indexcol(PlannerInfo *root,
 			opno = get_commutator(opno);
 			if (!OidIsValid(opno))
 			{
-				/* commutator doesn't exist, we can't reverse the order */
+				/* 不存在交换子操作符，无法反转顺序 */
 				break;
 			}
 			indexExpr = rightop;
@@ -3379,9 +3198,8 @@ match_orclause_to_indexcol(PlannerInfo *root,
 		}
 
 		/*
-		 * Save information about the operator, type, and collation for the
-		 * first matching qual.  Then, check that subsequent quals match the
-		 * first.
+		 * 保存第一个匹配过滤条件的操作符、类型和排序规则信息。然后检查
+		 * 后续过滤条件是否与第一个匹配。
 		 */
 		if (firstTime)
 		{
@@ -3391,9 +3209,8 @@ match_orclause_to_indexcol(PlannerInfo *root,
 			inputcollid = subClause->inputcollid;
 
 			/*
-			 * Check that the operator is presented in the opfamily and that
-			 * the expression collation matches the index collation.  Also,
-			 * there must be an array type to construct an array later.
+			 * 检查操作符是否存在于操作符族中，以及表达式排序规则是否匹配索引
+			 * 排序规则。此外，必须存在相应的数组类型以便稍后构造数组。
 			 */
 			if (!IndexCollMatchesExprColl(index->indexcollations[indexcol],
 										  inputcollid) ||
@@ -3402,8 +3219,8 @@ match_orclause_to_indexcol(PlannerInfo *root,
 				break;
 
 			/*
-			 * Disallow if either type is RECORD, mainly because we can't be
-			 * positive that all the RHS expressions are the same record type.
+			 * 如果任一类型为 RECORD 则禁止转换，主要是因为我们无法确定所有
+			 * 右侧表达式都具有相同的记录类型。
 			 */
 			if (consttype == RECORDOID || exprType(indexExpr) == RECORDOID)
 				break;
@@ -3419,8 +3236,8 @@ match_orclause_to_indexcol(PlannerInfo *root,
 		}
 
 		/*
-		 * The righthand inputs don't necessarily have to be plain Consts, but
-		 * make_SAOP_expr needs to know if any are not.
+		 * 右侧输入不必一定是普通的 Const，但如果存在非 Const 项，需要告知
+		 * make_SAOP_expr。
 		 */
 		if (!IsA(constExpr, Const))
 			haveNonConst = true;
@@ -3429,32 +3246,29 @@ match_orclause_to_indexcol(PlannerInfo *root,
 	}
 
 	/*
-	 * Handle failed conversion from breaking out of the loop because of an
-	 * unsupported qual.  Also check that we have an indexExpr, just in case
-	 * the OR list was somehow empty (it shouldn't be).  Return NULL to
-	 * indicate the conversion failed.
+	 * 处理因遇到不支持的过滤条件而跳出循环导致的转换失败。同时也检查
+	 * 是否拥有 indexExpr，以防 OR 列表不知为何为空（不应发生）。
+	 * 返回 NULL 表示转换失败。
 	 */
 	if (lc != NULL || indexExpr == NULL)
 	{
-		list_free(consts);		/* might as well */
+		list_free(consts);		/* 干脆这样返回 */
 		return NULL;
 	}
 
 	/*
-	 * Build the new SAOP node.  We use the indexExpr from the last OR arm;
-	 * since all the arms passed match_index_to_operand, it shouldn't matter
-	 * which one we use.  But using "inputcollid" twice is a bit of a cheat:
-	 * we might end up with an array Const node that is labeled with a
-	 * collation despite its elements being of a noncollatable type.  But
-	 * nothing is likely to complain about that, so we don't bother being more
-	 * accurate.
+	 * 构建新的 SAOP 节点。我们使用最后一个 OR 分支的 indexExpr；由于所有
+	 * 分支都通过了 match_index_to_operand，使用哪一个都无关紧要。不过使用
+	 * 两次 "inputcollid" 有点取巧：尽管数组元素属于无排序规则类型，生成的数组
+	 * Const 节点仍可能被标上排序规则。不过不太可能有地方对此报错，因此我们
+	 * 懒得做得更精确。
 	 */
 	saopexpr = make_SAOP_expr(matchOpno, indexExpr, consttype, inputcollid,
 							  inputcollid, consts, haveNonConst);
 	Assert(saopexpr != NULL);
 
 	/*
-	 * Finally, build an IndexClause based on the SAOP node.  It's not lossy.
+	 * 最后，基于 SAOP 节点构建 IndexClause。它不是有损的。
 	 */
 	iclause = makeNode(IndexClause);
 	iclause->rinfo = rinfo;
@@ -3467,27 +3281,22 @@ match_orclause_to_indexcol(PlannerInfo *root,
 }
 
 /*
- * expand_indexqual_rowcompare --- expand a single indexqual condition
- *		that is a RowCompareExpr
+ * expand_indexqual_rowcompare --- 展开单个 RowCompareExpr 形式的 indexqual 条件
  *
- * It's already known that the first column of the row comparison matches
- * the specified column of the index.  We can use additional columns of the
- * row comparison as index qualifications, so long as they match the index
- * in the "same direction", ie, the indexkeys are all on the same side of the
- * clause and the operators are all the same-type members of the opfamilies.
+ * 已知行比较的第一列匹配索引的指定列。只要行比较的其他列以"相同方向"匹配
+ * 索引（即 indexkey 全在子句的同一侧，且操作符都是操作符族中相同类型的成员），
+ * 我们就可以将它们用作索引过滤条件。
  *
- * If all the columns of the RowCompareExpr match in this way, we just use it
- * as-is, except for possibly commuting it to put the indexkeys on the left.
+ * 如果 RowCompareExpr 的所有列都以这种方式匹配，我们就原样使用它，仅在必要时
+ * 将其交换以使 indexkey 位于左侧。
  *
- * Otherwise, we build a shortened RowCompareExpr (if more than one
- * column matches) or a simple OpExpr (if the first-column match is all
- * there is).  In these cases the modified clause is always "<=" or ">="
- * even when the original was "<" or ">" --- this is necessary to match all
- * the rows that could match the original.  (We are building a lossy version
- * of the row comparison when we do this, so we set lossy = true.)
+ * 否则，我们构建一个缩短后的 RowCompareExpr（如果匹配超过一列）或一个简单的
+ * OpExpr（如果仅匹配第一列）。在这些情况下，修改后的子句总是 "<=" 或 ">="，
+ * 即便原始子句是 "<" 或 ">"，这是匹配可能符合原始条件的所有行所必需的。
+ * （这样做是在构建行比较的有损版本，因此将 lossy 设为 true。）
  *
- * Note: this is really just the last half of match_rowcompare_to_indexcol,
- * but we split it out for comprehensibility.
+ * 注意：这实际上只是 match_rowcompare_to_indexcol 的后半部分，但为了便于理解
+ * 而将其拆出。
  */
 static IndexClause *
 expand_indexqual_rowcompare(PlannerInfo *root,
@@ -3530,20 +3339,18 @@ expand_indexqual_rowcompare(PlannerInfo *root,
 							   &op_lefttype,
 							   &op_righttype);
 
-	/* Initialize returned list of which index columns are used */
+	/* 初始化用于记录使用了哪些索引列的返回列表 */
 	iclause->indexcols = list_make1_int(indexcol);
 
-	/* Build lists of ops, opfamilies and operator datatypes in case needed */
+	/* 构建操作符、操作符族和操作符数据类型的列表，以备需要 */
 	expr_ops = list_make1_oid(expr_op);
 	opfamilies = list_make1_oid(index->opfamily[indexcol]);
 	lefttypes = list_make1_oid(op_lefttype);
 	righttypes = list_make1_oid(op_righttype);
 
 	/*
-	 * See how many of the remaining columns match some index column in the
-	 * same way.  As in match_clause_to_indexcol(), the "other" side of any
-	 * potential index condition is OK as long as it doesn't use Vars from the
-	 * indexed relation.
+	 * 查看其余列中有多少列以相同方式匹配某个索引列。与 match_clause_to_indexcol()
+	 * 中一样，只要潜在索引条件的"另一侧"不使用被索引关系的 Var 即可。
 	 */
 	matching_cols = 1;
 
@@ -3556,18 +3363,18 @@ expand_indexqual_rowcompare(PlannerInfo *root,
 		expr_op = list_nth_oid(clause->opnos, matching_cols);
 		if (!var_on_left)
 		{
-			/* indexkey is on right, so commute the operator */
+			/* indexkey 在右侧，因此交换操作符 */
 			expr_op = get_commutator(expr_op);
 			if (expr_op == InvalidOid)
-				break;			/* operator is not usable */
+				break;			/* 操作符不可用 */
 		}
 		if (bms_is_member(index->rel->relid, pull_varnos(root, constop)))
-			break;				/* no good, Var on wrong side */
+			break;				/* 不可行，Var 在错误的一侧 */
 		if (contain_volatile_functions(constop))
-			break;				/* no good, volatile comparison value */
+			break;				/* 不可行，比较值是易失的 */
 
 		/*
-		 * The Var side can match any key column of the index.
+		 * Var 一侧可以匹配索引的任意键列。
 		 */
 		for (i = 0; i < index->nkeycolumns; i++)
 		{
@@ -3580,12 +3387,12 @@ expand_indexqual_rowcompare(PlannerInfo *root,
 				break;
 		}
 		if (i >= index->nkeycolumns)
-			break;				/* no match found */
+			break;				/* 未找到匹配项 */
 
-		/* Add column number to returned list */
+		/* 将列号添加到返回列表中 */
 		iclause->indexcols = lappend_int(iclause->indexcols, i);
 
-		/* Add operator info to lists */
+		/* 将操作符信息添加到列表中 */
 		get_op_opfamily_properties(expr_op, index->opfamily[i], false,
 								   &op_strategy,
 								   &op_lefttype,
@@ -3595,35 +3402,34 @@ expand_indexqual_rowcompare(PlannerInfo *root,
 		lefttypes = lappend_oid(lefttypes, op_lefttype);
 		righttypes = lappend_oid(righttypes, op_righttype);
 
-		/* This column matches, keep scanning */
+		/* 此列匹配，继续扫描 */
 		matching_cols++;
 	}
 
-	/* Result is non-lossy if all columns are usable as index quals */
+	/* 如果所有列都可用作索引过滤条件，则结果不是有损的 */
 	iclause->lossy = (matching_cols != list_length(clause->opnos));
 
 	/*
-	 * We can use rinfo->clause as-is if we have var on left and it's all
-	 * usable as index quals.
+	 * 如果 Var 在左侧且所有列都可用作索引过滤条件，我们可以原样使用
+	 * rinfo->clause。
 	 */
 	if (var_on_left && !iclause->lossy)
 		iclause->indexquals = list_make1(rinfo);
 	else
 	{
 		/*
-		 * We have to generate a modified rowcompare (possibly just one
-		 * OpExpr).  The painful part of this is changing < to <= or > to >=,
-		 * so deal with that first.
+		 * 我们必须生成修改后的行比较表达式（可能只是一个 OpExpr）。
+		 * 麻烦的部分是将 < 改为 <= 或将 > 改为 >=，因此先处理这一步。
 		 */
 		if (!iclause->lossy)
 		{
-			/* very easy, just use the commuted operators */
+			/* 非常简单，直接使用交换后的操作符 */
 			new_ops = expr_ops;
 		}
 		else if (op_strategy == BTLessEqualStrategyNumber ||
 				 op_strategy == BTGreaterEqualStrategyNumber)
 		{
-			/* easy, just use the same (possibly commuted) operators */
+			/* 简单，直接使用相同（可能已交换）的操作符 */
 			new_ops = list_truncate(expr_ops, matching_cols);
 		}
 		else
@@ -3649,14 +3455,14 @@ expand_indexqual_rowcompare(PlannerInfo *root,
 
 				expr_op = get_opfamily_member(opfam, lefttype, righttype,
 											  op_strategy);
-				if (!OidIsValid(expr_op))	/* should not happen */
+				if (!OidIsValid(expr_op))	/* 不应发生 */
 					elog(ERROR, "missing operator %d(%u,%u) in opfamily %u",
 						 op_strategy, lefttype, righttype, opfam);
 				new_ops = lappend_oid(new_ops, expr_op);
 			}
 		}
 
-		/* If we have more than one matching col, create a subset rowcompare */
+		/* 如果有多个匹配列，创建一个缩短后的行比较表达式 */
 		if (matching_cols > 1)
 		{
 			RowCompareExpr *rc = makeNode(RowCompareExpr);
@@ -3676,7 +3482,7 @@ expand_indexqual_rowcompare(PlannerInfo *root,
 		{
 			Expr	   *op;
 
-			/* We don't report an index column list in this case */
+			/* 在这种情况下我们不报告索引列列表 */
 			iclause->indexcols = NIL;
 
 			op = make_opclause(linitial_oid(new_ops), BOOLOID, false,
@@ -3693,23 +3499,20 @@ expand_indexqual_rowcompare(PlannerInfo *root,
 
 
 /****************************************************************************
- *				----  ROUTINES TO CHECK ORDERING OPERATORS	----
+ * 				----  检查排序操作符的例程	----
  ****************************************************************************/
 
 /*
  * match_pathkeys_to_index
- *		For the given 'index' and 'pathkeys', output a list of suitable ORDER
- *		BY expressions, each of the form "indexedcol operator pseudoconstant",
- *		along with an integer list of the index column numbers (zero based)
- *		that each clause would be used with.
+ * 		针对给定的 'index' 和 'pathkeys'，输出一组适合的 ORDER BY 表达式
+ * 		（每个形如 "indexedcol operator pseudoconstant"），以及一个整数列表，
+ * 		记录每个子句对应的索引列号（从 0 开始）。
  *
- * This attempts to find an ORDER BY and index column number for all items in
- * the pathkey list, however, if we're unable to match any given pathkey to an
- * index column, we return just the ones matched by the function so far.  This
- * allows callers who are interested in partial matches to get them.  Callers
- * can determine a partial match vs a full match by checking the outputted
- * list lengths.  A full match will have one item in the output lists for each
- * item in the given 'pathkeys' list.
+ * 该函数尝试为 pathkey 列表中的每一项找到对应的 ORDER BY 和索引列号；
+ * 但如果无法将某个 pathkey 匹配到索引列，则仅返回截至目前已匹配成功的项。
+ * 这使得对部分匹配感兴趣的调用方也能获得它们。调用方可通过检查输出列表的
+ * 长度来区分部分匹配与完全匹配。完全匹配时，输出列表中将针对给定 'pathkeys'
+ * 列表中的每一项各有一个元素。
  */
 static void
 match_pathkeys_to_index(IndexOptInfo *index, List *pathkeys,
@@ -3718,10 +3521,10 @@ match_pathkeys_to_index(IndexOptInfo *index, List *pathkeys,
 {
 	ListCell   *lc1;
 
-	*orderby_clauses_p = NIL;	/* set default results */
+	*orderby_clauses_p = NIL;	/* 设置默认结果 */
 	*clause_columns_p = NIL;
 
-	/* Only indexes with the amcanorderbyop property are interesting here */
+	/* 此处仅关注具有 amcanorderbyop 属性的索引 */
 	if (!index->amcanorderbyop)
 		return;
 
@@ -3733,21 +3536,19 @@ match_pathkeys_to_index(IndexOptInfo *index, List *pathkeys,
 		EquivalenceMember *member;
 
 
-		/* Pathkey must request default sort order for the target opfamily */
+		/* Pathkey 必须请求目标操作符族的默认排序顺序 */
 		if (pathkey->pk_cmptype != COMPARE_LT || pathkey->pk_nulls_first)
 			return;
 
-		/* If eclass is volatile, no hope of using an indexscan */
+		/* 如果等价类是易失的，就没有希望使用索引扫描 */
 		if (pathkey->pk_eclass->ec_has_volatile)
 			return;
 
 		/*
-		 * Try to match eclass member expression(s) to index.  Note that child
-		 * EC members are considered, but only when they belong to the target
-		 * relation.  (Unlike regular members, the same expression could be a
-		 * child member of more than one EC.  Therefore, the same index could
-		 * be considered to match more than one pathkey list, which is OK
-		 * here.  See also get_eclass_for_sort_expr.)
+		 * 尝试将等价类成员表达式匹配到索引。注意，也会考虑子等价类成员，但仅当
+		 * 它们属于目标关系时。（与常规成员不同，同一表达式可能是多个等价类的
+		 * 子成员。因此，同一索引可能被认为匹配多个路径键列表，这在这里是允许的。
+		 * 另参见 get_eclass_for_sort_expr。）
 		 */
 		setup_eclass_member_iterator(&it, pathkey->pk_eclass,
 									 index->rel->relids);
@@ -3755,17 +3556,15 @@ match_pathkeys_to_index(IndexOptInfo *index, List *pathkeys,
 		{
 			int			indexcol;
 
-			/* No possibility of match if it references other relations */
+			/* 如果它引用了其他关系，就不可能匹配 */
 			if (!bms_equal(member->em_relids, index->rel->relids))
 				continue;
 
 			/*
-			 * We allow any column of the index to match each pathkey; they
-			 * don't have to match left-to-right as you might expect.  This is
-			 * correct for GiST, and it doesn't matter for SP-GiST because
-			 * that doesn't handle multiple columns anyway, and no other
-			 * existing AMs support amcanorderbyop.  We might need different
-			 * logic in future for other implementations.
+			 * 我们允许索引的任意列匹配每个路径键；它们不必像你可能预期的那样从左到右
+			 * 依次匹配。这对 GiST 是正确的；对 SP-GiST 而言无关紧要，因为它本来就
+			 * 不支持多列；而现有其他访问方法都不支持 amcanorderbyop。未来对于其他实现，
+			 * 我们可能需要不同的逻辑。
 			 */
 			for (indexcol = 0; indexcol < index->nkeycolumns; indexcol++)
 			{
@@ -3784,13 +3583,12 @@ match_pathkeys_to_index(IndexOptInfo *index, List *pathkeys,
 				}
 			}
 
-			if (found)			/* don't want to look at remaining members */
+			if (found)			/* 无需查看其余成员 */
 				break;
 		}
 
 		/*
-		 * Return the matches found so far when this pathkey couldn't be
-		 * matched to the index.
+		 * 当此路径键无法匹配到索引时，返回截至目前已找到的匹配项。
 		 */
 		if (!found)
 			return;
@@ -3799,28 +3597,25 @@ match_pathkeys_to_index(IndexOptInfo *index, List *pathkeys,
 
 /*
  * match_clause_to_ordering_op
- *	  Determines whether an ordering operator expression matches an
- *	  index column.
+ * 	  确定某个排序操作符表达式是否匹配索引列。
  *
- *	  This is similar to, but simpler than, match_clause_to_indexcol.
- *	  We only care about simple OpExpr cases.  The input is a bare
- *	  expression that is being ordered by, which must be of the form
- *	  (indexkey op const) or (const op indexkey) where op is an ordering
- *	  operator for the column's opfamily.
+ * 	  这与 match_clause_to_indexcol 类似，但更简单。我们只关心简单的
+ * 	  OpExpr 情况。输入是被用于排序的裸表达式，它必须形如
+ * 	  (indexkey op const) 或 (const op indexkey)，其中 op 是该列所在
+ * 	  操作符族的排序操作符。
  *
- * 'index' is the index of interest.
- * 'indexcol' is a column number of 'index' (counting from 0).
- * 'clause' is the ordering expression to be tested.
- * 'pk_opfamily' is the btree opfamily describing the required sort order.
+ * 'index' 是目标索引。
+ * 'indexcol' 是 'index' 的列号（从 0 开始计数）。
+ * 'clause' 是待测试的排序表达式。
+ * 'pk_opfamily' 是描述所需排序顺序的 B-树操作符族。
  *
- * Note that we currently do not consider the collation of the ordering
- * operator's result.  In practical cases the result type will be numeric
- * and thus have no collation, and it's not very clear what to match to
- * if it did have a collation.  The index's collation should match the
- * ordering operator's input collation, not its result.
+ * 注意，目前我们不考虑排序操作符结果的排序规则。在实际情况中，结果类型
+ * 通常是数值类型，因而没有排序规则；即使它有排序规则，也不太清楚应该与
+ * 什么进行匹配。索引的排序规则应当匹配排序操作符的输入排序规则，而不是
+ * 其结果。
  *
- * If successful, return 'clause' as-is if the indexkey is on the left,
- * otherwise a commuted copy of 'clause'.  If no match, return NULL.
+ * 如果成功，当 indexkey 在左侧时原样返回 'clause'，否则返回 'clause' 的
+ * 交换副本。如果不匹配，则返回 NULL。
  */
 static Expr *
 match_clause_to_ordering_op(IndexOptInfo *index,
@@ -3843,7 +3638,7 @@ match_clause_to_ordering_op(IndexOptInfo *index,
 	idxcollation = index->indexcollations[indexcol];
 
 	/*
-	 * Clause must be a binary opclause.
+	 * 子句必须是二元操作符子句。
 	 */
 	if (!is_opclause(clause))
 		return NULL;
@@ -3855,14 +3650,13 @@ match_clause_to_ordering_op(IndexOptInfo *index,
 	expr_coll = ((OpExpr *) clause)->inputcollid;
 
 	/*
-	 * We can forget the whole thing right away if wrong collation.
+	 * 如果排序规则错误，我们可以立即放弃整个处理。
 	 */
 	if (!IndexCollMatchesExprColl(idxcollation, expr_coll))
 		return NULL;
 
 	/*
-	 * Check for clauses of the form: (indexkey operator constant) or
-	 * (constant operator indexkey).
+	 * 检查形如 (indexkey operator constant) 或 (constant operator indexkey) 的子句。
 	 */
 	if (match_index_to_operand(leftop, indexcol, index) &&
 		!contain_var_clause(rightop) &&
@@ -3874,7 +3668,7 @@ match_clause_to_ordering_op(IndexOptInfo *index,
 			 !contain_var_clause(leftop) &&
 			 !contain_volatile_functions(leftop))
 	{
-		/* Might match, but we need a commuted operator */
+		/* 可能匹配，但我们需要一个交换后的操作符 */
 		expr_op = get_commutator(expr_op);
 		if (expr_op == InvalidOid)
 			return NULL;
@@ -3884,22 +3678,22 @@ match_clause_to_ordering_op(IndexOptInfo *index,
 		return NULL;
 
 	/*
-	 * Is the (commuted) operator an ordering operator for the opfamily? And
-	 * if so, does it yield the right sorting semantics?
+	 * 该（交换后的）操作符是否是该操作符族的排序操作符？如果是，
+	 * 它是否产生正确的排序语义？
 	 */
 	sortfamily = get_op_opfamily_sortfamily(expr_op, opfamily);
 	if (sortfamily != pk_opfamily)
 		return NULL;
 
-	/* We have a match.  Return clause or a commuted version thereof. */
+	/* 找到匹配项。返回 clause 或其交换版本。 */
 	if (commuted)
 	{
 		OpExpr	   *newclause = makeNode(OpExpr);
 
-		/* flat-copy all the fields of clause */
+		/* 浅拷贝 clause 的所有字段 */
 		memcpy(newclause, clause, sizeof(OpExpr));
 
-		/* commute it */
+		/* 交换它 */
 		newclause->opno = expr_op;
 		newclause->opfuncid = InvalidOid;
 		newclause->args = list_make2(rightop, leftop);
@@ -3912,29 +3706,26 @@ match_clause_to_ordering_op(IndexOptInfo *index,
 
 
 /****************************************************************************
- *				----  ROUTINES TO DO PARTIAL INDEX PREDICATE TESTS	----
+ * 				----  执行部分索引谓词测试的例程	----
  ****************************************************************************/
 
 /*
  * check_index_predicates
- *		Set the predicate-derived IndexOptInfo fields for each index
- *		of the specified relation.
+ * 		为指定关系的每个索引设置由谓词派生的 IndexOptInfo 字段。
  *
- * predOK is set true if the index is partial and its predicate is satisfied
- * for this query, ie the query's WHERE clauses imply the predicate.
+ * 如果索引是部分索引且其谓词对于当前查询得到满足（即查询的 WHERE 子句
+ * 蕴含该谓词），则将 predOK 设为 true。
  *
- * indrestrictinfo is set to the relation's baserestrictinfo list less any
- * conditions that are implied by the index's predicate.  (Obviously, for a
- * non-partial index, this is the same as baserestrictinfo.)  Such conditions
- * can be dropped from the plan when using the index, in certain cases.
+ * indrestrictinfo 被设置为关系的 baserestrictinfo 列表减去任何由索引谓词
+ * 蕴含的条件。（显然，对于非部分索引，这与 baserestrictinfo 相同。）
+ * 在某些情况下，使用该索引时可以从计划中丢弃这些条件。
  *
- * At one time it was possible for this to get re-run after adding more
- * restrictions to the rel, thus possibly letting us prove more indexes OK.
- * That doesn't happen any more (at least not in the core code's usage),
- * but this code still supports it in case extensions want to mess with the
- * baserestrictinfo list.  We assume that adding more restrictions can't make
- * an index not predOK.  We must recompute indrestrictinfo each time, though,
- * to make sure any newly-added restrictions get into it if needed.
+ * 以前有可能在向关系添加更多约束后重新运行此函数，从而可能让我们证明
+ * 更多索引为 OK。这种情况现在不再发生（至少在核心代码的用法中如此），
+ * 但这段代码仍然支持这样做，以防扩展想要修改 baserestrictinfo 列表。
+ * 我们假设添加更多约束不会使一个已为 predOK 的索引变为非 predOK。不过，
+ * 每次都必须重新计算 indrestrictinfo，以确保任何新添加的约束在需要时能
+ * 进入其中。
  */
 void
 check_index_predicates(PlannerInfo *root, RelOptInfo *rel)
@@ -3945,13 +3736,12 @@ check_index_predicates(PlannerInfo *root, RelOptInfo *rel)
 	Relids		otherrels;
 	ListCell   *lc;
 
-	/* Indexes are available only on base or "other" member relations. */
+	/* 索引仅在基关系或 "other" 成员关系上可用。 */
 	Assert(IS_SIMPLE_REL(rel));
 
 	/*
-	 * Initialize the indrestrictinfo lists to be identical to
-	 * baserestrictinfo, and check whether there are any partial indexes.  If
-	 * not, this is all we need to do.
+	 * 将 indrestrictinfo 列表初始化为与 baserestrictinfo 相同，并检查是否存在
+	 * 任何部分索引。如果不存在，这就是我们需要做的全部工作。
 	 */
 	have_partial = false;
 	foreach(lc, rel->indexlist)
@@ -3966,20 +3756,18 @@ check_index_predicates(PlannerInfo *root, RelOptInfo *rel)
 		return;
 
 	/*
-	 * Construct a list of clauses that we can assume true for the purpose of
-	 * proving the index(es) usable.  Restriction clauses for the rel are
-	 * always usable, and so are any join clauses that are "movable to" this
-	 * rel.  Also, we can consider any EC-derivable join clauses (which must
-	 * be "movable to" this rel, by definition).
+	 * 构造一个为了证明索引可用而可假定为真的子句列表。关系的约束子句始终
+	 * 可用，任何"可移动到"此关系的连接子句也可用。此外，我们还可以考虑任何
+	 * 可由等价类派生的连接子句（按定义，它们必定"可移动到"此关系）。
 	 */
 	clauselist = list_copy(rel->baserestrictinfo);
 
-	/* Scan the rel's join clauses */
+	/* 扫描关系的连接子句 */
 	foreach(lc, rel->joininfo)
 	{
 		RestrictInfo *rinfo = (RestrictInfo *) lfirst(lc);
 
-		/* Check if clause can be moved to this rel */
+		/* 检查子句是否可以移动到此关系 */
 		if (!join_clause_is_movable_to(rinfo, rel))
 			continue;
 
@@ -3987,12 +3775,10 @@ check_index_predicates(PlannerInfo *root, RelOptInfo *rel)
 	}
 
 	/*
-	 * Add on any equivalence-derivable join clauses.  Computing the correct
-	 * relid sets for generate_join_implied_equalities is slightly tricky
-	 * because the rel could be a child rel rather than a true baserel, and in
-	 * that case we must subtract its parents' relid(s) from all_query_rels.
-	 * Additionally, we mustn't consider clauses that are only computable
-	 * after outer joins that can null the rel.
+	 * 加入任何可由等价类派生的连接子句。为 generate_join_implied_equalities
+	 * 计算正确的 relid 集合略有棘手，因为该关系可能是子关系而非真正的基关系，
+	 * 而在那种情况下我们必须从 all_query_rels 中减去其父关系的 relid。
+	 * 此外，我们绝不能考虑仅在可将此关系置为 NULL 的外连接之后才可计算的子句。
 	 */
 	if (rel->reloptkind == RELOPT_OTHER_MEMBER_REL)
 		otherrels = bms_difference(root->all_query_rels,
@@ -4012,26 +3798,22 @@ check_index_predicates(PlannerInfo *root, RelOptInfo *rel)
 														 NULL));
 
 	/*
-	 * Normally we remove quals that are implied by a partial index's
-	 * predicate from indrestrictinfo, indicating that they need not be
-	 * checked explicitly by an indexscan plan using this index.  However, if
-	 * the rel is a target relation of UPDATE/DELETE/MERGE/SELECT FOR UPDATE,
-	 * we cannot remove such quals from the plan, because they need to be in
-	 * the plan so that they will be properly rechecked by EvalPlanQual
-	 * testing.  Some day we might want to remove such quals from the main
-	 * plan anyway and pass them through to EvalPlanQual via a side channel;
-	 * but for now, we just don't remove implied quals at all for target
-	 * relations.
+	 * 通常我们会从 indrestrictinfo 中移除由部分索引谓词蕴含的过滤条件，
+	 * 表示使用该索引的索引扫描计划无需显式检查它们。但是，如果该关系是
+	 * UPDATE/DELETE/MERGE/SELECT FOR UPDATE 的目标关系，我们就不能从计划中
+	 * 移除此类过滤条件，因为它们需要留在计划中，以便在 EvalPlanQual 测试时
+	 * 能够正确地重新检查。也许将来我们会想不管怎样都从主计划中移除此类过滤
+	 * 条件，并通过旁路通道传给 EvalPlanQual；但目前，对于目标关系我们根本不
+	 * 移除任何被蕴含的过滤条件。
 	 */
 	is_target_rel = (bms_is_member(rel->relid, root->all_result_relids) ||
 					 get_plan_rowmark(root->rowMarks, rel->relid) != NULL);
 
 	/*
-	 * Now try to prove each index predicate true, and compute the
-	 * indrestrictinfo lists for partial indexes.  Note that we compute the
-	 * indrestrictinfo list even for non-predOK indexes; this might seem
-	 * wasteful, but we may be able to use such indexes in OR clauses, cf
-	 * generate_bitmap_or_paths().
+	 * 现在尝试证明每个索引谓词为真，并计算部分索引的 indrestrictinfo 列表。
+	 * 注意，即使对于非 predOK 索引，我们也会计算 indrestrictinfo 列表；这似乎
+	 * 有点浪费，但我们也许能在 OR 子句中使用此类索引，参见
+	 * generate_bitmap_or_paths()。
 	 */
 	foreach(lc, rel->indexlist)
 	{
@@ -4039,33 +3821,32 @@ check_index_predicates(PlannerInfo *root, RelOptInfo *rel)
 		ListCell   *lcr;
 
 		if (index->indpred == NIL)
-			continue;			/* ignore non-partial indexes here */
+			continue;			/* 此处忽略非部分索引 */
 
-		if (!index->predOK)		/* don't repeat work if already proven OK */
+		if (!index->predOK)		/* 如果已证明为 OK，不要重复工作 */
 			index->predOK = predicate_implied_by(index->indpred, clauselist,
 												 false);
 
-		/* If rel is an update target, leave indrestrictinfo as set above */
+		/* 如果关系是更新目标，保持 indrestrictinfo 为上方设置的值 */
 		if (is_target_rel)
 			continue;
 
 		/*
-		 * If index is !amoptionalkey, also leave indrestrictinfo as set
-		 * above.  Otherwise we risk removing all quals for the first index
-		 * key and then not being able to generate an indexscan at all.  It
-		 * would be better to be more selective, but we've not yet identified
-		 * which if any of the quals match the first index key.
+		 * 如果索引是 !amoptionalkey，也保持 indrestrictinfo 为上方设置的值。
+		 * 否则我们可能会移除第一个索引键的所有过滤条件，然后完全无法生成索引扫描。
+		 * 做得更有选择性会更好，但我们尚未识别出哪些过滤条件（如果有）匹配第一个
+		 * 索引键。
 		 */
 		if (!index->amoptionalkey)
 			continue;
 
-		/* Else compute indrestrictinfo as the non-implied quals */
+		/* 否则将 indrestrictinfo 计算为未被蕴含的过滤条件 */
 		index->indrestrictinfo = NIL;
 		foreach(lcr, rel->baserestrictinfo)
 		{
 			RestrictInfo *rinfo = (RestrictInfo *) lfirst(lcr);
 
-			/* predicate_implied_by() assumes first arg is immutable */
+			/* predicate_implied_by() 假定第一个参数是不可变的（immutable） */
 			if (contain_mutable_functions((Node *) rinfo->clause) ||
 				!predicate_implied_by(list_make1(rinfo->clause),
 									  index->indpred, false))
@@ -4075,14 +3856,14 @@ check_index_predicates(PlannerInfo *root, RelOptInfo *rel)
 }
 
 /****************************************************************************
- *				----  ROUTINES TO CHECK EXTERNALLY-VISIBLE CONDITIONS  ----
+ * 				----  检查外部可见条件的例程  ----
  ****************************************************************************/
 
 /*
  * ec_member_matches_indexcol
- *	  Test whether an EquivalenceClass member matches an index column.
+ * 	  测试某个等价类成员是否匹配索引列。
  *
- * This is a callback for use by generate_implied_equalities_for_column.
+ * 这是供 generate_implied_equalities_for_column 使用的回调。
  */
 static bool
 ec_member_matches_indexcol(PlannerInfo *root, RelOptInfo *rel,
@@ -4100,20 +3881,18 @@ ec_member_matches_indexcol(PlannerInfo *root, RelOptInfo *rel,
 	curCollation = index->indexcollations[indexcol];
 
 	/*
-	 * If it's a btree index, we can reject it if its opfamily isn't
-	 * compatible with the EC, since no clause generated from the EC could be
-	 * used with the index.  For non-btree indexes, we can't easily tell
-	 * whether clauses generated from the EC could be used with the index, so
-	 * don't check the opfamily.  This might mean we return "true" for a
-	 * useless EC, so we have to recheck the results of
-	 * generate_implied_equalities_for_column; see
-	 * match_eclass_clauses_to_index.
+	 * 如果是 B-树索引，且其操作符族与等价类不兼容，我们可以直接拒绝它，因为
+	 * 由该等价类生成的任何子句都无法用于该索引。对于非 B-树索引，我们无法
+	 * 轻易判断由等价类生成的子句是否可用于该索引，因此不检查操作符族。这可能
+	 * 意味着我们会为一个无用的等价类返回 "true"，因此必须重新检查
+	 * generate_implied_equalities_for_column 的结果；参见
+	 * match_eclass_clauses_to_index。
 	 */
 	if (index->relam == BTREE_AM_OID &&
 		!list_member_oid(ec->ec_opfamilies, curFamily))
 		return false;
 
-	/* We insist on collation match for all index types, though */
+	/* 不过，对于所有索引类型，我们都要求排序规则匹配 */
 	if (!IndexCollMatchesExprColl(curCollation, ec->ec_collation))
 		return false;
 
@@ -4122,23 +3901,18 @@ ec_member_matches_indexcol(PlannerInfo *root, RelOptInfo *rel,
 
 /*
  * relation_has_unique_index_for
- *	  Determine whether the relation provably has at most one row satisfying
- *	  a set of equality conditions, because the conditions constrain all
- *	  columns of some unique index.
+ * 	  确定由于一组相等条件约束了某个唯一索引的全部列，该关系是否
+ * 	  可被证明至多有一行满足这些条件。
  *
- * The conditions are provided as a list of RestrictInfo nodes, where the
- * caller has already determined that each condition is a mergejoinable
- * equality with an expression in this relation on one side, and an
- * expression not involving this relation on the other.  The transient
- * outer_is_left flag is used to identify which side we should look at:
- * left side if outer_is_left is false, right side if it is true.
+ * 这些条件以 RestrictInfo 节点列表的形式提供，调用方已经确定每个条件都是
+ * 一个可归并连接的相等条件，其中一侧是属于该关系的表达式，另一侧是不涉及
+ * 该关系的表达式。临时的 outer_is_left 标志用于标识我们应当查看哪一侧：
+ * 如果 outer_is_left 为 false 则看左侧，如果为 true 则看右侧。
  *
- * The caller need only supply equality conditions arising from joins;
- * this routine automatically adds in any usable baserestrictinfo clauses.
- * (Note that the passed-in restrictlist will be destructively modified!)
+ * 调用方只需提供源自连接的相等条件；本例程会自动加入任何可用的
+ * baserestrictinfo 子句。（注意，传入的 restrictlist 会被破坏性修改！）
  *
- * If extra_clauses isn't NULL, return baserestrictinfo clauses which were used
- * to derive uniqueness.
+ * 如果 extra_clauses 非 NULL，则返回用于推导唯一性的 baserestrictinfo 子句。
  */
 bool
 relation_has_unique_index_for(PlannerInfo *root, RelOptInfo *rel,
@@ -4146,52 +3920,50 @@ relation_has_unique_index_for(PlannerInfo *root, RelOptInfo *rel,
 {
 	ListCell   *ic;
 
-	/* Short-circuit if no indexes... */
+	/* 如果没有索引则短路返回... */
 	if (rel->indexlist == NIL)
 		return false;
 
 	/*
-	 * Examine the rel's restriction clauses for usable var = const clauses
-	 * that we can add to the restrictlist.
+	 * 检查该关系的约束子句，查找可添加到 restrictlist 中的可用 var = const
+	 * 子句。
 	 */
 	foreach(ic, rel->baserestrictinfo)
 	{
 		RestrictInfo *restrictinfo = (RestrictInfo *) lfirst(ic);
 
 		/*
-		 * Note: can_join won't be set for a restriction clause, but
-		 * mergeopfamilies will be if it has a mergejoinable operator and
-		 * doesn't contain volatile functions.
+		 * 注意：约束子句不会设置 can_join，但如果它具有可归并连接的操作符且
+		 * 不包含易失函数，则会设置 mergeopfamilies。
 		 */
 		if (restrictinfo->mergeopfamilies == NIL)
-			continue;			/* not mergejoinable */
+			continue;			/* 不可归并连接 */
 
 		/*
-		 * The clause certainly doesn't refer to anything but the given rel.
-		 * If either side is pseudoconstant then we can use it.
+		 * 该子句当然只引用给定关系。如果任一侧是伪常量，我们就可以使用它。
 		 */
 		if (bms_is_empty(restrictinfo->left_relids))
 		{
-			/* righthand side is inner */
+			/* 右侧是内侧 */
 			restrictinfo->outer_is_left = true;
 		}
 		else if (bms_is_empty(restrictinfo->right_relids))
 		{
-			/* lefthand side is inner */
+			/* 左侧是内侧 */
 			restrictinfo->outer_is_left = false;
 		}
 		else
 			continue;
 
-		/* OK, add to list */
+		/* 好的，加入列表 */
 		restrictlist = lappend(restrictlist, restrictinfo);
 	}
 
-	/* Short-circuit the easy case */
+	/* 短路处理简单情况 */
 	if (restrictlist == NIL)
 		return false;
 
-	/* Examine each index of the relation ... */
+	/* 检查该关系的每个索引 ... */
 	foreach(ic, rel->indexlist)
 	{
 		IndexOptInfo *ind = (IndexOptInfo *) lfirst(ic);
@@ -4199,19 +3971,17 @@ relation_has_unique_index_for(PlannerInfo *root, RelOptInfo *rel,
 		List	   *exprs = NIL;
 
 		/*
-		 * If the index is not unique, or not immediately enforced, or if it's
-		 * a partial index, it's useless here.  We're unable to make use of
-		 * predOK partial unique indexes due to the fact that
-		 * check_index_predicates() also makes use of join predicates to
-		 * determine if the partial index is usable. Here we need proofs that
-		 * hold true before any joins are evaluated.
+		 * 如果索引不是唯一的、不是立即强制执行的，或者它是部分索引，那么在这里
+		 * 毫无用处。我们无法利用 predOK 的部分唯一索引，因为
+		 * check_index_predicates() 也会利用连接谓词来判断部分索引是否可用。
+		 * 而这里我们需要在计算任何连接之前就成立的证明。
 		 */
 		if (!ind->unique || !ind->immediate || ind->indpred != NIL)
 			continue;
 
 		/*
-		 * Try to find each index column in the list of conditions.  This is
-		 * O(N^2) or worse, but we expect all the lists to be short.
+		 * 尝试在条件列表中找到每个索引列。这是 O(N^2) 或更差复杂度，但我们预期
+		 * 所有列表都很短。
 		 */
 		for (c = 0; c < ind->nkeycolumns; c++)
 		{
@@ -4223,24 +3993,21 @@ relation_has_unique_index_for(PlannerInfo *root, RelOptInfo *rel,
 				Node	   *rexpr;
 
 				/*
-				 * The condition's equality operator must be a member of the
-				 * index opfamily, else it is not asserting the right kind of
-				 * equality behavior for this index.  We check this first
-				 * since it's probably the cheapest test.
+				 * 该条件的相等操作符必须是索引操作符族的成员，否则它所断言的相等行为
+				 * 对该索引而言并非正确的类型。我们先检查这一点，因为这可能是开销最低的测试。
 				 */
 				if (!list_member_oid(rinfo->mergeopfamilies, ind->opfamily[c]))
 					continue;
 
 				/*
-				 * The index's collation must agree with the clause's input
-				 * collation on equality, else the index's uniqueness does not
-				 * imply uniqueness under the clause's equality semantics.
+				 * 索引的排序规则必须在相等性上与子句的输入排序规则一致，否则该索引的
+				 * 唯一性并不蕴含该子句相等语义下的唯一性。
 				 */
 				if (!collations_agree_on_equality(ind->indexcollations[c],
 												  exprInputCollation((Node *) rinfo->clause)))
 					continue;
 
-				/* OK, see if the condition operand matches the index key */
+				/* 好的，检查条件操作数是否匹配索引键 */
 				if (rinfo->outer_is_left)
 					rexpr = get_rightop(rinfo->clause);
 				else
@@ -4254,9 +4021,7 @@ relation_has_unique_index_for(PlannerInfo *root, RelOptInfo *rel,
 							MemoryContextSwitchTo(root->planner_cxt);
 
 						/*
-						 * Add filter clause into a list allowing caller to
-						 * know if uniqueness have made not only by join
-						 * clauses.
+						 * 将过滤子句添加到列表中，使调用方能知道唯一性是否并非仅由连接子句确立。
 						 */
 						Assert(bms_is_empty(rinfo->left_relids) ||
 							   bms_is_empty(rinfo->right_relids));
@@ -4265,15 +4030,15 @@ relation_has_unique_index_for(PlannerInfo *root, RelOptInfo *rel,
 						MemoryContextSwitchTo(oldMemCtx);
 					}
 
-					break;		/* found a match; column is unique */
+					break;		/* 找到匹配项；该列是唯一的 */
 				}
 			}
 
 			if (lc == NULL)
-				break;			/* no match; this index doesn't help us */
+				break;			/* 无匹配项；该索引对我们没有帮助 */
 		}
 
-		/* Matched all key columns of this index? */
+		/* 是否匹配了该索引的所有键列？ */
 		if (c == ind->nkeycolumns)
 		{
 			if (extra_clauses)
@@ -4288,18 +4053,14 @@ relation_has_unique_index_for(PlannerInfo *root, RelOptInfo *rel,
 /*
  * indexcol_is_bool_constant_for_query
  *
- * If an index column is constrained to have a constant value by the query's
- * WHERE conditions, then it's irrelevant for sort-order considerations.
- * Usually that means we have a restriction clause WHERE indexcol = constant,
- * which gets turned into an EquivalenceClass containing a constant, which
- * is recognized as redundant by build_index_pathkeys().  But if the index
- * column is a boolean variable (or expression), then we are not going to
- * see WHERE indexcol = constant, because expression preprocessing will have
- * simplified that to "WHERE indexcol" or "WHERE NOT indexcol".  So we are not
- * going to have a matching EquivalenceClass (unless the query also contains
- * "ORDER BY indexcol").  To allow such cases to work the same as they would
- * for non-boolean values, this function is provided to detect whether the
- * specified index column matches a boolean restriction clause.
+ * 如果某个索引列被查询的 WHERE 条件约束为常量值，那么它在排序顺序考量中
+ * 就无关紧要。通常这意味着我们有一个约束子句 WHERE indexcol = constant，
+ * 它会被转换为包含常量的 EquivalenceClass，并由 build_index_pathkeys()
+ * 识别为冗余。但如果索引列是布尔变量（或表达式），我们就不会看到
+ * WHERE indexcol = constant，因为表达式预处理会将其化简为 "WHERE indexcol"
+ * 或 "WHERE NOT indexcol"。因此我们不会有匹配的 EquivalenceClass（除非查询
+ * 还包含 "ORDER BY indexcol"）。为了让此类情况与非布尔值表现一致，提供此函数
+ * 来检测指定索引列是否匹配某个布尔约束子句。
  */
 bool
 indexcol_is_bool_constant_for_query(PlannerInfo *root,
@@ -4308,24 +4069,24 @@ indexcol_is_bool_constant_for_query(PlannerInfo *root,
 {
 	ListCell   *lc;
 
-	/* If the index isn't boolean, we can't possibly get a match */
+	/* 如果索引不是布尔类型的，就不可能得到匹配 */
 	if (!IsBooleanOpfamily(index->opfamily[indexcol]))
 		return false;
 
-	/* Check each restriction clause for the index's rel */
+	/* 检查索引所属关系的每个约束子句 */
 	foreach(lc, index->rel->baserestrictinfo)
 	{
 		RestrictInfo *rinfo = (RestrictInfo *) lfirst(lc);
 
 		/*
-		 * As in match_clause_to_indexcol, never match pseudoconstants to
-		 * indexes.  (It might be semantically okay to do so here, but the
-		 * odds of getting a match are negligible, so don't waste the cycles.)
+		 * 与 match_clause_to_indexcol 中一样，绝不要将伪常量匹配到索引。
+		 * （在这里这样做在语义上也许没问题，但匹配成功的几率微乎其微，因此不要
+		 * 浪费 CPU 周期。）
 		 */
 		if (rinfo->pseudoconstant)
 			continue;
 
-		/* See if we can match the clause's expression to the index column */
+		/* 查看是否能将子句表达式匹配到索引列 */
 		if (match_boolean_index_clause(root, rinfo, indexcol, index))
 			return true;
 	}
@@ -4335,22 +4096,21 @@ indexcol_is_bool_constant_for_query(PlannerInfo *root,
 
 
 /****************************************************************************
- *				----  ROUTINES TO CHECK OPERANDS  ----
+ * 				----  检查操作数的例程  ----
  ****************************************************************************/
 
 /*
  * match_index_to_operand()
- *	  Generalized test for a match between an index's key
- *	  and the operand on one side of a restriction or join clause.
+ * 	  用于测试索引键与约束子句或连接子句一侧操作数是否匹配的通用测试。
  *
- * operand: the nodetree to be compared to the index
- * indexcol: the column number of the index (counting from 0)
- * index: the index of interest
+ * operand: 待与索引比较的节点树
+ * indexcol: 索引的列号（从 0 开始计数）
+ * index: 目标索引
  *
- * Note that we aren't interested in collations here; the caller must check
- * for a collation match, if it's dealing with an operator where that matters.
+ * 注意，这里我们不关心排序规则；如果调用方处理的操作符涉及排序规则，
+ * 必须由调用方检查排序规则是否匹配。
  *
- * This is exported for use in selfuncs.c.
+ * 此函数导出供 selfuncs.c 使用。
  */
 bool
 match_index_to_operand(Node *operand,
@@ -4360,21 +4120,19 @@ match_index_to_operand(Node *operand,
 	int			indkey;
 
 	/*
-	 * Ignore any PlaceHolderVar node contained in the operand.  This is
-	 * needed to be able to apply indexscanning in cases where the operand (or
-	 * a subtree) has been wrapped in PlaceHolderVars to enforce separate
-	 * identity or as a result of outer joins.
+	 * 忽略操作数中包含的任何 PlaceHolderVar 节点。在操作数（或子树）被封装在
+	 * PlaceHolderVar 中以强制独立标识或作为外连接结果的情况下，为了能够应用
+	 * 索引扫描需要这样做。
 	 */
 	operand = strip_noop_phvs(operand);
 
 	/*
-	 * Ignore any RelabelType node above the operand.  This is needed to be
-	 * able to apply indexscanning in binary-compatible-operator cases.
+	 * 忽略操作数上方的任何 RelabelType 节点。在二进制兼容操作符的情况下，
+	 * 为了能够应用索引扫描需要这样做。
 	 *
-	 * Note: we must handle nested RelabelType nodes here.  While
-	 * eval_const_expressions() will have simplified them to at most one
-	 * layer, our prior stripping of PlaceHolderVars may have brought separate
-	 * RelabelTypes into adjacency.
+	 * 注意：这里必须处理嵌套的 RelabelType 节点。虽然 eval_const_expressions()
+	 * 已将其化简为至多一层，但我们先前剥离 PlaceHolderVar 的操作可能使原本分离
+	 * 的 RelabelType 变得相邻。
 	 */
 	while (operand && IsA(operand, RelabelType))
 		operand = (Node *) ((RelabelType *) operand)->arg;
@@ -4383,7 +4141,7 @@ match_index_to_operand(Node *operand,
 	if (indkey != 0)
 	{
 		/*
-		 * Simple index column; operand must be a matching Var.
+		 * 简单索引列；操作数必须是匹配的 Var。
 		 */
 		if (operand && IsA(operand, Var) &&
 			index->rel->relid == ((Var *) operand)->varno &&
@@ -4394,9 +4152,8 @@ match_index_to_operand(Node *operand,
 	else
 	{
 		/*
-		 * Index expression; find the correct expression.  (This search could
-		 * be avoided, at the cost of complicating all the callers of this
-		 * routine; doesn't seem worth it.)
+		 * 索引表达式；查找正确的表达式。（通过使本例程的所有调用方复杂化可以避免
+		 * 这次搜索；似乎不值得。）
 		 */
 		ListCell   *indexpr_item;
 		int			i;
@@ -4417,7 +4174,7 @@ match_index_to_operand(Node *operand,
 		indexkey = (Node *) lfirst(indexpr_item);
 
 		/*
-		 * Does it match the operand?  Again, strip any relabeling.
+		 * 它是否匹配操作数？再次剥离任何重新标记（RelabelType）。
 		 */
 		if (indexkey && IsA(indexkey, RelabelType))
 			indexkey = (Node *) ((RelabelType *) indexkey)->arg;
@@ -4431,31 +4188,26 @@ match_index_to_operand(Node *operand,
 
 /*
  * is_pseudo_constant_for_index()
- *	  Test whether the given expression can be used as an indexscan
- *	  comparison value.
+ * 	  测试给定表达式是否可用作索引扫描比较值。
  *
- * An indexscan comparison value must not contain any volatile functions,
- * and it can't contain any Vars of the index's own table.  Vars of
- * other tables are okay, though; in that case we'd be producing an
- * indexqual usable in a parameterized indexscan.  This is, therefore,
- * a weaker condition than is_pseudo_constant_clause().
+ * 索引扫描比较值不得包含任何易失函数，也不能包含索引所属表本身的任何 Var。
+ * 不过可以包含其他表的 Var；那种情况下我们将生成一个可用于参数化索引扫描的
+ * indexqual。因此，这是比 is_pseudo_constant_clause() 更弱的条件。
  *
- * This function is exported for use by planner support functions,
- * which will have available the IndexOptInfo, but not any RestrictInfo
- * infrastructure.  It is making the same test made by functions above
- * such as match_opclause_to_indexcol(), but those rely where possible
- * on RestrictInfo information about variable membership.
+ * 此函数导出供规划器支持函数使用，它们可以访问 IndexOptInfo，但无法访问
+ * RestrictInfo 基础设施。它执行与上方 match_opclause_to_indexcol() 等函数
+ * 相同的测试，但那些函数会尽可能依赖 RestrictInfo 关于变量归属的信息。
  *
- * expr: the nodetree to be checked
- * index: the index of interest
+ * expr: 待检查的节点树
+ * index: 目标索引
  */
 bool
 is_pseudo_constant_for_index(PlannerInfo *root, Node *expr, IndexOptInfo *index)
 {
-	/* pull_varnos is cheaper than volatility check, so do that first */
+	/* pull_varnos 比易失性检查开销更低，因此先执行它 */
 	if (bms_is_member(index->rel->relid, pull_varnos(root, expr)))
-		return false;			/* no good, contains Var of table */
+		return false;			/* 不可行，包含该表的 Var */
 	if (contain_volatile_functions(expr))
-		return false;			/* no good, volatile comparison value */
+		return false;			/* 不可行，比较值是易失的 */
 	return true;
 }
